@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::ffi::OsStr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -636,12 +636,43 @@ impl ListingTask {
 impl Drop for ListingTask {
     fn drop(&mut self) {
         self.cancel.cancel();
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
-            let _ = self.join_inner();
+        let Some(worker) = self.worker.take() else {
+            return;
+        };
+        if worker.is_finished() {
+            let _ = worker.join();
+        } else {
+            // A GVfs/FUSE syscall cannot be interrupted by our cancellation token.
+            // Detach unfinished workers: they own their VFS and exit when I/O returns.
+            let mut abandoned = ABANDONED.lock().unwrap_or_else(PoisonError::into_inner);
+            reap(&mut abandoned);
+            abandoned.push((self.path.clone(), worker));
         }
-        // A GVfs/FUSE syscall cannot be interrupted by our cancellation token.
-        // Detach unfinished workers: they own their VFS and exit when I/O returns.
     }
+}
+
+/// Listing workers dropped while still blocked in a filesystem call, by folder.
+static ABANDONED: Mutex<Vec<(VPath, JoinHandle<()>)>> = Mutex::new(Vec::new());
+
+fn reap(abandoned: &mut Vec<(VPath, JoinHandle<()>)>) {
+    let mut index = 0;
+    while index < abandoned.len() {
+        if abandoned[index].1.is_finished() {
+            let _ = abandoned.swap_remove(index).1.join();
+        } else {
+            index += 1;
+        }
+    }
+}
+
+/// Whether an abandoned listing of `path` is still blocked in the filesystem.
+/// Background refreshes skip such folders: another attempt would only strand
+/// one more thread behind the same unresponsive mount.
+#[must_use]
+pub fn listing_blocked(path: &VPath) -> bool {
+    let mut abandoned = ABANDONED.lock().unwrap_or_else(PoisonError::into_inner);
+    reap(&mut abandoned);
+    abandoned.iter().any(|(blocked, _)| blocked == path)
 }
 
 fn run_listing(

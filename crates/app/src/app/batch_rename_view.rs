@@ -1,5 +1,6 @@
 //! Live rename plans use the same names for preview and execution.
 use super::*;
+use crate::features::rename_preview;
 
 pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
     let Some(parent) = relm4::main_application().active_window() else {
@@ -64,7 +65,12 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
     actions.append(&power_tools::cancel_button(&dialog));
     actions.append(&apply);
     let planned = Rc::new(RefCell::new(Vec::<(VPath, String)>::new()));
+    // Filled by a worker: folders may be remote, and the GTK thread must never
+    // wait on them while the user types.
+    let snapshot = Rc::new(RefCell::new(None::<rename_preview::Snapshot>));
     let refresh: Rc<dyn Fn()> = {
+        let sources = sources.clone();
+        let snapshot = snapshot.clone();
         let method = method.clone();
         let find = find.clone();
         let replacement = replacement.clone();
@@ -108,6 +114,12 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
             } else {
                 None
             };
+            let snapshot = snapshot.borrow();
+            let Some(snapshot) = snapshot.as_ref() else {
+                status.set_text("Checking the selected items…");
+                apply.set_sensitive(false);
+                return;
+            };
             let items: Vec<_> = sources
                 .iter()
                 .enumerate()
@@ -117,7 +129,7 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
                         .and_then(OsStr::to_str)
                         .unwrap_or_default();
                     let (stem, extension) =
-                        split_extension(original, keep.is_active() && !source.as_path().is_dir());
+                        split_extension(original, keep.is_active() && !snapshot.is_dir(source));
                     let next = match method.selected() {
                         0 => expression.as_ref().map_or_else(
                             || {
@@ -155,7 +167,7 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
                     )
                 })
                 .collect();
-            let errors = crate::features::rename_preview::validate(&items);
+            let errors = rename_preview::validate(&items, snapshot);
             let mut changed = 0;
             for ((source, name), error) in items.iter().zip(&errors) {
                 let original = source
@@ -217,6 +229,14 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
         }
     });
     refresh();
+    glib::spawn_future_local(async move {
+        if let Ok(read) =
+            gio::spawn_blocking(move || rename_preview::Snapshot::read(&sources)).await
+        {
+            snapshot.replace(Some(read));
+            refresh();
+        }
+    });
     dialog.present(Some(&parent));
     find.grab_focus();
 }

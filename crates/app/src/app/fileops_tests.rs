@@ -12,6 +12,32 @@ fn path(value: impl AsRef<std::path::Path>) -> VPath {
     VPath::from(value.as_ref())
 }
 
+/// Records of a copy that created every entry under `roots`.
+fn created_records(roots: &[&std::path::Path]) -> Vec<TransferRecord> {
+    let mut records = Vec::new();
+    let mut pending: Vec<PathBuf> = roots.iter().map(|root| root.to_path_buf()).collect();
+    while let Some(next) = pending.pop() {
+        let destination = path(&next);
+        let metadata = LocalFs.stat(&destination, false).unwrap();
+        if metadata.kind == EntryKind::Directory {
+            pending.extend(
+                fs::read_dir(&next)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        }
+        records.push(TransferRecord {
+            source: destination.clone(),
+            destination,
+            metadata,
+            created: true,
+            source_removed: false,
+            fingerprint: None,
+        });
+    }
+    records
+}
+
 struct TestFs {
     trash: PathBuf,
     fail_rename_at: usize,
@@ -654,4 +680,290 @@ fn recursive_permissions_skip_links_and_finish_children_before_directories() {
         fs::metadata(outside).unwrap().permissions().mode() & 0o777,
         0o600
     );
+}
+
+#[test]
+fn undo_without_a_trash_sets_copies_aside_and_deletes_them_last() {
+    let fixture = tempdir().unwrap();
+    let folder = fixture.path().join("copied folder");
+    fs::create_dir_all(folder.join("nested")).unwrap();
+    fs::write(folder.join("nested/file.txt"), b"copy").unwrap();
+    let file = fixture.path().join("copied.txt");
+    fs::write(&file, b"copy").unwrap();
+    let original = fixture.path().join("original.txt");
+    let backup = fixture.path().join(".commander-undo-test");
+    fs::write(&backup, b"original").unwrap();
+    let vfs = TestFs::new(fixture.path().join("trash"));
+
+    let records = created_records(&[&folder, &file]);
+    let restored = std::cell::Cell::new(false);
+    let leftovers = remove_remote_outputs(&vfs, &records, || {
+        // The copies already left their names when originals come back.
+        assert!(!folder.exists() && !file.exists());
+        rename_paths(
+            &vfs,
+            &[(path(&backup), path(&original))],
+            &CancelToken::new(),
+        )?;
+        restored.set(true);
+        Ok(())
+    })
+    .unwrap();
+    assert!(restored.get());
+    assert_eq!(leftovers, 0);
+    assert_eq!(fs::read(&original).unwrap(), b"original");
+    let names: Vec<_> = fs::read_dir(fixture.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        names,
+        ["original.txt"],
+        "copies and set-aside names are gone"
+    );
+}
+
+#[test]
+fn undo_without_a_trash_puts_copies_back_when_originals_cannot_return() {
+    let fixture = tempdir().unwrap();
+    let folder = fixture.path().join("copied folder");
+    fs::create_dir_all(folder.join("nested")).unwrap();
+    fs::write(folder.join("nested/file.txt"), b"copy").unwrap();
+    let vfs = TestFs::new(fixture.path().join("trash"));
+    let records = created_records(&[&folder]);
+    let error = remove_remote_outputs(&vfs, &records, || {
+        Err("the original could not return".to_owned())
+    })
+    .unwrap_err();
+    assert!(error.contains("could not return"), "{error}");
+    assert_eq!(fs::read(folder.join("nested/file.txt")).unwrap(), b"copy");
+    assert_eq!(fs::read_dir(fixture.path()).unwrap().count(), 1);
+
+    // A failure to set a copy aside leaves everything where it was.
+    let mut failing = TestFs::new(fixture.path().join("trash"));
+    failing.fail_rename_at = 1;
+    let restored = std::cell::Cell::new(false);
+    assert!(
+        remove_remote_outputs(&failing, &records, || {
+            restored.set(true);
+            Ok(())
+        })
+        .is_err()
+    );
+    assert!(!restored.get());
+    assert_eq!(fs::read(folder.join("nested/file.txt")).unwrap(), b"copy");
+}
+
+#[test]
+fn undo_without_a_trash_deletes_only_recorded_copies() {
+    let fixture = tempdir().unwrap();
+    let folder = fixture.path().join("copied folder");
+    fs::create_dir_all(folder.join("nested")).unwrap();
+    fs::write(folder.join("nested/file.txt"), b"copy").unwrap();
+    let records = created_records(&[&folder]);
+    // Another client writes into the folder after the undo validated it.
+    fs::write(folder.join("nested/theirs.txt"), b"not ours").unwrap();
+    let vfs = TestFs::new(fixture.path().join("trash"));
+
+    let leftovers = remove_remote_outputs(&vfs, &records, || Ok(())).unwrap();
+    assert_eq!(leftovers, 1);
+    assert!(!folder.exists());
+    let aside = fs::read_dir(fixture.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect::<Vec<_>>();
+    assert_eq!(aside.len(), 1);
+    assert!(!aside[0].join("nested/file.txt").exists());
+    assert_eq!(
+        fs::read(aside[0].join("nested/theirs.txt")).unwrap(),
+        b"not ours"
+    );
+}
+
+#[test]
+fn transfers_that_changed_nothing_keep_history() {
+    let fixture = tempdir().unwrap();
+    let folder = fixture.path().join("folder");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("file.txt"), b"data").unwrap();
+    let merged = |kind: EntryKind, created: bool, source_removed: bool| {
+        let name = if kind == EntryKind::Directory {
+            "folder"
+        } else {
+            "folder/file.txt"
+        };
+        let destination = path(fixture.path().join(name));
+        TransferRecord {
+            source: destination.clone(),
+            metadata: LocalFs.stat(&destination, false).unwrap(),
+            destination,
+            created,
+            source_removed,
+            fingerprint: None,
+        }
+    };
+    let directory = EntryKind::Directory;
+
+    // A merge into an existing folder that skipped everything inside.
+    assert!(matches!(
+        classify_transfer(
+            JobKind::Copy,
+            vec![merged(directory, false, false)],
+            Vec::new()
+        ),
+        TransferHistory::Unchanged
+    ));
+    // New outputs are recorded.
+    assert!(matches!(
+        classify_transfer(
+            JobKind::Copy,
+            vec![
+                merged(directory, false, false),
+                merged(EntryKind::File, true, false)
+            ],
+            Vec::new()
+        ),
+        TransferHistory::Record(_)
+    ));
+    // A replaced file without a backup, or a merged move that emptied its
+    // source, changed something that cannot be undone.
+    assert!(matches!(
+        classify_transfer(
+            JobKind::Copy,
+            vec![merged(EntryKind::File, false, false)],
+            Vec::new()
+        ),
+        TransferHistory::Invalidate
+    ));
+    assert!(matches!(
+        classify_transfer(
+            JobKind::Move,
+            vec![merged(directory, false, true)],
+            Vec::new()
+        ),
+        TransferHistory::Invalidate
+    ));
+}
+
+#[test]
+fn discarding_backups_removes_only_unchanged_commander_backups() {
+    let fixture = tempdir().unwrap();
+    let source = fixture.path().join("source");
+    let destination = fixture.path().join("destination");
+    fs::create_dir_all(source.join("folder")).unwrap();
+    fs::create_dir_all(destination.join("source/folder")).unwrap();
+    let names = ["kept.txt", "changed.txt", "touched.txt", "folder/deep.txt"];
+    for name in names {
+        fs::write(source.join(name), b"new").unwrap();
+        fs::write(destination.join("source").join(name), b"old").unwrap();
+    }
+    let vfs = Arc::new(TestFs::new(fixture.path().join("trash")));
+    let summary = OperationEngine::new(vfs.clone())
+        .with_journal_directory(fixture.path().join("jobs"))
+        .spawn_copy(
+            vec![path(&source)],
+            path(&destination),
+            ScanOptions::default(),
+            TransferOptions {
+                conflict_policy: ConflictPolicy::Overwrite,
+                verify: true,
+                durable: true,
+                parallel: false,
+            },
+        )
+        .join();
+    assert_eq!(
+        summary.state,
+        JobState::Done,
+        "{:?}",
+        summary.outcome.errors
+    );
+    let mut backups = summary.outcome.backups;
+    assert_eq!(backups.len(), 4);
+    for backup in &backups {
+        assert_eq!(fs::read(backup.backup.as_path()).unwrap(), b"old");
+    }
+    let backup_of = |name: &str| {
+        backups
+            .iter()
+            .find(|backup| backup.original.as_path().ends_with(name))
+            .unwrap()
+            .backup
+            .clone()
+    };
+    // Backups someone edited or touched, a backup whose original is missing
+    // (an interrupted undo left it the only copy), and a record that does not
+    // name a backup all stay.
+    let changed = backup_of("changed.txt");
+    fs::write(changed.as_path(), b"edited since").unwrap();
+    let touched = backup_of("touched.txt");
+    fs::File::options()
+        .write(true)
+        .open(touched.as_path())
+        .unwrap()
+        .set_modified(UNIX_EPOCH + Duration::from_secs(1_000_000))
+        .unwrap();
+    let deep = backup_of("folder/deep.txt");
+    let kept = backup_of("kept.txt");
+    let deep_original = destination.join("source/folder/deep.txt");
+    fs::remove_file(&deep_original).unwrap();
+    let foreign = fixture.path().join("not-a-backup.txt");
+    fs::write(&foreign, b"user data").unwrap();
+    let mut foreign_record = backups[0].clone();
+    foreign_record.backup = path(&foreign);
+    foreign_record.metadata = LocalFs.stat(&path(&foreign), false).unwrap();
+    backups.push(foreign_record);
+
+    assert_eq!(discard_backups(vfs.as_ref(), &backups), 1);
+    assert!(!kept.as_path().exists());
+    for retained in [&changed, &touched, &deep] {
+        assert!(retained.as_path().exists(), "{retained}");
+    }
+    assert_eq!(fs::read(deep.as_path()).unwrap(), b"old");
+    assert_eq!(fs::read(&foreign).unwrap(), b"user data");
+    for name in ["kept.txt", "changed.txt", "touched.txt"] {
+        assert_eq!(
+            fs::read(destination.join("source").join(name)).unwrap(),
+            b"new"
+        );
+    }
+    // Once its original is back, that backup can go; nothing else changes.
+    fs::write(&deep_original, b"new").unwrap();
+    assert_eq!(discard_backups(vfs.as_ref(), &backups), 1);
+    assert!(!deep.as_path().exists());
+    assert_eq!(discard_backups(vfs.as_ref(), &backups), 0);
+}
+
+#[test]
+fn remote_objects_are_compared_without_inode_numbers() {
+    let fixture = tempdir().unwrap();
+    let file = path(fixture.path().join("file"));
+    fs::write(file.as_path(), b"same").unwrap();
+    let expected = LocalFs.stat(&file, false).unwrap();
+    let mut remounted = expected.clone();
+    remounted.identity = None;
+    assert!(same_object(&remounted, &expected, true));
+    assert!(!same_object(&remounted, &expected, false));
+    let mut edited = expected.clone();
+    edited.size += 1;
+    assert!(!same_object(&edited, &expected, true));
+    assert!(!on_remote_storage(&file));
+    // GVfs FUSE paths are remote even when GIO runs without its GVfs client.
+    let mounted = gtk::glib::user_runtime_dir().join("gvfs/sftp:host=example/file");
+    assert!(on_remote_storage(&path(mounted)));
+}
+
+#[test]
+fn set_aside_copies_use_the_hidden_backup_naming() {
+    let name = set_aside_path(&path("/folder/copied.txt"), 10).unwrap();
+    assert_eq!(name.parent(), Some(path("/folder")));
+    let name = name.file_name().unwrap().to_str().unwrap().to_owned();
+    // Comparisons and recovery treat `.commander-undo-<hex>-<hex>` as Commander's own.
+    let (nonce, index) = name
+        .strip_prefix(".commander-undo-")
+        .and_then(|rest| rest.split_once('-'))
+        .unwrap();
+    assert!(!nonce.is_empty() && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert_eq!(index, "a");
+    assert!(set_aside_path(&path("/"), 0).is_err());
 }

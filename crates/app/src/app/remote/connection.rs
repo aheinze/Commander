@@ -5,6 +5,42 @@ pub(super) struct Protocol {
     pub label: &'static str,
     pub scheme: &'static str,
     pub port: u16,
+    /// The distribution package providing the GVfs backend, when one exists.
+    pub package: Option<&'static str>,
+}
+
+/// GTK regressions run on GIO's local VFS so they never touch real mounts;
+/// they set this to treat every packaged GVfs backend as installed.
+#[cfg(test)]
+pub(in crate::app) static ASSUME_BACKENDS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+impl Protocol {
+    /// Whether an installed GIO backend can mount this scheme.
+    pub fn available(&self) -> bool {
+        #[cfg(test)]
+        if self.package.is_some() && ASSUME_BACKENDS.load(std::sync::atomic::Ordering::Relaxed) {
+            return true;
+        }
+        gio::Vfs::default()
+            .supported_uri_schemes()
+            .iter()
+            .any(|scheme| scheme == self.scheme)
+    }
+
+    /// Explains which package provides a missing backend.
+    pub fn missing_backend(&self) -> String {
+        let name = self.label.split(" · ").next().unwrap_or(self.label);
+        match self.package {
+            Some(package) => format!(
+                "{name} needs the GVfs {name} backend. Install {package} (gvfs-backends on Debian and Ubuntu), then log out and back in."
+            ),
+            None => format!(
+                "{name} needs a GIO provider for {}:// addresses, and GVfs does not include one.",
+                self.scheme
+            ),
+        }
+    }
 }
 
 pub(super) const PROTOCOLS: &[Protocol] = &[
@@ -12,46 +48,55 @@ pub(super) const PROTOCOLS: &[Protocol] = &[
         label: "SFTP · SSH",
         scheme: "sftp",
         port: 22,
+        package: Some("gvfs"),
     },
     Protocol {
         label: "FTP",
         scheme: "ftp",
         port: 21,
+        package: Some("gvfs"),
     },
     Protocol {
         label: "FTP · TLS",
         scheme: "ftps",
         port: 21,
+        package: Some("gvfs"),
     },
     Protocol {
         label: "SMB · Windows share",
         scheme: "smb",
         port: 445,
+        package: Some("gvfs-smb"),
     },
     Protocol {
         label: "WebDAV · HTTPS",
         scheme: "davs",
         port: 443,
+        package: Some("gvfs"),
     },
     Protocol {
         label: "WebDAV · HTTP",
         scheme: "dav",
         port: 80,
+        package: Some("gvfs"),
     },
     Protocol {
         label: "AFP · Apple share",
         scheme: "afp",
         port: 548,
+        package: Some("gvfs-afp"),
     },
     Protocol {
         label: "NFS",
         scheme: "nfs",
         port: 2049,
+        package: Some("gvfs-nfs"),
     },
     Protocol {
         label: "S3",
         scheme: "s3",
         port: 443,
+        package: None,
     },
 ];
 
@@ -198,6 +243,9 @@ impl ConnectionFields {
                 .ok_or("Port must be a number from 1 to 65535.")?;
             if value == protocol.port {
                 -1
+            } else if protocol.scheme == "afp" {
+                // GVfs drops the port from AFP addresses and always dials 548.
+                return Err("AFP connects on port 548 only. Clear the port field.");
             } else {
                 i32::from(value)
             }
@@ -250,6 +298,37 @@ impl ConnectionFields {
 impl RemoteConnection {
     pub(in crate::app) fn parse(uri: &str) -> Result<Self, &'static str> {
         ConnectionFields::parse(uri)?.connection()
+    }
+
+    /// Normalizes a saved address. Earlier versions saved AFP ports, which GVfs
+    /// never used; dropping the port keeps those locations instead of losing them.
+    pub(in crate::app) fn saved_address(uri: &str) -> Option<String> {
+        if let Ok(connection) = Self::parse(uri) {
+            return Some(connection.uri);
+        }
+        let parsed = glib::Uri::parse(uri.trim(), glib::UriFlags::NONE).ok()?;
+        if parsed.scheme() != "afp" || parsed.port() == -1 {
+            return None;
+        }
+        let address = glib::Uri::build_with_user(
+            glib::UriFlags::NONE,
+            "afp",
+            parsed.user().as_deref(),
+            None,
+            None,
+            parsed.host().as_deref(),
+            -1,
+            &parsed.path(),
+            None,
+            None,
+        )
+        .to_str();
+        Self::parse(&address).ok().map(|connection| connection.uri)
+    }
+
+    pub(super) fn protocol(&self) -> Option<&'static Protocol> {
+        let scheme = self.uri.split_once("://")?.0;
+        PROTOCOLS.iter().find(|protocol| protocol.scheme == scheme)
     }
 }
 
@@ -305,6 +384,7 @@ mod tests {
             "ftp://host:0",
             "ftp://host?token=secret",
             "ftp://host/#folder",
+            "afp://host:1548/share",
         ] {
             assert!(ConnectionFields::parse(uri).is_err(), "{uri}");
         }
@@ -319,6 +399,21 @@ mod tests {
             fields.host = host.to_owned();
             assert!(fields.connection().is_err(), "{host}");
         }
+    }
+
+    #[test]
+    fn saved_afp_ports_are_dropped_instead_of_the_location() {
+        assert_eq!(
+            RemoteConnection::saved_address("afp://alex@nas.local:1548/Time%20Machine").as_deref(),
+            Some("afp://alex@nas.local/Time%20Machine")
+        );
+        assert_eq!(
+            RemoteConnection::saved_address("ftp://server:21/").as_deref(),
+            Some("ftp://server")
+        );
+        assert!(RemoteConnection::saved_address("ftp://server:2121/").is_some());
+        assert!(RemoteConnection::saved_address("https://example.com").is_none());
+        assert!(RemoteConnection::saved_address("not an address").is_none());
     }
 
     #[test]

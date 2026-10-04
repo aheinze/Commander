@@ -23,6 +23,7 @@ TESTS = [ROUND_TRIP,
     PREFIX + "sftp_disconnect_during_download_preserves_original_and_retries_after_reconnect",
     PREFIX + "sftp_stalled_listing_times_out_and_cancels_without_waiting_for_io",
     PREFIX + "sftp_stalled_transfer_cancel_keeps_the_source_and_original",
+    PREFIX + "sftp_replace_merge_undo_and_delete_nested_trees",
 ]
 
 

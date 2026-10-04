@@ -682,11 +682,21 @@ pub(super) fn form_row(label: &str, child: &impl IsA<gtk::Widget>) -> gtk::Box {
     row
 }
 
-pub(super) fn show_open_with_dialog(path: VPath) {
+/// Folders are typed by what they are: guessing from a folder's name would
+/// offer the applications for a file with that extension.
+pub(super) fn open_with_content_type(path: &VPath, kind: EntryKind) -> glib::GString {
+    if kind.is_directory() {
+        "inode/directory".into()
+    } else {
+        gio::content_type_guess(Some(path.as_path()), None).0
+    }
+}
+
+pub(super) fn show_open_with_dialog(path: VPath, kind: EntryKind) {
     let Some(window) = relm4::main_application().active_window() else {
         return;
     };
-    let (content_type, _) = gio::content_type_guess(Some(path.as_path()), None);
+    let content_type = open_with_content_type(&path, kind);
     let recommended = gio::AppInfo::recommended_for_type(&content_type);
     let recommended_ids: Vec<_> = recommended.iter().map(gio::AppInfo::id).collect();
     let others: Vec<_> = gio::AppInfo::all_for_type(&content_type)
@@ -710,29 +720,43 @@ pub(super) fn show_open_with_dialog(path: VPath) {
     root.append(&intro);
     let list = gtk::Box::new(gtk::Orientation::Vertical, 1);
     list.add_css_class("open-with-list");
-    let mut sections = vec![("Recommended", recommended), ("Other applications", others)];
-    if sections.iter().all(|(_, apps)| apps.is_empty()) {
-        sections = vec![("All applications", gio::AppInfo::all())];
-    }
-    let mut listed = false;
-    for (heading, apps) in sections {
-        if apps.is_empty() {
-            continue;
+    if recommended.is_empty() && others.is_empty() {
+        let all = more_applications(gio::AppInfo::all(), &[]);
+        if all.is_empty() {
+            open_with_empty(&list, "No applications are available.");
+        } else {
+            open_with_section(&list, "All applications", &all, &path, &dialog);
         }
-        listed = true;
-        let label = gtk::Label::new(Some(heading));
-        label.set_xalign(0.0);
-        label.add_css_class("dialog-eyebrow");
-        label.add_css_class("open-with-section");
-        list.append(&label);
-        for app in apps {
-            list.append(&open_with_row(&app, &path, &dialog));
-        }
-    }
-    if !listed {
-        let empty = gtk::Label::new(Some("No applications are available."));
-        empty.add_css_class("open-with-empty");
-        list.append(&empty);
+    } else {
+        let listed: Vec<_> = recommended.iter().chain(&others).cloned().collect();
+        open_with_section(&list, "Recommended", &recommended, &path, &dialog);
+        open_with_section(&list, "Other applications", &others, &path, &dialog);
+        // Applications that did not register for this type can usually still
+        // open it, like a code editor for a folder.
+        let more = gtk::Button::with_label("Show all applications");
+        more.add_css_class("flat");
+        more.add_css_class("open-with-more");
+        more.set_halign(gtk::Align::Start);
+        more.connect_clicked(glib::clone!(
+            #[weak]
+            list,
+            #[weak]
+            dialog,
+            #[strong]
+            path,
+            move |more| {
+                list.remove(more);
+                let all = more_applications(gio::AppInfo::all(), &listed);
+                if all.is_empty() {
+                    open_with_empty(&list, "No other applications are available.");
+                } else if let Some(first) =
+                    open_with_section(&list, "All applications", &all, &path, &dialog)
+                {
+                    first.grab_focus();
+                }
+            }
+        ));
+        list.append(&more);
     }
     let scrolled = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
@@ -743,6 +767,57 @@ pub(super) fn show_open_with_dialog(path: VPath) {
     root.append(&scrolled);
     view.set_content(Some(&root));
     dialog.present(Some(&window));
+}
+
+/// Applications that can open files or locations but did not register for
+/// this type, by name. Those in `listed` are already offered.
+pub(super) fn more_applications(
+    all: Vec<gio::AppInfo>,
+    listed: &[gio::AppInfo],
+) -> Vec<gio::AppInfo> {
+    let mut more: Vec<gio::AppInfo> = Vec::new();
+    for app in all {
+        if app.should_show()
+            && (app.supports_files() || app.supports_uris())
+            && !listed.iter().chain(&more).any(|other| other.equal(&app))
+        {
+            more.push(app);
+        }
+    }
+    more.sort_by_cached_key(|app| app.display_name().to_lowercase());
+    more
+}
+
+/// Appends a headed group of applications; returns its first row.
+fn open_with_section(
+    list: &gtk::Box,
+    heading: &str,
+    apps: &[gio::AppInfo],
+    path: &VPath,
+    dialog: &adw::Dialog,
+) -> Option<gtk::Button> {
+    if apps.is_empty() {
+        return None;
+    }
+    let label = gtk::Label::new(Some(heading));
+    label.set_xalign(0.0);
+    label.add_css_class("dialog-eyebrow");
+    label.add_css_class("open-with-section");
+    list.append(&label);
+    let rows: Vec<_> = apps
+        .iter()
+        .map(|app| open_with_row(app, path, dialog))
+        .collect();
+    for row in &rows {
+        list.append(row);
+    }
+    rows.into_iter().next()
+}
+
+fn open_with_empty(list: &gtk::Box, message: &str) {
+    let empty = gtk::Label::new(Some(message));
+    empty.add_css_class("open-with-empty");
+    list.append(&empty);
 }
 
 /// One launchable application in the Open With sheet.
@@ -775,14 +850,18 @@ fn open_with_row(app: &gio::AppInfo, path: &VPath, dialog: &adw::Dialog) -> gtk:
     row.set_child(Some(&content));
     let app = app.clone();
     let file = gio::File::for_path(path.as_path());
-    let dialog = dialog.clone();
-    row.connect_clicked(move |_| {
-        if let Err(error) = app.launch(std::slice::from_ref(&file), None::<&gio::AppLaunchContext>)
-        {
-            tracing::warn!(%error, "could not launch application");
+    row.connect_clicked(glib::clone!(
+        #[weak]
+        dialog,
+        move |_| {
+            if let Err(error) =
+                app.launch(std::slice::from_ref(&file), None::<&gio::AppLaunchContext>)
+            {
+                tracing::warn!(%error, "could not launch application");
+            }
+            dialog.close();
         }
-        dialog.close();
-    });
+    ));
     row
 }
 

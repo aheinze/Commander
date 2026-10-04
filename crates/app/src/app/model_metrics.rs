@@ -257,6 +257,11 @@ impl AppModel {
             workspaces: self.workspaces.clone(),
             remote_uris: self.remote_uris.clone(),
             remote_names: self.remote_names.clone(),
+            remote_mounts: self
+                .remote_mounts
+                .iter()
+                .map(|(uri, path)| (uri.clone(), path.to_storage_string()))
+                .collect(),
             appearance: self.appearance,
             color_theme: self.color_theme,
             parallel_transfers: self.parallel_transfers,

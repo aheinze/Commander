@@ -104,6 +104,23 @@ impl AppModel {
         }
     }
 
+    pub(super) fn on_sort_by(
+        &mut self,
+        pane: PaneId,
+        key: SortKey,
+        direction: SortDirection,
+        sender: &ComponentSender<Self>,
+    ) {
+        let sort = &self.pane(pane).sort;
+        if sort.key != key || sort.direction != direction {
+            let sort = &mut self.pane_mut(pane).sort;
+            sort.key = key;
+            sort.direction = direction;
+            self.start_listing(pane, sender);
+            self.persist_session();
+        }
+    }
+
     pub(super) fn on_toggle_sort_direction(
         &mut self,
         pane: PaneId,

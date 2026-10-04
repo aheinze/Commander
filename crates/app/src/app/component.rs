@@ -48,7 +48,8 @@ impl SimpleComponent for AppModel {
             saved.workflow.restore_tabs,
             init.options.right.as_ref(),
         );
-        let vfs: Arc<dyn Vfs> = Arc::new(LocalFs);
+        // Moves SFTP file contents through GVfs's pipelined transfers.
+        let vfs: Arc<dyn Vfs> = Arc::new(crate::gvfs_fs::GvfsFs::default());
         let operation_engine = OperationEngine::new(Arc::clone(&vfs))
             .with_journal_directory(recovery::journal_directory());
         let (thumbnail_scheduler, thumbnail_bridge) =
@@ -78,6 +79,7 @@ impl SimpleComponent for AppModel {
                 }
             };
         let mut model = AppModel {
+            remote_reconnected: [None, None],
             remote_requests: [None, None],
             remote_serial: 0,
             folder_action_target: None,
@@ -121,20 +123,26 @@ impl SimpleComponent for AppModel {
             remote_uris: saved
                 .remote_uris
                 .iter()
-                .filter_map(|uri| {
-                    remote::RemoteConnection::parse(uri)
-                        .ok()
-                        .map(|connection| connection.uri)
-                })
+                .filter_map(|uri| remote::RemoteConnection::saved_address(uri))
                 .collect(),
             remote_names: saved
                 .remote_names
                 .iter()
                 .filter(|(uri, name)| saved.remote_uris.contains(uri) && !name.trim().is_empty())
                 .filter_map(|(uri, name)| {
-                    remote::RemoteConnection::parse(uri)
-                        .ok()
-                        .map(|connection| (connection.uri, name.trim().to_owned()))
+                    remote::RemoteConnection::saved_address(uri)
+                        .map(|uri| (uri, name.trim().to_owned()))
+                })
+                .collect(),
+            remote_mounts: saved
+                .remote_mounts
+                .iter()
+                .filter(|(uri, _)| saved.remote_uris.contains(uri))
+                .filter_map(|(uri, path)| {
+                    Some((
+                        remote::RemoteConnection::saved_address(uri)?,
+                        VPath::from_storage_string(path),
+                    ))
                 })
                 .collect(),
             appearance: saved.appearance,
@@ -838,6 +846,7 @@ impl SimpleComponent for AppModel {
             AppMsg::SetPaneFilter(pane, query) => self.set_filter(pane, query, &sender),
             AppMsg::SetViewMode(mode) => self.on_set_view_mode(mode, &sender),
             AppMsg::SetSort(pane, key) => self.on_set_sort(pane, key, &sender),
+            AppMsg::SortBy(pane, key, direction) => self.on_sort_by(pane, key, direction, &sender),
             AppMsg::ToggleSortDirection(pane) => self.on_toggle_sort_direction(pane, &sender),
             AppMsg::ToggleHiddenActive => self.on_toggle_hidden_active(&sender),
             AppMsg::TogglePreview => self.on_toggle_preview(&sender),
@@ -1274,6 +1283,7 @@ impl SimpleComponent for AppModel {
             AppMsg::RemoveRemote(uri) => {
                 self.remote_uris.retain(|saved| saved != &uri);
                 self.remote_names.remove(&uri);
+                self.remote_mounts.remove(&uri);
                 self.persist_session();
             }
             AppMsg::SaveRemote {

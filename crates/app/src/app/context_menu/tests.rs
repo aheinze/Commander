@@ -42,6 +42,20 @@ fn everyday_actions_lead_and_specialist_tools_follow_the_target() {
         .collect();
     assert!(multi.contains(&CommandId::BatchRename));
     assert!(!multi.contains(&CommandId::Rename) && !multi.contains(&CommandId::OpenWith));
+    let folder = (VPath::from("/tmp/notes.txt"), EntryKind::Directory);
+    let open: Vec<_> = menu::sections(Some(&folder), 1)[0]
+        .1
+        .iter()
+        .map(|row| row.command)
+        .collect();
+    assert_eq!(
+        open,
+        [
+            CommandId::Open,
+            CommandId::OpenInNewTab,
+            CommandId::OpenWith
+        ]
+    );
     let background: Vec<_> = menu::sections(None, 0)
         .into_iter()
         .flat_map(|(_, rows)| rows)
@@ -55,6 +69,36 @@ fn everyday_actions_lead_and_specialist_tools_follow_the_target() {
 #[ignore = "requires an isolated GTK session; run alone with --ignored --test-threads=1"]
 fn gtk_context_menu_search_keyboard_selection_and_paste_destination() {
     assert_eq!(std::env::var("COMMANDER_ISOLATED_TEST").as_deref(), Ok("1"));
+    // The runner gives each test its own data home, so these are the only
+    // user applications GIO finds besides the system's. GIO indexes them
+    // once, so they must exist before anything asks for applications.
+    let applications = glib::user_data_dir().join("applications");
+    std::fs::create_dir_all(&applications).unwrap();
+    for (id, name, exec, types) in [
+        (
+            "folders",
+            "Commander Test Folders",
+            "true %F",
+            "inode/directory;",
+        ),
+        ("editor", "Commander Test Editor", "true %F", ""),
+        ("service", "Commander Test Service", "true", ""),
+    ] {
+        std::fs::write(
+            applications.join(format!("commander-test-{id}.desktop")),
+            format!(
+                "[Desktop Entry]\nType=Application\nName={name}\nExec={exec}\nMimeType={types}\n"
+            ),
+        )
+        .unwrap();
+    }
+    // GIO maps types to applications through this cache, as
+    // update-desktop-database would write it.
+    std::fs::write(
+        applications.join("mimeinfo.cache"),
+        "[MIME Cache]\ninode/directory=commander-test-folders.desktop;\n",
+    )
+    .unwrap();
     adw::init().unwrap();
     relm4::main_adw_application()
         .register(gio::Cancellable::NONE)
@@ -166,6 +210,69 @@ fn gtk_context_menu_search_keyboard_selection_and_paste_destination() {
         std::fs::read(folder.join(&name)).unwrap(),
         b"Context menu paste fixture"
     );
+    // Folders open with applications for folders, not ones guessed from the name.
+    let popover = open(&app, Some(&folder_target));
+    visible_button(&popover, "Open with…")
+        .unwrap()
+        .emit_clicked();
+    wait_until(|| app.widget().visible_dialog().is_some());
+    let dialog = app.widget().visible_dialog().unwrap();
+    let intro = labelled(dialog.upcast_ref(), "open-with-intro").unwrap();
+    assert_eq!(
+        intro.text(),
+        format!(
+            "Destination · {}",
+            gio::content_type_get_description("inode/directory")
+        )
+    );
+    let offered = |dialog: &adw::Dialog| {
+        let mut rows = Vec::new();
+        with_class(dialog.upcast_ref(), "open-with-row", &mut rows);
+        rows.iter()
+            .filter_map(|row| find::<gtk::Label>(row).map(|label| label.text().to_string()))
+            .collect::<Vec<_>>()
+    };
+    let before = offered(&dialog);
+    assert!(
+        before.iter().any(|name| name == "Commander Test Folders"),
+        "{before:?}"
+    );
+    assert!(!before.iter().any(|name| name == "Commander Test Editor"));
+    let more = button(dialog.upcast_ref(), "Show all applications").unwrap();
+    snapshot_dialog(&dialog, "open-with-folder");
+    more.emit_clicked();
+    assert!(button(dialog.upcast_ref(), "Show all applications").is_none());
+    let after = offered(&dialog);
+    assert_eq!(
+        after[..before.len()],
+        before[..],
+        "earlier rows stay in place"
+    );
+    let added = &after[before.len()..];
+    assert!(added.iter().any(|name| name == "Commander Test Editor"));
+    assert!(
+        !after.iter().any(|name| name == "Commander Test Service"),
+        "applications that cannot take a folder are not offered"
+    );
+    assert_eq!(
+        after
+            .iter()
+            .filter(|name| *name == "Commander Test Folders")
+            .count(),
+        1
+    );
+    let mut sorted = added.to_vec();
+    sorted.sort_by_key(|name| name.to_lowercase());
+    assert_eq!(added, sorted);
+    let focus = gtk::prelude::RootExt::focus(app.widget()).unwrap();
+    assert_eq!(
+        find::<gtk::Label>(&focus).map(|label| label.text().to_string()),
+        added.first().cloned(),
+        "keyboard focus moves to the first added application"
+    );
+    snapshot_dialog(&dialog, "open-with-all");
+    dialog.close();
+    wait_until(|| app.widget().visible_dialog().is_none());
 
     app.emit(AppMsg::SelectAllActive);
     wait_until(|| app.model().pane(PaneId::Left).selection.len() == 2);
@@ -609,6 +716,42 @@ fn find<T: IsA<gtk::Widget> + glib::object::IsClass>(widget: &gtk::Widget) -> Op
     None
 }
 
+fn with_class(widget: &gtk::Widget, class: &str, found: &mut Vec<gtk::Widget>) {
+    if widget.has_css_class(class) {
+        found.push(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        with_class(&widget, class, found);
+    }
+}
+
+fn button(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+    let mut buttons = Vec::new();
+    with_class(widget, "flat", &mut buttons);
+    buttons
+        .into_iter()
+        .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
+        .find(|button| button.label().as_deref() == Some(label))
+}
+
+fn labelled(widget: &gtk::Widget, class: &str) -> Option<gtk::Label> {
+    if let Some(label) = widget.downcast_ref::<gtk::Label>()
+        && label.has_css_class(class)
+    {
+        return Some(label.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        child = widget.next_sibling();
+        if let Some(found) = labelled(&widget, class) {
+            return Some(found);
+        }
+    }
+    None
+}
+
 fn button_label(button: &gtk::Button) -> Option<String> {
     find::<gtk::Label>(button.upcast_ref())
         .map(|label| label.text().to_string())
@@ -684,6 +827,32 @@ fn wait_until(mut condition: impl FnMut() -> bool) {
         context.iteration(false);
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+fn snapshot_dialog(dialog: &adw::Dialog, name: &str) {
+    let deadline = Instant::now() + Duration::from_millis(160);
+    let context = glib::MainContext::default();
+    while Instant::now() < deadline {
+        context.iteration(false);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let Some(directory) = std::env::var_os("COMMANDER_TEST_ARTIFACTS") else {
+        return;
+    };
+    let window = dialog.root().and_downcast::<gtk::Window>().unwrap();
+    let child = gtk::prelude::GtkWindowExt::child(&window).unwrap();
+    let snapshot = gtk::Snapshot::new();
+    window.snapshot_child(&child, &snapshot);
+    window
+        .renderer()
+        .unwrap()
+        .render_texture(snapshot.to_node().unwrap(), None)
+        .save_to_png(
+            std::path::Path::new(&directory)
+                .join("snapshots")
+                .join(format!("{name}.png")),
+        )
+        .unwrap();
 }
 
 fn snapshot(app: &relm4::Controller<AppModel>, popover: &gtk::Popover, name: &str) {

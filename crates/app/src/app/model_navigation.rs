@@ -375,8 +375,10 @@ impl AppModel {
         if self.remote_requests[pane.index()]
             .as_ref()
             .is_some_and(|request| !self.pane(pane).tabs.iter().any(|tab| tab.id == request.tab))
+            && let Some(request) = self.remote_requests[pane.index()].take()
         {
-            self.remote_requests[pane.index()].take();
+            // Folders in the other pane may wait for this connection.
+            self.leave_reopen(&request, "Connection cancelled");
         }
         if closing_active {
             self.start_listing(pane, sender);
@@ -660,6 +662,13 @@ impl AppModel {
                 self.start_archive_location(pane, path, true, sender);
                 return;
             }
+            if self.reconnect_remote(pane, &path, sender) {
+                self.pane_mut(pane).listing_cancel = None;
+                return;
+            }
+        }
+        if matches!(event, ListingEvent::Complete { .. }) {
+            self.remote_reconnected[pane.index()] = None;
         }
         let shared_complete = match &event {
             ListingEvent::Complete { listing, .. } => self
@@ -1076,6 +1085,13 @@ impl AppModel {
             name,
         ) {
             Ok(()) => {
+                // A changed address may mount somewhere else; a new name does not.
+                if let Some(old) = replacing.filter(|old| {
+                    remote::RemoteConnection::parse(uri)
+                        .map_or(true, |connection| connection.uri.as_str() != *old)
+                }) {
+                    self.remote_mounts.remove(old);
+                }
                 self.persist_session();
                 if replacing.is_some() {
                     notifications::success("Remote connection saved");

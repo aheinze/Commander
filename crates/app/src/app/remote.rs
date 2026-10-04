@@ -4,6 +4,8 @@
 
 mod connection;
 mod connection_form;
+#[cfg(test)]
+mod live_tests;
 pub(super) mod requests;
 mod saved;
 #[cfg(test)]
@@ -411,7 +413,8 @@ pub(super) fn show_remote_error(
     let Some(window) = relm4::main_application().active_window() else {
         return;
     };
-    let auth_related = looks_like_auth_failure(&error);
+    let missing = needs_local_component(&error);
+    let auth_related = !missing && looks_like_auth_failure(&error);
     let dialog = AlertSheet::new(Some("Connection options"), None);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.add_css_class("remote-error");
@@ -423,7 +426,9 @@ pub(super) fn show_remote_error(
     address.set_can_focus(false);
     address.add_css_class("remote-error-address");
     content.append(&address);
-    let hint = gtk::Label::new(Some(if auth_related {
+    let hint = gtk::Label::new(Some(if missing {
+        "This computer is missing a component for this kind of connection. Install it, or edit the connection to use another protocol."
+    } else if auth_related {
         "Forgetting the saved password asks for a new one on the next attempt. To change the username or password, edit the connection."
     } else {
         "Check that the server is reachable, then try again or edit the connection."
@@ -435,7 +440,9 @@ pub(super) fn show_remote_error(
     dialog.set_extra_child(Some(&content));
     dialog.add_response("cancel", "Cancel");
     dialog.add_response("edit", "Edit Address…");
-    if auth_related {
+    if missing {
+        dialog.set_default_response(Some("edit"));
+    } else if auth_related {
         dialog.add_response("forget", "Forget Password & Retry");
         dialog.set_default_response(Some("forget"));
         dialog.set_response_appearance("forget", adw::ResponseAppearance::Suggested);
@@ -465,7 +472,7 @@ pub(super) fn show_remote_error(
     let window = window.downgrade();
     notifications::action(
         notifications::Kind::Error,
-        &format!("Could not connect: {error}"),
+        &connection_failure(&error),
         "Options",
         move || {
             if let Some(window) = window.upgrade() {
@@ -473,6 +480,18 @@ pub(super) fn show_remote_error(
             }
         },
     );
+}
+
+/// The notice for a failed connection; panes waiting on it show the same text.
+pub(super) fn connection_failure(error: &str) -> String {
+    format!("Could not connect: {error}")
+}
+
+/// Failures that only installing a package fixes, so retrying cannot help.
+fn needs_local_component(error: &str) -> bool {
+    error.contains("needs the GVfs")
+        || error.contains("needs a GIO provider")
+        || error.contains(MISSING_FUSE)
 }
 
 pub(super) fn looks_like_auth_failure(error: &str) -> bool {
@@ -492,20 +511,13 @@ pub(super) fn looks_like_auth_failure(error: &str) -> bool {
 }
 
 /// Removes the passwords GVfs stored in the keyring for the address's server.
-/// Returns how many entries were cleared. GVfs records the server exactly as
-/// typed, so a `.local` host is cleared under both spellings.
+/// Returns how many entries were cleared.
 pub(super) fn forget_remote_password(uri: &str) -> Result<usize, String> {
-    let fields = connection::ConnectionFields::parse(uri).map_err(str::to_owned)?;
-    let scheme = connection::PROTOCOLS[fields.protocol].scheme;
-    let host = fields.host;
-    let mut servers = vec![host.to_owned()];
-    if let Some(short) = host.strip_suffix(".local") {
-        servers.push(short.to_owned());
-    }
     let mut cleared = 0;
-    for server in servers {
+    for attributes in keyring_queries(uri)? {
         let matches = Command::new("secret-tool")
-            .args(["search", "--all", "protocol", scheme, "server", &server])
+            .args(["search", "--all"])
+            .args(&attributes)
             .output()
             .map_err(|error| format!("secret-tool is not available: {error}"))?;
         cleared += String::from_utf8_lossy(&matches.stdout)
@@ -513,14 +525,40 @@ pub(super) fn forget_remote_password(uri: &str) -> Result<usize, String> {
             .filter(|line| line.starts_with("[/org/freedesktop/secrets/"))
             .count();
         let status = Command::new("secret-tool")
-            .args(["clear", "protocol", scheme, "server", &server])
+            .arg("clear")
+            .args(&attributes)
             .status()
             .map_err(|error| format!("secret-tool is not available: {error}"))?;
         if !status.success() {
-            return Err(format!("Could not clear the saved password for {server}"));
+            return Err(format!(
+                "Could not clear the saved password for {}",
+                attributes[3]
+            ));
         }
     }
     Ok(cleared)
+}
+
+/// The keyring attributes of GVfs's network passwords for an address. GVfs
+/// records the server exactly as typed, so a `.local` host is matched under
+/// both spellings. A known user name keeps other accounts on the same server.
+fn keyring_queries(uri: &str) -> Result<Vec<Vec<String>>, String> {
+    let fields = connection::ConnectionFields::parse(uri).map_err(str::to_owned)?;
+    let scheme = connection::PROTOCOLS[fields.protocol].scheme;
+    let mut servers = vec![fields.host.clone()];
+    if let Some(short) = fields.host.strip_suffix(".local") {
+        servers.push(short.to_owned());
+    }
+    Ok(servers
+        .into_iter()
+        .map(|server| {
+            let mut attributes = vec!["protocol".into(), scheme.into(), "server".into(), server];
+            if !fields.anonymous && !fields.username.is_empty() {
+                attributes.extend(["user".into(), fields.username.clone()]);
+            }
+            attributes
+        })
+        .collect())
 }
 
 /// Mounts an SMB host anonymously and lists its shares under the host row.
@@ -688,10 +726,21 @@ fn scheme_label(uri: &str) -> &'static str {
     }
 }
 
+const MISSING_FUSE: &str = "Install gvfs-fuse";
+
 /// Mounts a connection and resolves the requested folder through GVfs/FUSE.
-pub(super) async fn mount_connection(connection: RemoteConnection) -> Result<VPath, String> {
+/// Sign-in and host-key prompts pause `deadline` while they wait for the user.
+pub(super) async fn mount_connection(
+    connection: RemoteConnection,
+    deadline: Option<requests::Deadline>,
+) -> Result<VPath, String> {
+    if let Some(protocol) = connection.protocol()
+        && !protocol.available()
+    {
+        return Err(protocol.missing_backend());
+    }
     let file = gio::File::for_uri(&connection.uri);
-    let operation = mount_operation_with_credentials(connection.credentials);
+    let operation = mount_operation_with_credentials(connection.credentials, deadline);
     if let Err(error) = file
         .mount_enclosing_volume_future(gio::MountMountFlags::NONE, Some(&operation))
         .await
@@ -717,7 +766,7 @@ pub(super) async fn mount_connection(connection: RemoteConnection) -> Result<VPa
             .find_map(|mount| {
                 let root = mount.root();
                 let base = root.path()?;
-                if root == file {
+                if root.equal(&file) {
                     Some(base)
                 } else {
                     root.relative_path(&file)
@@ -726,7 +775,9 @@ pub(super) async fn mount_connection(connection: RemoteConnection) -> Result<VPa
             })
     });
     let path = path.ok_or_else(|| {
-        "The remote mounted but did not expose a native filesystem path".to_owned()
+        format!(
+            "The server connected, but GVfs did not expose it as a local folder. {MISSING_FUSE}, then log out and back in."
+        )
     })?;
     // A successful GIO mount can precede replacement of a disconnected FUSE view.
     // Verify the path used by the file engine off the GTK thread before navigation/retry.
@@ -761,13 +812,22 @@ pub(super) async fn mount_connection(connection: RemoteConnection) -> Result<VPa
 
 /// Native credential and host-key sheets for mounts without a connection form.
 pub(super) fn mount_operation() -> gio::MountOperation {
-    mount_operation_with_credentials(None)
+    mount_operation_with_credentials(None, None)
 }
 
 fn mount_operation_with_credentials(
     credentials: Option<connection::Credentials>,
+    deadline: Option<requests::Deadline>,
 ) -> gio::MountOperation {
     let operation = gio::MountOperation::new();
+    if let Some(deadline) = &deadline {
+        // Only prompts pause the deadline: answering or aborting one resumes it.
+        let answered = deadline.clone();
+        operation.connect_reply(move |_, _| answered.resume());
+        let aborted = deadline.clone();
+        operation.connect_aborted(move |_| aborted.resume());
+    }
+    let question_deadline = deadline.clone();
     // GMountOperation's own class handlers reply "unhandled" from an idle, which
     // GVfs reports as a cancelled dialog. Stopping the emission after presenting
     // the sheet keeps the reply ours.
@@ -792,11 +852,14 @@ fn mount_operation_with_credentials(
                 .map(|login| login.domain.as_str())
                 .filter(|domain| !domain.is_empty())
                 .unwrap_or(default_domain);
+            if let Some(deadline) = &deadline {
+                deadline.pause();
+            }
             show_password_prompt(operation, message, user, domain, flags);
         },
     );
     // `ask-question` carries a string array, which the bindings do not wrap.
-    operation.connect_local("ask-question", false, |values| {
+    operation.connect_local("ask-question", false, move |values| {
         let operation = values
             .first()
             .and_then(|value| value.get::<gio::MountOperation>().ok());
@@ -809,6 +872,9 @@ fn mount_operation_with_credentials(
             .and_then(|value| value.get::<Vec<String>>().ok())
             .unwrap_or_default();
         if let Some(operation) = operation {
+            if let Some(deadline) = &question_deadline {
+                deadline.pause();
+            }
             show_question_prompt(&operation, &message, &choices);
             operation.stop_signal_emission_by_name("ask-question");
         }
@@ -956,10 +1022,12 @@ fn show_question_prompt(operation: &gio::MountOperation, message: &str, choices:
     for (id, label) in ids.iter().zip(choices) {
         dialog.add_response(id, label);
     }
-    // GVfs lists the cautious option last; make it the default and what Escape picks.
+    // GVfs lists the cautious option last; make it the default. Closing the
+    // sheet aborts the mount, which also releases its connection deadline.
     if let Some(last) = ids.last() {
         dialog.set_default_response(Some(last));
     }
+    dialog.set_close_response("abort");
     dialog.close_on_abort(operation);
     let operation = operation.clone();
     dialog.connect_response(None, move |_, response| {
@@ -992,7 +1060,7 @@ mod tests {
                         ))
                         .unwrap();
                         let file = gio::File::for_uri(&connection.uri);
-                        let path = mount_connection(connection).await.unwrap();
+                        let path = mount_connection(connection, None).await.unwrap();
                         assert_eq!(
                             std::fs::read_to_string(path.as_path().join("proof.txt")).unwrap(),
                             "FTP connection verified\n"
@@ -1026,7 +1094,7 @@ mod tests {
                     ))
                     .unwrap();
                     assert!(
-                        mount_connection(invalid).await.is_err(),
+                        mount_connection(invalid, None).await.is_err(),
                         "rejected credentials must not mount successfully"
                     );
                     let connection = RemoteConnection::parse(&format!(
@@ -1034,7 +1102,7 @@ mod tests {
                     ))
                     .unwrap();
                     let file = gio::File::for_uri(&connection.uri);
-                    let mounted = mount_connection(connection).await.unwrap();
+                    let mounted = mount_connection(connection, None).await.unwrap();
                     let fixture = tempfile::tempdir().unwrap();
                     let destination = fixture.path().join("large.bin");
                     std::fs::write(&destination, "original destination").unwrap();
@@ -1155,6 +1223,50 @@ mod tests {
         ));
         assert!(looks_like_auth_failure("Password dialog cancelled"));
         assert!(!looks_like_auth_failure("Connection refused"));
+    }
+
+    #[test]
+    fn forgetting_a_password_keeps_other_accounts_on_the_server() {
+        assert_eq!(
+            keyring_queries("sftp://alice@nas.local/home").unwrap(),
+            [
+                ["protocol", "sftp", "server", "nas.local", "user", "alice"],
+                ["protocol", "sftp", "server", "nas", "user", "alice"],
+            ]
+        );
+        assert_eq!(
+            keyring_queries("smb://WORK;bob@server/share").unwrap(),
+            [["protocol", "smb", "server", "server", "user", "bob"]]
+        );
+        // Without a user name in the address, every saved login for the server goes.
+        assert_eq!(
+            keyring_queries("ftp://server/").unwrap(),
+            [["protocol", "ftp", "server", "server"]]
+        );
+        assert_eq!(
+            keyring_queries("ftp://anonymous@server/").unwrap(),
+            [["protocol", "ftp", "server", "server"]]
+        );
+    }
+
+    #[test]
+    fn missing_backends_are_reported_before_mounting() {
+        let s3 = RemoteConnection::parse("s3://bucket.example/photos").unwrap();
+        let protocol = s3.protocol().unwrap();
+        assert!(!protocol.available(), "no GVfs release ships an S3 backend");
+        let context = glib::MainContext::new();
+        let error = context
+            .with_thread_default(|| context.block_on(mount_connection(s3, None)))
+            .unwrap()
+            .unwrap_err();
+        assert!(needs_local_component(&error), "{error}");
+        assert!(!looks_like_auth_failure(&error));
+        let smb = connection::PROTOCOLS
+            .iter()
+            .find(|protocol| protocol.scheme == "smb")
+            .unwrap();
+        assert!(smb.missing_backend().contains("Install gvfs-smb"));
+        assert!(needs_local_component(&smb.missing_backend()));
     }
 
     #[test]

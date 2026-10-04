@@ -52,9 +52,6 @@ pub(super) fn selection_reason(command: CommandId, hits: &[SearchHit]) -> Option
     if command == Paste && !hits[0].kind.is_directory() {
         return Some("Select a folder to paste into");
     }
-    if command == OpenWith && hits[0].kind.is_directory() {
-        return Some("Select a file to open with another application");
-    }
     if command == OpenInNewTab && !hits[0].kind.is_directory() && !is_archive_path(&hits[0].path) {
         return Some("Select a folder or archive to open in a new tab");
     }
@@ -131,7 +128,7 @@ impl AppModel {
                 self.on_close_search();
                 self.reveal_path(*pane, first.path.clone(), sender);
             }
-            CommandId::OpenWith => show_open_with_dialog(first.path.clone()),
+            CommandId::OpenWith => show_open_with_dialog(first.path.clone(), first.kind),
             CommandId::OpenOtherPane => {
                 self.on_close_search();
                 if first.kind.is_directory() || is_archive_path(&first.path) {
@@ -260,5 +257,22 @@ mod tests {
         assert!(selection_reason(CommandId::Rename, &hits).is_some());
         assert!(selection_reason(CommandId::Trash, &hits).is_none());
         assert!(selection_reason(CommandId::Trash, &[]).is_some());
+    }
+
+    #[test]
+    fn folders_open_with_applications_for_folders() {
+        let folder = hit("/one/notes.txt", EntryKind::Directory);
+        let file = hit("/one/notes.txt", EntryKind::File);
+        assert!(selection_reason(CommandId::OpenWith, std::slice::from_ref(&folder)).is_none());
+        assert!(selection_reason(CommandId::OpenWith, &[folder.clone(), file.clone()]).is_some());
+        // A folder named like a text file is still a folder.
+        assert_eq!(
+            super::super::dialogs::open_with_content_type(&folder.path, folder.kind),
+            "inode/directory"
+        );
+        assert_eq!(
+            super::super::dialogs::open_with_content_type(&file.path, file.kind),
+            "text/plain"
+        );
     }
 }

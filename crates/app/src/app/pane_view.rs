@@ -268,6 +268,8 @@ pub(super) struct PaneWidgets {
     pub(super) loading_revealer: gtk::Revealer,
     pub(super) loading_label: gtk::Label,
     pub(super) column_view: gtk::ColumnView,
+    /// Set while rendering applies the pane's sort to the column headers.
+    syncing_sort_headers: Rc<Cell<bool>>,
     pub(super) list_hadjustment: gtk::Adjustment,
     list_vadjustment: gtk::Adjustment,
     grid_vadjustment: gtk::Adjustment,
@@ -676,6 +678,8 @@ impl PaneWidgets {
                 Rc::clone(&file_drag_ui),
             );
         }
+        let syncing_sort_headers = Rc::new(Cell::new(false));
+        connect_header_sorting(&column_view, pane, sender, Rc::clone(&syncing_sort_headers));
         {
             let input = sender.input_sender().clone();
             column_view.connect_activate(move |_, position| {
@@ -878,6 +882,7 @@ impl PaneWidgets {
             loading_revealer,
             loading_label,
             column_view,
+            syncing_sort_headers,
             list_hadjustment,
             list_vadjustment,
             grid_vadjustment,
@@ -1272,6 +1277,20 @@ impl PaneWidgets {
                     SortDirection::Ascending => "commander-arrow-down-a-z-symbolic",
                     SortDirection::Descending => "commander-arrow-down-z-a-symbolic",
                 });
+            // Type has no column, so sorting by it clears the header arrows.
+            let column = ColumnKind::ALL
+                .into_iter()
+                .find(|kind| kind.sort_key() == state.sort.key)
+                .and_then(|kind| header_column(&self.column_view, kind));
+            self.syncing_sort_headers.set(true);
+            self.column_view.sort_by_column(
+                column.as_ref(),
+                match state.sort.direction {
+                    SortDirection::Ascending => gtk::SortType::Ascending,
+                    SortDirection::Descending => gtk::SortType::Descending,
+                },
+            );
+            self.syncing_sort_headers.set(false);
         }
         let glob_state = (state.glob_open, state.glob_select, state.glob_query.clone());
         if self.rendered_glob.as_ref() != Some(&glob_state) {
@@ -2508,6 +2527,8 @@ pub(super) fn build_column_browser_factory(
 }
 
 impl ColumnKind {
+    const ALL: [Self; 3] = [Self::Name, Self::Size, Self::Modified];
+
     pub(super) const fn title(self) -> &'static str {
         match self {
             Self::Name => "Name",
@@ -2515,6 +2536,59 @@ impl ColumnKind {
             Self::Modified => "Modified",
         }
     }
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Name => "name",
+            Self::Size => "size",
+            Self::Modified => "modified",
+        }
+    }
+
+    const fn sort_key(self) -> SortKey {
+        match self {
+            Self::Name => SortKey::Name,
+            Self::Size => SortKey::Size,
+            Self::Modified => SortKey::Modified,
+        }
+    }
+}
+
+fn header_column(view: &gtk::ColumnView, kind: ColumnKind) -> Option<gtk::ColumnViewColumn> {
+    let columns = view.columns();
+    (0..columns.n_items())
+        .filter_map(|index| columns.item(index).and_downcast::<gtk::ColumnViewColumn>())
+        .find(|column| column.id().as_deref() == Some(kind.id()))
+}
+
+/// Clicking a header sorts by that column; clicking it again reverses the order.
+fn connect_header_sorting(
+    view: &gtk::ColumnView,
+    pane: PaneId,
+    sender: &ComponentSender<AppModel>,
+    syncing: Rc<Cell<bool>>,
+) {
+    let Some(sorter) = view.sorter().and_downcast::<gtk::ColumnViewSorter>() else {
+        return;
+    };
+    let input = sender.input_sender().clone();
+    sorter.connect_changed(move |sorter, _| {
+        if syncing.get() {
+            return;
+        }
+        let Some(kind) = sorter.primary_sort_column().and_then(|column| {
+            ColumnKind::ALL
+                .into_iter()
+                .find(|kind| column.id().as_deref() == Some(kind.id()))
+        }) else {
+            return;
+        };
+        let direction = match sorter.primary_sort_order() {
+            gtk::SortType::Descending => SortDirection::Descending,
+            _ => SortDirection::Ascending,
+        };
+        let _ = input.send(AppMsg::SortBy(pane, kind.sort_key(), direction));
+    });
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2661,6 +2735,11 @@ pub(super) fn append_column(
     });
 
     let column = gtk::ColumnViewColumn::new(Some(kind.title()), Some(factory));
+    column.set_id(Some(kind.id()));
+    // The listing worker sorts rows. A sorter that never reorders makes the
+    // header clickable and shows the direction; clicks are read back from the
+    // view's sorter (see `connect_header_sorting`).
+    column.set_sorter(Some(&gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal)));
     column.set_resizable(true);
     if matches!(kind, ColumnKind::Name) {
         column.set_fixed_width(80);

@@ -1191,9 +1191,28 @@ fn copy_file_contents(
     if entry.metadata.allocated_size < entry.metadata.size
         && let Ok(Some(ranges)) = vfs.sparse_ranges(&entry.source, entry.metadata.size)
     {
-        copy_sparse(vfs, entry, temp, &ranges, control, outcome, progress)?;
-        outcome.used(CopyMethod::Sparse);
-        return Ok(0);
+        match vfs.set_len(temp, entry.metadata.size) {
+            Ok(()) => {
+                copy_sparse(vfs, entry, temp, &ranges, control, outcome, progress)?;
+                outcome.used(CopyMethod::Sparse);
+                return Ok(0);
+            }
+            // Filesystems that only replace whole files (GVfs WebDAV) cannot
+            // size a file before filling it, so their copies are dense.
+            Err(error)
+                if matches!(error, VfsError::Unsupported { .. })
+                    || matches!(
+                        error.io_kind(),
+                        Some(std::io::ErrorKind::NotFound | std::io::ErrorKind::Unsupported)
+                    ) => {}
+            Err(error) => {
+                return Err(JobError::from_vfs(
+                    temp.clone(),
+                    "create sparse file",
+                    &error,
+                ));
+            }
+        }
     }
 
     control
@@ -1253,8 +1272,6 @@ fn copy_sparse(
     outcome: &mut TransferOutcome,
     progress: &mut impl FnMut(TransferProgress),
 ) -> Result<(), JobError> {
-    vfs.set_len(temp, entry.metadata.size)
-        .map_err(|error| JobError::from_vfs(temp.clone(), "create sparse file", &error))?;
     let mut source = vfs
         .open_read(&entry.source)
         .map_err(|error| JobError::from_vfs(entry.source.clone(), "open sparse source", &error))?;
@@ -1326,9 +1343,14 @@ fn copy_buffered(
             .seek(SeekFrom::Start(offset))
             .map_err(|error| io_job_error(entry.source.clone(), "seek source", error))?;
     }
-    let mut destination = vfs
-        .open_write(temp)
-        .map_err(|error| JobError::from_vfs(temp.clone(), "open destination", &error))?;
+    // Starting over rewrites the fresh temporary file; continuing after a
+    // partial range copy keeps its bytes.
+    let mut destination = if offset == 0 {
+        vfs.rewrite(temp)
+    } else {
+        vfs.open_write(temp)
+    }
+    .map_err(|error| JobError::from_vfs(temp.clone(), "open destination", &error))?;
     if offset > 0 {
         destination
             .seek(SeekFrom::Start(offset))
@@ -1347,8 +1369,13 @@ fn copy_buffered(
     destination
         .flush()
         .map_err(|error| io_job_error(temp.clone(), "flush destination", error))?;
-    vfs.set_len(temp, entry.metadata.size)
-        .map_err(|error| JobError::from_vfs(temp.clone(), "set destination length", &error))?;
+    drop(destination);
+    // Writing exactly the scanned size needs no resize, which whole-file
+    // filesystems (GVfs WebDAV) reject anyway.
+    if offset.saturating_add(copied) != entry.metadata.size {
+        vfs.set_len(temp, entry.metadata.size)
+            .map_err(|error| JobError::from_vfs(temp.clone(), "set destination length", &error))?;
+    }
     outcome.bytes_read = outcome.bytes_read.saturating_add(copied);
     Ok(())
 }

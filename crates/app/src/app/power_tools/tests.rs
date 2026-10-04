@@ -158,6 +158,9 @@ fn gtk_power_tools_preview_duplicates_and_compare() {
     app.emit(AppMsg::ExecuteCommand(CommandId::BatchRename));
     wait(|| app.widget().visible_dialog().is_some());
     let dialog = app.widget().visible_dialog().unwrap();
+    assert!(!button(&dialog, "Rename items").is_sensitive());
+    // Item kinds and existing names are read off the GTK thread.
+    wait(|| text(&dialog, "Items: 2"));
     let regex = children(&dialog)
         .into_iter()
         .filter_map(|w| w.downcast::<gtk::CheckButton>().ok())

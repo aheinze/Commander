@@ -232,9 +232,9 @@ fn gtk_toasts_replace_inline_feedback_queue_safely_and_work_in_dialogs() {
     app.state().get_mut().model.begin_mount(
         PaneId::Left,
         "sftp://test.invalid/projects".into(),
-        std::future::ready(Err("Permission denied".into())),
         Duration::from_secs(60),
         app.sender(),
+        |_| std::future::ready(Err("Permission denied".into())),
     );
     wait_until(|| !pending().is_empty());
     assert!(app.widget().visible_dialog().is_none());

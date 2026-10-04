@@ -633,10 +633,46 @@ impl AppModel {
         const HISTORY_LIMIT: usize = 100;
         self.undo_stack.push(entry);
         if self.undo_stack.len() > HISTORY_LIMIT {
-            self.undo_stack.remove(0);
+            let evicted = self.undo_stack.remove(0);
+            self.discard_history([evicted]);
         }
+        // Redo entries hold no backups: undoing put the originals back.
         self.redo_stack.clear();
         self.persist_history();
+    }
+
+    /// Removes the undo backups of entries that leave history for good.
+    fn discard_history(&mut self, entries: impl IntoIterator<Item = HistoryEntry>) {
+        let backups = entries
+            .into_iter()
+            .flat_map(|entry| match entry {
+                HistoryEntry::Replaced { backups, .. } => backups,
+                _ => Vec::new(),
+            })
+            .collect();
+        self.discard_backups(backups);
+    }
+
+    /// Deletes backups no history entry can restore. They are hidden copies of
+    /// replaced files; left alone they would accumulate, also on servers.
+    fn discard_backups(&mut self, backups: Vec<dualpane_engine::journal::BackupRecord>) {
+        if backups.is_empty() {
+            return;
+        }
+        let vfs = Arc::clone(&self.vfs);
+        match thread::Builder::new()
+            .name("commander-discard-backups".to_owned())
+            .spawn(move || {
+                let removed = fileops::discard_backups(vfs.as_ref(), &backups);
+                tracing::debug!(
+                    removed,
+                    retained = backups.len() - removed,
+                    "undo backups discarded"
+                );
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => tracing::warn!(%error, "could not start removing undo backups"),
+        }
     }
 
     pub(super) fn start_history(
@@ -978,25 +1014,33 @@ impl AppModel {
             if operated.as_ref() == Some(&selected) {
                 self.clear_selection(source_pane);
             }
+            // Backups of a finished job serve undo only; recovery needs them
+            // just for jobs that failed. Without an entry keeping them, they go.
+            let mut unclaimed = backups.clone();
             if kind == JobKind::Trash && !trash_records.is_empty() {
                 self.record_history(HistoryEntry::Trash {
                     records: trash_records,
                 });
             } else if history.is_some() && !transfers.is_empty() {
-                if let Some(history) =
-                    fileops::transfer_history_with_backups(kind, transfers, backups)
-                {
-                    self.record_history(history);
-                } else {
-                    self.undo_stack.clear();
-                    self.redo_stack.clear();
-                    self.persist_history();
-                    self.push_operation_log(
-                        "Undo is unavailable for transfers that replace or merge existing items"
-                            .to_owned(),
-                    );
+                match fileops::classify_transfer(kind, transfers, backups) {
+                    fileops::TransferHistory::Record(history) => {
+                        unclaimed.clear();
+                        self.record_history(history);
+                    }
+                    fileops::TransferHistory::Unchanged => {}
+                    fileops::TransferHistory::Invalidate => {
+                        let dropped = std::mem::take(&mut self.undo_stack);
+                        self.discard_history(dropped);
+                        self.redo_stack.clear();
+                        self.persist_history();
+                        self.push_operation_log(
+                            "Undo is unavailable for transfers that replace or merge existing items"
+                                .to_owned(),
+                        );
+                    }
                 }
             }
+            self.discard_backups(unclaimed);
         } else {
             let summary = errors.first().map_or_else(
                 || format!("{kind:?} ended in {state:?}"),
@@ -1042,7 +1086,7 @@ impl AppModel {
         &mut self,
         entry: HistoryEntry,
         direction: HistoryDirection,
-        result: Result<(), String>,
+        result: Result<fileops::Reversal, String>,
         sender: &ComponentSender<Self>,
     ) {
         self.history_busy = false;
@@ -1051,7 +1095,7 @@ impl AppModel {
             _ => None,
         };
         match result {
-            Ok(()) => {
+            Ok(reversal) => {
                 if let HistoryEntry::BatchRename { moves } = &entry {
                     for (from, to) in moves {
                         let (source, destination) = match direction {
@@ -1075,9 +1119,22 @@ impl AppModel {
                         self.persist_session();
                     }
                 }
-                match direction {
-                    HistoryDirection::Undo => self.redo_stack.push(entry),
-                    HistoryDirection::Redo => self.undo_stack.push(entry),
+                match (direction, reversal) {
+                    (HistoryDirection::Undo, fileops::Reversal::Unavailable { leftovers }) => {
+                        // Later operations were redone on top of the copies just
+                        // deleted; replaying them now would act on a different state.
+                        self.redo_stack.clear();
+                        let mut message = "Undone. Redo is not available: remote storage has no trash, so the copies were deleted.".to_owned();
+                        if leftovers > 0 {
+                            message.push_str(&format!(
+                                " {leftovers} hidden copies named .commander-undo-… could not be deleted."
+                            ));
+                        }
+                        self.push_operation_log(message.clone());
+                        notifications::info(&message);
+                    }
+                    (HistoryDirection::Undo, _) => self.redo_stack.push(entry),
+                    (HistoryDirection::Redo, _) => self.undo_stack.push(entry),
                 }
             }
             Err(error) => {

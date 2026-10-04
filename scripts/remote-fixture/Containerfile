@@ -1,0 +1,16 @@
+# Disposable SMB, AFP and WebDAV servers for scripts/test-remotes.py.
+# Throwaway credentials only: the fixture publishes ports on loopback.
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf -y install --setopt=install_weak_deps=False \
+        samba netatalk python3-wsgidav python3-cheroot iproute util-linux \
+    && dnf clean all
+RUN useradd --no-create-home --shell /sbin/nologin commander \
+    && echo 'commander:test-password' | chpasswd \
+    && printf 'test-password\ntest-password\n' | smbpasswd -s -a commander \
+    && mkdir -p /srv/files \
+    && chown commander:commander /srv/files
+COPY smb.conf /etc/samba/smb.conf
+COPY afp.conf /etc/netatalk/afp.conf
+COPY wsgidav.yaml /etc/wsgidav.yaml
+COPY serve.sh /usr/local/bin/serve
+CMD ["/usr/local/bin/serve"]

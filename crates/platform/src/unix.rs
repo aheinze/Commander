@@ -120,6 +120,28 @@ pub fn metadata(path: &Path, follow: bool) -> io::Result<Metadata> {
     metadata_impl(path, follow)
 }
 
+/// Makes the kernel fetch a path's attributes from its filesystem again. FUSE
+/// caches them, so changes made around a FUSE mount (for example through the
+/// filesystem's own client library) stay invisible until this or a timeout.
+pub fn refresh_metadata(path: &Path) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        fs::statx(
+            CWD,
+            path,
+            AtFlags::SYMLINK_NOFOLLOW | AtFlags::STATX_FORCE_SYNC,
+            fs::StatxFlags::BASIC_STATS,
+        )
+        .map(|_| ())
+        .map_err(io::Error::from)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// Changes Unix permission and special mode bits without following UI-side paths.
 pub fn set_mode(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(target_os = "linux")]
@@ -278,6 +300,26 @@ pub fn create_reflink(_source: &Path, destination: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Reopens a file this process created, discarding its contents. Filesystems
+/// that only replace whole files, such as GVfs WebDAV over FUSE, refuse to
+/// reopen an existing file for writing in place. GVfs also creates the file
+/// on the server only when FUSE's asynchronous release of the creating
+/// descriptor runs, so a reopen can briefly miss a file that does exist.
+pub fn open_rewrite(path: &Path) -> io::Result<File> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match OpenOptions::new().write(true).truncate(true).open(path) {
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Opens an existing file without truncation for sparse or resumed copies.
 pub fn open_write(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).open(path)
@@ -343,7 +385,13 @@ pub fn copy_file_range(
     const CHUNK: usize = 8 * 1024 * 1024;
 
     let source = File::open(source)?;
-    let destination = OpenOptions::new().write(true).open(destination)?;
+    // A copy from the start fills a fresh file, which whole-file filesystems
+    // (GVfs WebDAV) can only rewrite.
+    let destination = if offset == 0 {
+        open_rewrite(destination)?
+    } else {
+        OpenOptions::new().write(true).open(destination)?
+    };
     let _ = fs::fadvise(&source, offset, None, Advice::Sequential);
     let mut source_offset = offset;
     let mut destination_offset = offset;
@@ -820,6 +868,12 @@ fn current_process_owner() -> (u32, u32) {
     })
 }
 
+/// Permissions a newly created file or folder receives under the process umask.
+#[must_use]
+pub fn default_creation_mode(directory: bool) -> Option<u32> {
+    current_process_umask().map(|mask| if directory { 0o777 } else { 0o666 } & !mask)
+}
+
 fn current_process_umask() -> Option<u32> {
     use std::sync::OnceLock;
 
@@ -941,7 +995,19 @@ mod tests {
 
     use tempfile::tempdir;
 
-    use super::read_directory;
+    use super::{open_rewrite, read_directory};
+
+    #[test]
+    fn rewriting_a_created_file_discards_its_contents() {
+        use std::io::Write;
+        let fixture = tempdir().expect("fixture");
+        let path = fixture.path().join("temporary");
+        fs::write(&path, b"stale contents").expect("created file");
+        let mut file = open_rewrite(&path).expect("rewrite");
+        file.write_all(b"new").expect("write");
+        drop(file);
+        assert_eq!(fs::read(&path).expect("read back"), b"new");
+    }
 
     #[test]
     fn directory_stream_preserves_invalid_utf8_names() {

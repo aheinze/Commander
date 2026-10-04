@@ -13,6 +13,7 @@ pub use error::IndexError;
 pub use filter::{FilterResult, FilterStatus, FuzzyFilter, filter_listing};
 pub use listing::{
     Listing, ListingEvent, ListingRequest, ListingTask, ListingTimings, RowIterator,
+    listing_blocked,
 };
 pub use metadata::{
     MetadataFailure, MetadataResult, hydrate_metadata, hydrate_metadata_range,

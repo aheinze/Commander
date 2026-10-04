@@ -1,0 +1,16 @@
+host: 0.0.0.0
+port: 8080
+server: cheroot
+provider_mapping:
+  "/": /srv/files
+http_authenticator:
+  domain_controller: null
+  accept_basic: true
+  accept_digest: true
+  default_to_digest: true
+simple_dc:
+  user_mapping:
+    "*":
+      commander:
+        password: test-password
+verbose: 3

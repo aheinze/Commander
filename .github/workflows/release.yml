@@ -108,7 +108,8 @@ jobs:
             libgtk-4-dev libadwaita-1-dev librsvg2-dev libgdk-pixbuf-2.0-dev \
             libpango1.0-dev libglib2.0-bin libgdk-pixbuf2.0-bin \
             adwaita-icon-theme hicolor-icon-theme shared-mime-info \
-            file findutils desktop-file-utils zstd xvfb xauth dbus-x11
+            file findutils desktop-file-utils zstd xvfb xauth dbus-x11 \
+            gvfs
       - name: Install pinned Rust toolchain
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component clippy --component rustfmt
       - name: Install verified packaging tools

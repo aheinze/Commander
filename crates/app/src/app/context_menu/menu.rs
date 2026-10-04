@@ -97,12 +97,12 @@ pub(super) fn sections(
                 "commander-eye-symbolic",
                 CommandId::QuickLook,
             ));
-            open.push(action(
-                "Open with…",
-                "commander-app-window-symbolic",
-                CommandId::OpenWith,
-            ));
         }
+        open.push(action(
+            "Open with…",
+            "commander-app-window-symbolic",
+            CommandId::OpenWith,
+        ));
         groups.push((false, open));
     }
     let mut edit = vec![

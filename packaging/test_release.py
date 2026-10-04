@@ -38,6 +38,9 @@ class ReleaseTests(unittest.TestCase):
         config = json.loads(Path(command[command.index("--config") + 1]).read_text())
         self.assertEqual(config["arch"], "amd64")
         self.assertIn("libc6 (>= 2.43)", config["overrides"]["deb"]["depends"])
+        # Remote connections resolve to GVfs's FUSE folders.
+        self.assertIn("gvfs-fuse", config["overrides"]["deb"]["recommends"])
+        self.assertIn("gvfs-fuse", config["overrides"]["rpm"]["recommends"])
         executable = next(item for item in config["contents"] if item["dst"] == "/usr/bin/commander")
         self.assertEqual(Path(executable["src"]).read_bytes(), self.binary.read_bytes())
         self.assertEqual(executable["file_info"]["mode"], 0o755)
@@ -145,6 +148,14 @@ class ReleaseTests(unittest.TestCase):
             self.assertEqual(command[0], "glib-compile-schemas")
             return subprocess.CompletedProcess(command, 0, stdout="")
 
+        gio_modules = library_dir / "gio/modules"
+        # The GVfs client module is mandatory: remote storage depends on it.
+        with patch.object(release, "pkg_variable", side_effect=variable), \
+             patch.object(release, "run", side_effect=command), \
+             self.assertRaisesRegex(ValueError, "libgvfsdbus.so"):
+            release.stage_gtk_resources(self.root / "without-gvfs")
+        gio_modules.mkdir(parents=True)
+        (gio_modules / "libgvfsdbus.so").write_bytes(b"module fixture")
         for external in (False, True):
             if external:
                 pixbuf_modules.mkdir(parents=True)
@@ -153,6 +164,7 @@ class ReleaseTests(unittest.TestCase):
             with patch.object(release, "pkg_variable", side_effect=variable), \
                  patch.object(release, "run", side_effect=command):
                 extra = release.stage_gtk_resources(appdir)
+            self.assertTrue((appdir / "usr/lib/gio/modules/libgvfsdbus.so").is_file())
             self.assertTrue((appdir / "usr/share/glib-2.0/schemas/test.gschema.xml").is_file())
             cache = appdir / "usr/lib/pixbuf-loaders.cache"
             if external:

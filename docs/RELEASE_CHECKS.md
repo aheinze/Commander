@@ -174,8 +174,25 @@ Install the distro's GVfs FTP backend, GVfs FUSE bridge, FUSE 3, and D-Bus first
 binds only to loopback, uses throwaway credentials and files, and starts a private
 D-Bus session with service activation for GVfs. It unmounts only its own FUSE
 mount. Logs and result JSON go to a new `target/ftp-tests/` directory. These two
-tests are also enabled in CI; other advertised remote protocols still need their
-own live integration coverage.
+tests are also enabled in CI.
+
+SMB, AFP and WebDAV run against Samba, Netatalk and WsgiDAV in a disposable Fedora
+container whose ports are published on loopback only:
+
+```console
+python3 -B scripts/test-remotes.py
+```
+
+Each protocol mounts through GVfs and its FUSE bridge in a private D-Bus session,
+checks that a wrong password is refused, uploads a nested tree with a non-ASCII
+name, replaces it in place, lists it, downloads and compares every byte, and deletes
+it. GVfs ignores the port in AFP addresses, so AFP needs port 548. Rootless Podman
+cannot publish it on the host; AFP then runs in a Fedora client container that shares
+the servers' network namespace and mounts through its own GVfs and FUSE (it needs
+`/dev/fuse` and runs the host-built test binary, so build on a system no newer than
+Fedora 44). CI uses rootful Docker, which publishes the port. Logs, server output and
+result JSON go to `target/remote-tests/`. Install the GVfs SMB, AFP and WebDAV
+backends and Podman or Docker first.
 
 The SFTP fixture uses the installed OpenSSH server and GVfs SFTP/FUSE backends:
 
@@ -201,7 +218,13 @@ stall directory I/O through the full 30-second listing timeout, cancel a blocked
 listing without joining its worker, and cancel a stalled upload without publishing
 partial contents once I/O returns. Kernel filesystem calls themselves are not
 forcibly interrupted. Use `--filter disconnect` to run only reconnect scenarios.
-All five loopback scenarios run in CI.
+Another scenario replaces files in an existing nested remote tree (contents, a file
+turned folder and a folder turned file, Unicode names), then downloads onto and moves
+onto existing trees, and deletes files, a folder and the tree, checking the server's
+copy directly. Undoing that replacement deletes the new copies (SFTP has no trash) and
+restores the server tree exactly; it also checks undo of a plain copy, undo and redo
+of a replacing move, and that discarded history deletes every retained backup. All six
+loopback scenarios run in CI.
 
 To check an actual server using an existing key/agent and verified host key:
 
@@ -215,6 +238,28 @@ that exact directory afterward. The optional `--browse` directory is listed
 read-only. Connection faults are never injected into real-server traffic. Check
 the cleanup message and test logs; this mode requires permission to create a
 temporary directory on the server.
+
+SFTP contents bypass GVfs's FUSE bridge, where every block waits for its own round
+trip (about 1.5 MB/s up and 6 MB/s down at 20 ms of latency). Between a local folder
+and SFTP, files from 256 KiB (uploads) or 1 MiB (downloads) use GVfs push/pull,
+smaller files are created and written in one GIO stream, and reads, verification
+included, run up to 16 ranged GIO streams at once. Measured against a loopback
+OpenSSH server with 20 ms of added round-trip time, verified uploads reach about
+21 MB/s, verified downloads 23 MB/s, and 1000 small files upload at 14 per second
+(`cp` through FUSE: 9). Without GIO's GVfs client (`GIO_USE_VFS=local`, a missing
+module) and for every other protocol, transfers keep the FUSE path. The SFTP round
+trip asserts which path each file took and that modification times arrive.
+
+GVfs's FUSE bridge implements no `fsync`, and the kernel reports success for it, so
+durable transfers cannot force remote data to stable storage. Errors GVfs hits while
+closing a remote file never reach the caller either. Transfers therefore always verify
+by reading every byte back; on remotes, that read-back is the integrity check.
+Background refreshes keep a stalled folder's last rows and do not start another
+listing while an earlier one is still blocked in the kernel. A saved remote's folder
+whose mount is gone when it is listed (restored after a restart, or reopened from
+history) is reconnected once from its saved address, then reopened; both panes share
+one connection. A mount that disappears while Commander runs moves its panes away
+instead, because GVfs reports an unmount from another app like a dropped connection.
 
 Workspace regressions also cover stalled listing open/enumeration, cancellation
 without joining blocked I/O, symlink-safe recursive permissions, permission removal
@@ -255,9 +300,8 @@ on clean machines for each claimed distribution; a developer-host build does not
 cover dependency resolution on those systems. Check the packaged app's icons,
 previews, keyboard navigation, and persistence in both supported desktop sessions.
 
-Run the FTP/GVfs fixture and exercise the other advertised remote protocols against
-disposable servers, including rejected credentials and a connection lost during
-transfer. Keep remote integration and clean installation
+Run the FTP, SFTP and SMB/AFP/WebDAV fixtures. NFS still needs a manual check
+against a disposable export, including a connection lost during transfer. Keep remote integration and clean installation
 results attached to the release being approved. These checks are not replaced by
 the self-contained native suite.
 

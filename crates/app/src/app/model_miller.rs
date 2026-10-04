@@ -164,6 +164,7 @@ impl AppModel {
         state.miller_cancel = None;
         state.loading = false;
         state.filtering = false;
+        let mut failed = None;
         for (index, (path, result)) in snapshots.into_iter().enumerate() {
             if state
                 .miller_columns
@@ -222,6 +223,7 @@ impl AppModel {
                     column.listing = None;
                     column.selected_row = None;
                     state.miller_columns.truncate(index + 1);
+                    failed = Some(path);
                     break;
                 }
             }
@@ -252,6 +254,12 @@ impl AppModel {
         state.selection_revision = state.selection_revision.wrapping_add(1);
         state.miller_revision = state.miller_revision.wrapping_add(1);
         self.persist_session();
+        match failed {
+            Some(path) => {
+                self.reconnect_remote(pane, &path, sender);
+            }
+            None => self.remote_reconnected[pane.index()] = None,
+        }
         if pane == self.active_pane {
             self.start_preview(sender);
         }

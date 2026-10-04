@@ -5,6 +5,7 @@ mod archive;
 mod cli;
 mod commands;
 mod features;
+mod gvfs_fs;
 mod history_store;
 mod icons;
 mod list_model;

@@ -21,6 +21,7 @@ dualpane-index.workspace = true
 dualpane-platform.workspace = true
 dualpane-thumbs.workspace = true
 dualpane-vfs.workspace = true
+crossbeam-channel.workspace = true
 directories.workspace = true
 ed25519-dalek.workspace = true
 flate2.workspace = true

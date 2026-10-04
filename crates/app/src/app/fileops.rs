@@ -24,16 +24,61 @@ pub(super) fn transfer_history(
     }
 }
 
+/// What a successfully finished transfer means for undo history.
+#[derive(Debug)]
+pub(super) enum TransferHistory {
+    Record(HistoryEntry),
+    /// Only existing folders were merged and everything inside was skipped:
+    /// nothing was created, replaced, or removed, so earlier entries still
+    /// describe the files.
+    Unchanged,
+    /// The transfer changed files it cannot reverse; earlier entries could
+    /// now act on them, so history ends here.
+    Invalidate,
+}
+
+pub(super) fn classify_transfer(
+    kind: JobKind,
+    records: Vec<TransferRecord>,
+    backups: Vec<dualpane_engine::journal::BackupRecord>,
+) -> TransferHistory {
+    if backups.is_empty()
+        && records.iter().all(|record| {
+            !record.created
+                && !record.source_removed
+                && record.metadata.kind == EntryKind::Directory
+        })
+    {
+        return TransferHistory::Unchanged;
+    }
+    match transfer_history_with_backups(kind, records, backups) {
+        Some(entry) => TransferHistory::Record(entry),
+        None => TransferHistory::Invalidate,
+    }
+}
+
+/// What remains possible after a history entry was applied.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Reversal {
+    Available,
+    /// Undo deleted this operation's copies from storage without a trash
+    /// (GVfs), so there is nothing to redo from. `leftovers` counts copies that
+    /// were set aside but could not be deleted.
+    Unavailable {
+        leftovers: usize,
+    },
+}
+
 pub(super) fn apply_history(
     engine: OperationEngine,
     vfs: &dyn Vfs,
     entry: &mut HistoryEntry,
     direction: HistoryDirection,
-) -> Result<(), String> {
+) -> Result<Reversal, String> {
     match (entry, direction) {
         (HistoryEntry::Archive { change }, _) => {
             *change = recovery::restore_archive_recorded(change)?;
-            Ok(())
+            Ok(Reversal::Available)
         }
 
         (
@@ -47,18 +92,22 @@ pub(super) fn apply_history(
         ) => apply_replaced_history(&engine, vfs, *kind, records, backups, trashed, direction),
         (HistoryEntry::Copy { records, trashed }, HistoryDirection::Undo) => {
             validate_copy_history(vfs, records, &[])?;
-            let roots = transfer_roots(records)
+            let roots: Vec<VPath> = transfer_roots(records)
                 .into_iter()
                 .map(|record| record.destination.clone())
                 .collect();
+            if roots.iter().any(on_remote_storage) {
+                let leftovers = remove_remote_outputs(vfs, records, || Ok(()))?;
+                return Ok(Reversal::Unavailable { leftovers });
+            }
             *trashed = trash_for_history(&engine, vfs, roots)?;
-            Ok(())
+            Ok(Reversal::Available)
         }
         (HistoryEntry::Copy { records, trashed }, HistoryDirection::Redo) => {
             validate_copy_history(vfs, records, trashed)?;
             restore_trash(vfs, trashed)?;
             trashed.clear();
-            Ok(())
+            Ok(Reversal::Available)
         }
         (HistoryEntry::Move { records }, direction) => {
             let roots = transfer_roots(records);
@@ -92,7 +141,7 @@ pub(super) fn apply_history(
                 };
                 record.metadata = vfs.stat(path, false).map_err(|error| error.to_string())?;
             }
-            Ok(())
+            Ok(Reversal::Available)
         }
         (HistoryEntry::Rename { from, to }, direction) => {
             let (source, destination) = match direction {
@@ -104,7 +153,7 @@ pub(super) fn apply_history(
                 &[(source.clone(), destination.clone())],
                 &CancelToken::new(),
             )
-            .map(|_| ())
+            .map(|_| Reversal::Available)
         }
         (HistoryEntry::BatchRename { moves }, direction) => {
             let paths = moves
@@ -114,16 +163,18 @@ pub(super) fn apply_history(
                     HistoryDirection::Redo => (from.clone(), to.clone()),
                 })
                 .collect::<Vec<_>>();
-            rename_paths(vfs, &paths, &CancelToken::new()).map(|_| ())
+            rename_paths(vfs, &paths, &CancelToken::new()).map(|_| Reversal::Available)
         }
-        (HistoryEntry::Trash { records }, HistoryDirection::Undo) => restore_trash(vfs, records),
+        (HistoryEntry::Trash { records }, HistoryDirection::Undo) => {
+            restore_trash(vfs, records).map(|()| Reversal::Available)
+        }
         (HistoryEntry::Trash { records }, HistoryDirection::Redo) => {
             let sources = records
                 .iter()
                 .map(|record| record.original.clone())
                 .collect();
             *records = trash_for_history(&engine, vfs, sources)?;
-            Ok(())
+            Ok(Reversal::Available)
         }
     }
 }
@@ -187,22 +238,182 @@ fn require_absent(vfs: &dyn Vfs, path: &VPath) -> Result<(), String> {
     }
 }
 
+/// GVfs exposes remote storage as local folders, but it has no trash and
+/// invents inode numbers for each mount. The FUSE path decides even when GIO
+/// runs without its GVfs client and reports such paths as native.
+pub(super) fn on_remote_storage(path: &VPath) -> bool {
+    crate::gvfs_fs::under_gvfs(path) || !gio::File::for_path(path.as_path()).is_native()
+}
+
+/// Whether `actual` is still the object described by `expected`. Remote
+/// objects are compared by type, size and modification time, because their
+/// inode numbers change when GVfs remounts.
+pub(super) fn same_object(
+    actual: &dualpane_core::Metadata,
+    expected: &dualpane_core::Metadata,
+    remote: bool,
+) -> bool {
+    actual.kind == expected.kind
+        && (remote || actual.identity == expected.identity)
+        && (actual.kind == EntryKind::Directory
+            || (actual.size == expected.size && actual.modified == expected.modified))
+}
+
+/// Attributes as the filesystem reports them now. FUSE may still cache those
+/// of a remote file that another client changed.
+pub(super) fn current_metadata(
+    vfs: &dyn Vfs,
+    path: &VPath,
+) -> Result<(dualpane_core::Metadata, bool), String> {
+    let remote = on_remote_storage(path);
+    if remote {
+        // A missing path is reported by the stat below. Any other failure
+        // would leave cached attributes in place, which must not pass as current.
+        if let Err(error) = dualpane_platform::refresh_metadata(path.as_path())
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!(
+                "Could not read the current state of {path}: {error}"
+            ));
+        }
+    }
+    let metadata = vfs.stat(path, false).map_err(|error| error.to_string())?;
+    Ok((metadata, remote))
+}
+
 fn ensure_unchanged(
     vfs: &dyn Vfs,
     path: &VPath,
     expected: &dualpane_core::Metadata,
 ) -> Result<(), String> {
-    let actual = vfs.stat(path, false).map_err(|error| error.to_string())?;
-    if actual.kind != expected.kind
-        || actual.identity != expected.identity
-        || (actual.kind != EntryKind::Directory
-            && (actual.size != expected.size || actual.modified != expected.modified))
-    {
+    let (actual, remote) = current_metadata(vfs, path)?;
+    if !same_object(&actual, expected, remote) {
         return Err(format!(
             "Cannot undo or redo because {path} changed since the operation"
         ));
     }
     Ok(())
+}
+
+/// A free hidden name next to `path` for an undone copy awaiting deletion. It
+/// follows the engine's backup names, which comparisons treat as Commander's own.
+fn set_aside_path(path: &VPath, index: usize) -> Result<VPath, String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| format!("Cannot undo at filesystem root {path}"))?;
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    Ok(parent.join_name(OsStr::new(&format!(".commander-undo-{nonce:x}-{index:x}"))))
+}
+
+/// Undoes a copy on storage without a trash. `records` are the validated
+/// outputs. Their roots are first renamed aside, then `restore` puts replaced
+/// originals back, and only then are the recorded entries deleted, deepest
+/// first and one by one: anything else that appeared meanwhile stays, and so
+/// does its folder. If `restore` fails, the outputs return. Returns how many
+/// set-aside roots could not be deleted completely.
+fn remove_remote_outputs(
+    vfs: &dyn Vfs,
+    records: &[TransferRecord],
+    restore: impl FnOnce() -> Result<(), String>,
+) -> Result<usize, String> {
+    let aside = transfer_roots(records)
+        .into_iter()
+        .enumerate()
+        .map(|(index, record)| {
+            let set_aside = set_aside_path(&record.destination, index)?;
+            Ok((record.destination.clone(), set_aside))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    for (output, set_aside) in &aside {
+        tracing::info!(from = %output, to = %set_aside, "setting an undone copy aside for deletion");
+    }
+    rename_paths(vfs, &aside, &CancelToken::new())?;
+    if let Err(mut error) = restore() {
+        let back = aside
+            .iter()
+            .map(|(output, set_aside)| (set_aside.clone(), output.clone()))
+            .collect::<Vec<_>>();
+        if let Err(rollback) = rename_paths(vfs, &back, &CancelToken::new()) {
+            error.push_str(&format!("; recovery needed: {rollback}"));
+        }
+        return Err(error);
+    }
+    let mut entries = records
+        .iter()
+        .filter_map(|record| {
+            aside.iter().find_map(|(output, set_aside)| {
+                let suffix = record
+                    .destination
+                    .as_path()
+                    .strip_prefix(output.as_path())
+                    .ok()?;
+                let path = if suffix.as_os_str().is_empty() {
+                    set_aside.clone()
+                } else {
+                    VPath::from(set_aside.as_path().join(suffix))
+                };
+                Some((path, record.metadata.kind))
+            })
+        })
+        .collect::<Vec<_>>();
+    entries.sort_by_key(|(path, _)| std::cmp::Reverse(path.as_path().components().count()));
+    for (path, kind) in &entries {
+        if let Err(error) = vfs.remove(path, *kind) {
+            tracing::warn!(%path, %error, "could not delete an undone copy");
+        }
+    }
+    let leftovers = aside
+        .iter()
+        .filter(|(_, set_aside)| {
+            !matches!(
+                vfs.stat(set_aside, false),
+                Err(error) if error.io_kind() == Some(std::io::ErrorKind::NotFound)
+            )
+        })
+        .count();
+    Ok(leftovers)
+}
+
+/// Deletes undo backups that no history entry can restore any more. Only
+/// Commander's own `.commander-undo-` objects that still match what was
+/// retained are removed, and only while something occupies their original
+/// path: a backup whose original is missing (an interrupted undo) may be the
+/// only copy left. Returns how many backups were deleted.
+pub(super) fn discard_backups(
+    vfs: &dyn Vfs,
+    backups: &[dualpane_engine::journal::BackupRecord],
+) -> usize {
+    let mut removed = 0;
+    for backup in backups {
+        let owned = backup
+            .backup
+            .file_name()
+            .and_then(OsStr::to_str)
+            .is_some_and(|name| name.starts_with(".commander-undo-"));
+        if !owned {
+            tracing::warn!(path = %backup.backup, "not deleting an unexpected undo backup name");
+            continue;
+        }
+        let result = current_metadata(vfs, &backup.original)
+            .map_err(|error| format!("its original path is not available: {error}"))
+            .and_then(|_| current_metadata(vfs, &backup.backup))
+            .and_then(|(actual, remote)| {
+                if !same_object(&actual, &backup.metadata, remote) {
+                    return Err("it changed since it was retained".to_owned());
+                }
+                dualpane_engine::remove_tree(vfs, &backup.backup, actual.kind)
+                    .map_err(|error| error.message)
+            });
+        match result {
+            Ok(()) => removed += 1,
+            Err(error) => {
+                tracing::info!(path = %backup.backup, %error, "undo backup kept");
+            }
+        }
+    }
+    removed
 }
 
 fn validate_copy_history(
@@ -573,7 +784,7 @@ fn apply_replaced_history(
     backups: &mut [dualpane_engine::journal::BackupRecord],
     trashed: &mut Vec<TrashRecord>,
     direction: HistoryDirection,
-) -> Result<(), String> {
+) -> Result<Reversal, String> {
     let owned = owned_records(records, backups);
     let roots = transfer_roots(&owned);
     let undo = matches!(direction, HistoryDirection::Undo);
@@ -596,10 +807,17 @@ fn apply_replaced_history(
     if kind == JobKind::Copy {
         validate_copy_history(vfs, &owned, if undo { &[] } else { trashed })?;
         if undo {
-            let outputs = roots
+            let outputs: Vec<VPath> = roots
                 .iter()
                 .map(|record| record.destination.clone())
                 .collect();
+            if outputs.iter().any(on_remote_storage) {
+                // The entry leaves history afterwards, so its records stay as they are.
+                let leftovers = remove_remote_outputs(vfs, &owned, || {
+                    rename_paths(vfs, &backup_moves, &CancelToken::new()).map(|_| ())
+                })?;
+                return Ok(Reversal::Unavailable { leftovers });
+            }
             let removed = trash_for_history(engine, vfs, outputs)?;
             if let Err(mut error) = rename_paths(vfs, &backup_moves, &CancelToken::new()) {
                 if let Err(rollback) = restore_trash(vfs, &removed) {
@@ -738,7 +956,7 @@ fn apply_replaced_history(
         };
         backup.metadata = vfs.stat(path, false).map_err(|error| error.to_string())?;
     }
-    Ok(())
+    Ok(Reversal::Available)
 }
 
 #[cfg(test)]

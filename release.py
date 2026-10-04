@@ -99,11 +99,16 @@ def package_config(stage, version, revision, arch, maintainer, license_name, gli
                                 "libadwaita-1-0 (>= 1.5)", "libglib2.0-0t64 (>= 2.80)",
                                 "libcairo2 (>= 1.16)", "libpango-1.0-0 (>= 1.52)",
                                 "libgdk-pixbuf-2.0-0 (>= 2.42)", "adwaita-icon-theme", "shared-mime-info"],
-                    "recommends": ["gvfs", "gvfs-backends"]},
+                    # Remote storage mounts through GVfs and its FUSE bridge; the
+                    # keyring and network-discovery tools are optional helpers.
+                    "recommends": ["gvfs", "gvfs-backends", "gvfs-fuse", "libsecret-tools",
+                                   "avahi-utils"]},
             "rpm": {"depends": [f"glibc >= {glibc}", "libgcc", "gtk4 >= 4.14", "libadwaita >= 1.5",
                                 "glib2 >= 2.80", "cairo >= 1.16", "pango >= 1.52",
                                 "gdk-pixbuf2 >= 2.42", "adwaita-icon-theme", "shared-mime-info"],
-                    "recommends": ["gvfs"]},
+                    # gvfsd-afp needs iconv charsets from glibc-gconv-extra to mount.
+                    "recommends": ["gvfs", "gvfs-fuse", "gvfs-smb", "gvfs-afp", "glibc-gconv-extra",
+                                   "gvfs-nfs", "libsecret", "avahi-tools"]},
             "archlinux": {"depends": [f"glibc>={glibc}", "gcc-libs", "gtk4>=4.14", "libadwaita>=1.5",
                                       "glib2>=2.80", "cairo>=1.16", "pango>=1.52",
                                       "gdk-pixbuf2>=2.42", "adwaita-icon-theme", "shared-mime-info"]},
@@ -186,6 +191,11 @@ def stage_gtk_resources(appdir):
             shutil.copytree(source, target, dirs_exist_ok=True)
             for library in sorted(target.rglob("*.so")):
                 extra += ["--deploy-deps-only", library]
+    # The bundled GIO reaches the host's GVfs daemons only through this module;
+    # without it, remote storage and its fast SFTP transfers are unavailable.
+    if not (appdir / "usr/lib/gio/modules/libgvfsdbus.so").is_file():
+        raise ValueError("Install GVfs on the build host (Debian/Ubuntu package gvfs) so the "
+                         "AppImage bundles its GIO module, libgvfsdbus.so")
     # New GdkPixbuf builds can have only built-in loaders and no module directory.
     loaders = sorted(pixbuf_modules.glob("*.so"))
     if loaders:

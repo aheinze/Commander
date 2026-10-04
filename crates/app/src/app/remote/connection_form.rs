@@ -36,8 +36,20 @@ impl ConnectionForm {
         let name = entry("Optional · shown in the sidebar");
         name.set_tooltip_text(Some("Leave blank to use the server address"));
         root.append(&field_row("Name", &name).0);
+        // Keep every protocol listed so saved addresses still load; missing
+        // backends are marked here and explained in the hint below.
+        let labels: Vec<String> = PROTOCOLS
+            .iter()
+            .map(|protocol| {
+                if protocol.available() {
+                    protocol.label.to_owned()
+                } else {
+                    format!("{} · not installed", protocol.label)
+                }
+            })
+            .collect();
         let protocol =
-            gtk::DropDown::from_strings(&PROTOCOLS.iter().map(|p| p.label).collect::<Vec<_>>());
+            gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
         root.append(&field_row("Connection", &protocol).0);
         let host = entry("Hostname or paste a server URL");
         let port = entry("22");
@@ -133,9 +145,11 @@ impl ConnectionForm {
         self.update();
     }
 
-    fn set_ready(&self, ready: bool) {
+    /// `mountable` is false when the address is valid but no backend can open it:
+    /// the location can still be saved, but not connected.
+    fn set_ready(&self, ready: bool, mountable: bool) {
         if let Some(button) = self.0.connect.upgrade() {
-            button.set_sensitive(ready);
+            button.set_sensitive(ready && mountable);
         }
         if let Some(button) = self
             .0
@@ -257,7 +271,7 @@ impl ConnectionForm {
             Ok(fields) => fields,
             Err(error) => {
                 self.0.status.validate(Some(error), &self.0.host);
-                self.set_ready(false);
+                self.set_ready(false, false);
                 return;
             }
         };
@@ -307,22 +321,29 @@ impl ConnectionForm {
             }));
         w.named.set_sensitive(!w.anonymous.is_active());
         w.remember.set_sensitive(!w.password.text().is_empty());
-        w.hint.set_label(match protocol.scheme {
+        let available = protocol.available();
+        let missing = (!available).then(|| protocol.missing_backend());
+        w.hint.set_label(missing.as_deref().unwrap_or(match protocol.scheme {
             "sftp" => "Leave the password blank to use an SSH key, a saved login, or a sign-in prompt.",
             "ftp" => "FTP sends login details without encryption. Choose FTP · TLS or SFTP for encrypted access.",
             "nfs" => "Access uses the server’s export permissions and your local user identity.",
             _ => "Leave the password blank to use a saved login or sign in when connecting.",
-        });
+        }));
+        if available {
+            w.hint.remove_css_class("error");
+        } else {
+            w.hint.add_css_class("error");
+        }
         match self.connection() {
             Ok(connection) => {
                 w.status.validate(None, &w.host);
                 w.host.set_tooltip_text(Some(&connection.uri));
-                self.set_ready(true);
+                self.set_ready(true, available);
             }
             Err(error) => {
                 w.status
                     .validate((!w.host.text().is_empty()).then_some(error), &w.host);
-                self.set_ready(false);
+                self.set_ready(false, available);
             }
         }
     }
@@ -368,6 +389,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GTK display; run alone with --ignored --test-threads=1"]
     fn gtk_connection_form_handles_protocols_credentials_and_saved_locations() {
+        super::super::connection::ASSUME_BACKENDS.store(true, std::sync::atomic::Ordering::Relaxed);
         adw::init().unwrap();
         crate::icons::install(&gdk::Display::default().unwrap());
         install_styles(AppearanceMode::Dark);
@@ -486,7 +508,18 @@ mod tests {
         snapshot(&view, "sftp-light");
         form.load_uri("nfs://nas.local/export");
         assert!(!form.0.auth.is_visible());
-        assert!(connect.is_sensitive());
+        let nfs = PROTOCOLS
+            .iter()
+            .find(|protocol| protocol.scheme == "nfs")
+            .unwrap();
+        assert_eq!(connect.is_sensitive(), nfs.available());
+        form.load_uri("s3://bucket.example/photos");
+        assert!(
+            !connect.is_sensitive(),
+            "no GVfs release ships an S3 backend"
+        );
+        assert!(form.0.hint.text().contains("GVfs does not include one"));
+        form.load_uri("nfs://nas.local/export");
         assert!(form.connection().unwrap().credentials.is_none());
         // Submitted credentials are consumed once. A repeated challenge must
         // fall back to the prompt (aborted here because there is no app window).
@@ -494,6 +527,7 @@ mod tests {
             RemoteConnection::parse("ftp://alex:test-password@files.local")
                 .unwrap()
                 .credentials,
+            None,
         );
         let replies = Rc::new(RefCell::new(Vec::new()));
         let seen = replies.clone();

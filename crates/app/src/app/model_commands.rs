@@ -424,8 +424,8 @@ impl AppModel {
             CommandId::Rename => self.on_rename(sender),
             CommandId::BatchRename => self.on_batch_rename(sender),
             CommandId::OpenWith => {
-                if let Some(path) = self.focused_path(self.active_pane) {
-                    show_open_with_dialog(path);
+                if let Some((path, kind)) = self.focused_item(self.active_pane) {
+                    show_open_with_dialog(path, kind);
                 }
                 None
             }

@@ -54,10 +54,11 @@ and report progress to the native work inspector.
 - Archive browsing is materialized into a lifetime-scoped temporary directory and is
   guarded as read-only by the command layer. This preserves the native-path VFS model
   while allowing ordinary copy-out operations.
-- Remote endpoints use the desktop GIO/GVfs providers. SFTP, FTP, WebDAV, and SMB work
-  when their system backend is installed; S3 requires an installed GIO-compatible S3
-  provider. Credentials are delegated to the desktop mount operation and are not saved
-  in the session file.
+- Remote endpoints use the desktop GIO/GVfs providers through the GVfs FUSE bridge.
+  SFTP, FTP, WebDAV, and SMB work when their system backend is installed; the connection
+  form marks protocols without a backend as not installed. S3 stays listed for an
+  installed GIO-compatible S3 provider, which GVfs does not ship. Credentials are
+  delegated to the desktop mount operation and are not saved in the session file.
 - PDF page rendering uses pure-Rust Hayro with a document worker shared by the inspector
   and Quick Look; editing uses lopdf. Each viewer virtualizes page widgets and keeps a
   48 MiB raster cache. Previews accept up to 10,000 pages and render at most four million

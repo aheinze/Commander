@@ -767,6 +767,7 @@ checksum = "75b325c5dbd37f80359721ad39aca5a29fb04c89279657cffdda8736d0c0b9d2"
 name = "dualpane-app"
 version = "0.6.0"
 dependencies = [
+ "crossbeam-channel",
  "directories",
  "dualpane-core",
  "dualpane-engine",

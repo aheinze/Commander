@@ -44,6 +44,10 @@ jobs:
           "$RUNNER_TEMP/ftp-tests/bin/python" -B scripts/test-ftp.py --output target/ftp-ci
       - name: Check SFTP transfers, stalls, cancellation and reconnect recovery
         run: python3 -B scripts/test-sftp.py --output target/sftp-ci
+      # Rootful Docker publishes port 548, which GVfs requires for AFP, so every
+      # protocol runs against the host's own GVfs.
+      - name: Check SMB, AFP and WebDAV logins and round trips
+        run: python3 -B scripts/test-remotes.py --runtime docker --output target/remotes-ci
       - name: Upload native regression logs and screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -53,6 +57,7 @@ jobs:
             target/native-ci
             target/ftp-ci
             target/sftp-ci
+            target/remotes-ci
           if-no-files-found: ignore
       - name: Test release packaging helpers
         run: python3 -B -m unittest discover -s packaging -p 'test_*.py'

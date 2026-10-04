@@ -83,6 +83,37 @@ pub fn create_reflink(_source: &Path, destination: &Path) -> io::Result<bool> {
     Ok(false)
 }
 
+/// Reopens a file this process created, discarding its contents. Filesystems
+/// that only replace whole files, such as GVfs WebDAV over FUSE, refuse to
+/// reopen an existing file for writing in place. GVfs also creates the file
+/// on the server only when FUSE's asynchronous release of the creating
+/// descriptor runs, so a reopen can briefly miss a file that does exist.
+pub fn open_rewrite(path: &Path) -> io::Result<File> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match OpenOptions::new().write(true).truncate(true).open(path) {
+            Err(error)
+                if error.kind() == io::ErrorKind::NotFound
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Attributes are not cached here.
+pub fn refresh_metadata(_path: &Path) -> io::Result<()> {
+    Ok(())
+}
+
+/// Permissions a newly created file or folder receives; unknown here.
+#[must_use]
+pub const fn default_creation_mode(_directory: bool) -> Option<u32> {
+    None
+}
+
 pub fn open_write(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).open(path)
 }

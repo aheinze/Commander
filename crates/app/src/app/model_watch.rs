@@ -339,7 +339,17 @@ impl AppModel {
             let hidden = state.show_hidden;
             let query = state.filter_query.clone();
             let current = state.current_directory().clone();
-            let batches = std::mem::take(&mut self.live_updates.pending[index])
+            // A folder whose last listing is still blocked in the kernel waits
+            // until that I/O returns, keeping its changes; the others refresh now.
+            let (blocked, ready): (BTreeMap<_, _>, BTreeMap<_, _>) =
+                std::mem::take(&mut self.live_updates.pending[index])
+                    .into_iter()
+                    .partition(|(path, _)| dualpane_index::listing_blocked(path));
+            self.live_updates.pending[index] = blocked;
+            if ready.is_empty() {
+                continue;
+            }
+            let batches = ready
                 .into_iter()
                 .map(|(path, pending)| (path, pending.batch()))
                 .collect::<BTreeMap<_, _>>();
@@ -495,8 +505,15 @@ impl AppModel {
         state.filter_generation = state.filter_generation.wrapping_add(1);
         state.miller_generation = state.miller_generation.wrapping_add(1);
         let mut updated_paths = HashSet::new();
+        let mut failed = None;
         for (path, update) in result.directories {
             updated_paths.insert(path.clone());
+            // A stalled folder keeps its last rows and selection: the server may
+            // answer again, and the timeout notice explains the stale view.
+            let stalled = matches!(&update, Err(IndexError::ListingTimeout { .. }));
+            if update.is_err() && !stalled {
+                failed = Some(path.clone());
+            }
             if state.view_mode == PaneViewMode::Columns {
                 if let Some(column) = state
                     .miller_columns
@@ -514,6 +531,7 @@ impl AppModel {
                             column.base_listing = Some(update.base);
                             column.listing = Some(update.visible);
                         }
+                        Err(error) if stalled => column.error = Some(error.to_string()),
                         Err(error) => {
                             column.error = Some(error.to_string());
                             column.base_listing = None;
@@ -541,6 +559,7 @@ impl AppModel {
                         state.active_mut().listing = Some(update.visible);
                         state.error = None;
                     }
+                    Err(error) if stalled => state.error = Some(error.to_string()),
                     Err(error) => {
                         state.error = Some(error.to_string());
                         state.active_mut().base_listing = None;
@@ -581,6 +600,15 @@ impl AppModel {
         state.revision = state.revision.wrapping_add(1);
         state.selection_revision = state.selection_revision.wrapping_add(1);
         state.scroll_restore_epoch = state.scroll_restore_epoch.wrapping_add(1);
+        let current = state.current_directory().clone();
+        match failed {
+            // The folder vanished with its mount: remount and reopen it.
+            Some(path) if path == current => {
+                self.reconnect_remote(pane, &path, sender);
+            }
+            Some(_) => {}
+            None => self.remote_reconnected[index] = None,
+        }
         if pane == self.active_pane {
             if let Some(dirty) = self.live_updates.preview_dirty.take()
                 && Some(&dirty) == self.preview_state.path.as_ref()
@@ -751,6 +779,61 @@ mod tests {
         app.model().preview_state.content.as_ref().is_some_and(|preview| {
             matches!(&preview.payload, PreviewPayload::Text { content, .. } if content == expected)
         })
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK session; run in the native suite"]
+    fn gtk_stalled_live_updates_keep_rows_and_selection() {
+        use crate::app::ux_tests::{launch, wait};
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::write(fixture.path().join("kept.txt"), "kept").unwrap();
+        let app = launch(fixture.path());
+        wait(|| {
+            has_file(&app, PaneId::Left, "kept.txt") && !app.model().pane(PaneId::Left).loading
+        });
+        app.emit(AppMsg::ExecuteCommand(CommandId::SelectAll));
+        wait(|| app.model().pane(PaneId::Left).selection.len() == 1);
+        let path = VPath::from(fixture.path());
+        let result = {
+            let model = &mut app.state().get_mut().model;
+            let version = stamp(model.pane(PaneId::Left));
+            model.live_updates.serial = model.live_updates.serial.wrapping_add(1);
+            let id = model.live_updates.serial;
+            model.live_updates.inflight[0] = Some((id, version, CancelToken::new()));
+            LiveResult {
+                pane: PaneId::Left,
+                id,
+                stamp: version,
+                batches: BTreeMap::new(),
+                directories: vec![(
+                    path.clone(),
+                    Err(IndexError::ListingTimeout { path: path.clone() }),
+                )],
+            }
+        };
+        app.emit(AppMsg::FilesystemUpdated(result));
+        let stalled = |app: &relm4::Controller<AppModel>| {
+            let model = app.model();
+            let pane = model.pane(PaneId::Left);
+            pane.error
+                .iter()
+                .chain(
+                    pane.miller_columns
+                        .iter()
+                        .filter_map(|column| column.error.as_ref()),
+                )
+                .any(|error| error.contains("stopped responding"))
+        };
+        wait(|| stalled(&app));
+        assert!(
+            has_file(&app, PaneId::Left, "kept.txt"),
+            "a stalled folder keeps its rows"
+        );
+        assert_eq!(app.model().pane(PaneId::Left).selection.len(), 1);
+        // The next successful refresh clears the notice.
+        std::fs::write(fixture.path().join("after.txt"), "after").unwrap();
+        wait(|| has_file(&app, PaneId::Left, "after.txt") && !stalled(&app));
+        app.widget().close();
     }
 
     #[test]

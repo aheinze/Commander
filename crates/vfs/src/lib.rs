@@ -108,6 +108,12 @@ pub trait Vfs: Send + Sync + 'static {
         Err(unsupported("open for writing", path))
     }
 
+    /// Reopens a file the caller created, discarding its contents. Unlike
+    /// [`Self::open_write`], this works where files can only be replaced whole.
+    fn rewrite(&self, path: &VPath) -> Result<Box<dyn WriteSeek>> {
+        self.open_write(path)
+    }
+
     fn create_dir(&self, path: &VPath) -> Result<()> {
         Err(unsupported("create directory", path))
     }
@@ -260,6 +266,12 @@ impl Vfs for LocalFs {
         dualpane_platform::open_write(path.as_path())
             .map(|file| Box::new(file) as Box<dyn WriteSeek>)
             .map_err(|source| io_error("open for writing", path, source))
+    }
+
+    fn rewrite(&self, path: &VPath) -> Result<Box<dyn WriteSeek>> {
+        dualpane_platform::open_rewrite(path.as_path())
+            .map(|file| Box::new(file) as Box<dyn WriteSeek>)
+            .map_err(|source| io_error("open for rewriting", path, source))
     }
 
     fn create_dir(&self, path: &VPath) -> Result<()> {

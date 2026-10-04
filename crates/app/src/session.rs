@@ -223,6 +223,9 @@ pub struct SessionState {
     pub remote_uris: Vec<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub remote_names: BTreeMap<String, String>,
+    /// Saved remote address → the local folder GVfs last mounted it at.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub remote_mounts: BTreeMap<String, String>,
     #[serde(default)]
     pub appearance: AppearanceMode,
     #[serde(default)]
@@ -258,6 +261,7 @@ impl Default for SessionState {
             workspaces: Vec::new(),
             remote_uris: Vec::new(),
             remote_names: BTreeMap::new(),
+            remote_mounts: BTreeMap::new(),
             appearance: AppearanceMode::default(),
             color_theme: ColorTheme::default(),
             parallel_transfers: default_parallel_transfers(),
@@ -613,6 +617,10 @@ mod tests {
                 "sftp://example.com".to_owned(),
                 "Work server".to_owned(),
             )]),
+            remote_mounts: BTreeMap::from([(
+                "sftp://example.com".to_owned(),
+                "/run/user/1000/gvfs/sftp:host=example.com".to_owned(),
+            )]),
             appearance: AppearanceMode::System,
             color_theme: ColorTheme::Forest,
             parallel_transfers: false,
@@ -678,6 +686,7 @@ mod tests {
         assert!(decoded.workspaces.is_empty());
         assert_eq!(decoded.remote_uris, ["sftp://example.com"]);
         assert!(decoded.remote_names.is_empty());
+        assert!(decoded.remote_mounts.is_empty());
         assert_eq!(decoded.appearance, AppearanceMode::Dark);
         assert!(decoded.tags.is_empty());
         assert_eq!(decoded.keymap_profile, Default::default());

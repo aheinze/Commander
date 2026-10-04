@@ -27,6 +27,8 @@ mod dialogs;
 #[cfg(test)]
 mod favorites_tests;
 mod fileops;
+#[cfg(test)]
+mod history_tests;
 mod job_view;
 mod layout;
 #[cfg(test)]
@@ -64,6 +66,8 @@ mod settings;
 mod shortcuts;
 mod shutdown;
 mod sidebar;
+#[cfg(test)]
+mod sort_header_tests;
 mod terminal_view;
 mod theme;
 mod topbar;
@@ -99,7 +103,9 @@ use dualpane_thumbs::{
     Preview, PreviewError, PreviewPayload, Thumbnail, ThumbnailError, ThumbnailFingerprint,
     ThumbnailRequest, ThumbnailResponse, ThumbnailScheduler, load_preview, supports_thumbnail,
 };
-use dualpane_vfs::{LocalFs, Vfs};
+#[cfg(test)]
+use dualpane_vfs::LocalFs;
+use dualpane_vfs::Vfs;
 use relm4::adw;
 use relm4::adw::prelude::*;
 use relm4::gtk;
@@ -1281,6 +1287,11 @@ pub struct AppModel {
     workspaces: Vec<WorkspaceSession>,
     remote_uris: Vec<String>,
     remote_names: BTreeMap<String, String>,
+    /// Where each saved remote's folder was last mounted, to reconnect panes
+    /// left on it after a restart or a dropped connection.
+    remote_mounts: BTreeMap<String, VPath>,
+    /// The remote each pane already tried to reconnect since its last listing.
+    remote_reconnected: [Option<String>; 2],
     remote_requests: [Option<remote::requests::Request>; 2],
     remote_serial: u64,
     appearance: AppearanceMode,
@@ -1462,6 +1473,8 @@ pub enum AppMsg {
     SetPaneFilter(PaneId, String),
     SetViewMode(PaneViewMode),
     SetSort(PaneId, SortKey),
+    /// A column header picked both the field and its direction.
+    SortBy(PaneId, SortKey, SortDirection),
     ToggleSortDirection(PaneId),
     ToggleHiddenActive,
     TogglePreview,
@@ -1862,7 +1875,7 @@ pub enum AppMsg {
     HistoryFinished {
         entry: HistoryEntry,
         direction: HistoryDirection,
-        result: Result<(), String>,
+        result: Result<fileops::Reversal, String>,
     },
 }
 

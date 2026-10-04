@@ -125,7 +125,7 @@ impl AppModel {
         let heading = AlertSheet::new(
             Some("Recovery and saved operations"),
             Some(
-                "Review completed work, interrupted steps, and retained originals. Overwrite backups stay available until you choose what to restore.",
+                "Review completed work, interrupted steps, and retained originals. Originals kept by interrupted operations stay until you choose what to restore; those kept only for undo are deleted once their operation leaves the undo history.",
             ),
         );
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -353,19 +353,14 @@ pub(super) fn restore_absent_backups(
                 continue;
             }
         }
-        let actual = match vfs.stat(&backup.backup, false) {
-            Ok(actual) => actual,
+        let (actual, remote) = match fileops::current_metadata(vfs, &backup.backup) {
+            Ok(current) => current,
             Err(error) => {
-                errors.push(error.to_string());
+                errors.push(error);
                 continue;
             }
         };
-        if actual.identity != backup.metadata.identity
-            || actual.kind != backup.metadata.kind
-            || (actual.kind != EntryKind::Directory
-                && (actual.size != backup.metadata.size
-                    || actual.modified != backup.metadata.modified))
-        {
+        if !fileops::same_object(&actual, &backup.metadata, remote) {
             errors.push(format!(
                 "{} changed; inspect it before restoring",
                 backup.backup

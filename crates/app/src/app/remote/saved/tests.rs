@@ -197,6 +197,8 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
 #[ignore = "requires an isolated GTK session; run in the native suite"]
 fn gtk_saved_remotes_edit_from_sidebar_save_offline_cancel_and_keep_credentials_private() {
     assert_eq!(std::env::var("COMMANDER_ISOLATED_TEST").as_deref(), Ok("1"));
+    crate::app::remote::connection::ASSUME_BACKENDS
+        .store(true, std::sync::atomic::Ordering::Relaxed);
     adw::init().unwrap();
     relm4::main_adw_application()
         .register(gio::Cancellable::NONE)

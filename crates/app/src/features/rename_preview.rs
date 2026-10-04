@@ -2,10 +2,101 @@
 use dualpane_core::VPath;
 use std::{
     collections::{HashMap, HashSet},
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
 };
 
-pub fn validate(items: &[(VPath, String)]) -> Vec<Option<String>> {
+/// What the preview needs from the filesystem, read once off the GTK thread so
+/// editing never waits on a slow or stalled (for example remote) folder.
+#[derive(Debug, Default)]
+pub struct Snapshot {
+    directories: HashSet<VPath>,
+    folders: HashMap<VPath, Result<Folder, String>>,
+}
+
+#[derive(Debug)]
+struct Folder {
+    names: HashSet<OsString>,
+    /// Lowercased names, kept when the folder ignores case (SMB, exFAT).
+    folded: Option<HashSet<String>>,
+}
+
+impl Folder {
+    fn read(parent: &VPath) -> std::io::Result<Self> {
+        let names: HashSet<OsString> = std::fs::read_dir(parent.as_path())?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<_>>()?;
+        let folded = ignores_case(parent, &names).then(|| {
+            names
+                .iter()
+                .filter_map(|name| name.to_str())
+                .map(str::to_lowercase)
+                .collect()
+        });
+        Ok(Self { names, folded })
+    }
+
+    fn contains(&self, name: &OsStr) -> bool {
+        self.names.contains(name)
+            || self.folded.as_ref().is_some_and(|folded| {
+                name.to_str()
+                    .is_some_and(|name| folded.contains(&name.to_lowercase()))
+            })
+    }
+}
+
+/// Looks up an existing name with its case changed: only a folder that
+/// ignores case finds it.
+fn ignores_case(parent: &VPath, names: &HashSet<OsString>) -> bool {
+    names
+        .iter()
+        .filter_map(|name| name.to_str())
+        .find_map(|name| {
+            let swapped = [name.to_lowercase(), name.to_uppercase()]
+                .into_iter()
+                .find(|variant| variant != name)?;
+            (!names.contains(OsStr::new(&swapped))).then(|| {
+                std::fs::symlink_metadata(parent.join_name(OsStr::new(&swapped)).as_path()).is_ok()
+            })
+        })
+        .unwrap_or(false)
+}
+
+impl Snapshot {
+    /// Reads each source's kind and the names in each parent folder. Blocks.
+    pub fn read(sources: &[VPath]) -> Self {
+        let mut snapshot = Self::default();
+        for source in sources {
+            if std::fs::metadata(source.as_path()).is_ok_and(|metadata| metadata.is_dir()) {
+                snapshot.directories.insert(source.clone());
+            }
+            if let Some(parent) = source.parent()
+                && !snapshot.folders.contains_key(&parent)
+            {
+                let folder = Folder::read(&parent).map_err(|error| error.to_string());
+                snapshot.folders.insert(parent, folder);
+            }
+        }
+        snapshot
+    }
+
+    /// Whether the source is a folder, following symbolic links.
+    pub fn is_dir(&self, source: &VPath) -> bool {
+        self.directories.contains(source)
+    }
+
+    fn exists(&self, target: &VPath) -> Result<bool, String> {
+        let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+            return Ok(false);
+        };
+        match self.folders.get(&parent) {
+            Some(Ok(folder)) => Ok(folder.contains(name)),
+            Some(Err(error)) => Err(error.clone()),
+            None => Ok(false),
+        }
+    }
+}
+
+pub fn validate(items: &[(VPath, String)], snapshot: &Snapshot) -> Vec<Option<String>> {
     let sources: HashSet<_> = items.iter().map(|(source, _)| source.clone()).collect();
     let targets: Vec<_> = items
         .iter()
@@ -32,9 +123,9 @@ pub fn validate(items: &[(VPath, String)]) -> Vec<Option<String>> {
             if counts.get(target).copied().unwrap_or(0) > 1 {
                 return Some("Duplicate destination name".into());
             }
-            match std::fs::symlink_metadata(target.as_path()) {
-                Ok(_) if !sources.contains(target) => Some("Destination already exists".into()),
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Some(e.to_string()),
+            match snapshot.exists(target) {
+                Ok(true) if !sources.contains(target) => Some("Destination already exists".into()),
+                Err(error) => Some(error),
                 _ => None,
             }
         })
@@ -51,17 +142,55 @@ mod tests {
         let b = VPath::from(temp.path().join("b"));
         std::fs::write(a.as_path(), "a").unwrap();
         std::fs::write(b.as_path(), "b").unwrap();
+        let folder = VPath::from(temp.path().join("folder.d"));
+        std::fs::create_dir(folder.as_path()).unwrap();
+        let snapshot = Snapshot::read(&[a.clone(), b.clone(), folder.clone()]);
+        assert!(snapshot.is_dir(&folder) && !snapshot.is_dir(&a));
+        // The snapshot is the only filesystem access: later changes need a new one.
+        std::fs::write(temp.path().join("late"), "").unwrap();
+        assert!(validate(&[(a.clone(), "late".into())], &snapshot)[0].is_none());
         assert!(
-            validate(&[(a.clone(), "b".into()), (b.clone(), "a".into())])
-                .iter()
-                .all(Option::is_none)
+            validate(
+                &[(a.clone(), "b".into()), (b.clone(), "a".into())],
+                &snapshot
+            )
+            .iter()
+            .all(Option::is_none)
         );
-        assert!(validate(&[(a.clone(), "b".into())])[0].is_some());
+        assert!(validate(&[(a.clone(), "b".into())], &snapshot)[0].is_some());
         assert!(
-            validate(&[(a.clone(), "x".into()), (b, "x".into())])
+            validate(&[(a.clone(), "x".into()), (b, "x".into())], &snapshot)
                 .iter()
                 .all(Option::is_some)
         );
-        assert!(validate(&[(a, "../escape".into())])[0].is_some());
+        assert!(validate(&[(a, "../escape".into())], &snapshot)[0].is_some());
+    }
+
+    #[test]
+    fn case_insensitive_folders_flag_case_only_collisions() {
+        let temp = tempfile::tempdir().unwrap();
+        let a = VPath::from(temp.path().join("a"));
+        std::fs::write(a.as_path(), "a").unwrap();
+        std::fs::write(temp.path().join("b"), "b").unwrap();
+        // Local test folders distinguish case, so "B" is free beside "b".
+        let mut snapshot = Snapshot::read(std::slice::from_ref(&a));
+        assert!(validate(&[(a.clone(), "B".into())], &snapshot)[0].is_none());
+        // On a folder that ignores case (as SMB shares do) it collides.
+        for folder in snapshot.folders.values_mut().flatten() {
+            folder.folded = Some(["a".to_owned(), "b".to_owned()].into());
+        }
+        assert!(validate(&[(a, "B".into())], &snapshot)[0].is_some());
+    }
+
+    #[test]
+    fn unreadable_folders_are_reported_for_each_item() {
+        let missing = VPath::from("/nonexistent-commander-folder/item");
+        let snapshot = Snapshot::read(std::slice::from_ref(&missing));
+        let errors = validate(&[(missing, "renamed".into())], &snapshot);
+        assert!(
+            errors[0]
+                .as_deref()
+                .is_some_and(|error| error.contains("No such file"))
+        );
     }
 }

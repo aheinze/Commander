@@ -2284,6 +2284,22 @@ dialog.command-palette-dialog sheet {
   font-size: 11px;
 }
 
+.open-with-more {
+  min-height: 32px;
+  margin: 8px 0 0;
+  padding: 4px 10px;
+  border-radius: 6px;
+  color: var(--accent-color);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.open-with-more:hover,
+.open-with-more:focus-visible {
+  background: color-mix(in srgb, var(--accent-color) 10%, transparent);
+  outline: none;
+}
+
 .open-with-empty {
   padding: 32px 22px;
   color: color-mix(in srgb, currentColor 45%, transparent);

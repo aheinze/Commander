@@ -75,7 +75,7 @@ files side by side, and manage archive contents directly in your file panels. Th
 built in: archive browsing, creation and extraction, password-protected ZIP and 7z
 archives, SHA-256 checksums, image conversion, PDF tools, and file tags. Reach
 network folders through GVfs-backed connections such as SFTP, SMB, FTP, and WebDAV, with the
-corresponding GVfs backends installed.
+corresponding GVfs backends and the GVfs FUSE bridge (`gvfs-fuse`) installed.
 
 ## Get started
 

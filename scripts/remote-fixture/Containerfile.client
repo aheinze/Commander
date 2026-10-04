@@ -1,0 +1,10 @@
+# GVfs client for scripts/test-remotes.py when the host cannot reach AFP's port.
+# It shares the server container's network namespace, where port 548 is free, and
+# runs the host-built test binary (Fedora 44 libraries, like the server image).
+# gvfsd-afp converts names with iconv charsets from glibc-gconv-extra and exits
+# mid-mount without them; gvfs-afp does not depend on that package.
+FROM registry.fedoraproject.org/fedora:44
+RUN dnf -y install --setopt=install_weak_deps=False \
+        gtk4 libadwaita gvfs gvfs-afp gvfs-fuse fuse3 dbus-daemon dbus-tools coreutils \
+        glibc-gconv-extra \
+    && dnf clean all

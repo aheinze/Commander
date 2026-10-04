@@ -211,6 +211,10 @@ search every available action, including those under More actions. Arrow keys mo
 between actions, Enter runs the focused action or first search result, and Escape
 closes the menu without clearing the file selection. Menus adapt to the clicked
 item or selection; **Paste into folder** uses the clicked folder as its destination.
+**Open with…** works on a single file or folder; folders list applications that open
+folders, such as file managers, regardless of the folder's name. **Show all
+applications** adds, by name, every other installed application that accepts files
+or locations, such as a code editor that did not register for folders.
 
 In Settings, **Manage Context Menu Tools…** opens a list of custom actions with
 enable switches, editing, and removal with Undo. Add or edit an action using named
@@ -476,7 +480,17 @@ Undo uses the actual transfer outputs, including Keep Both, overwrites, and dire
 merges. Original overwritten items are retained beside their destinations under hidden
 `.commander-undo-…` names. Undo checks identity, size, and modification times and refuses
 outputs with unexpected edits or new children. Copy redo restores the copied data from
-Trash, even if its source changed. Undo/redo history is saved across restarts; emptying
+Trash, even if its source changed. On remote storage (GVfs, including SFTP), which has
+no Trash, undoing a copy deletes its verified, unchanged copies instead and puts any
+replaced originals back; redo is then unavailable, also for operations undone before
+it. The copies are first renamed aside and deleted entry by entry only after the
+originals are back, so files that appear in them meanwhile are kept. Remote checks
+compare type, size and modification time, because GVfs assigns new inode numbers when
+it remounts. Retained backups are deleted once their entry leaves the history (after
+100 newer operations, or when a transfer without undo clears it), and right away for
+completed transfers that have no undo entry. A transfer that skipped everything leaves
+the history as it was. A backup is only deleted while it is unchanged and its original
+path is occupied; one left as the only copy by an interrupted undo stays. Undo/redo history is saved across restarts; emptying
 Trash or removing retained backups can make a history entry unavailable. Archive
 updates also participate in this history; archive undo/redo verifies whole-file
 SHA-256 digests and retains both versions instead of using Trash.

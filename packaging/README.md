@@ -64,7 +64,18 @@ requirement found in AppImage's bundled libraries. Follow the
 
 Debian dependencies target Debian/Ubuntu releases with the `t64` GLib package;
 RPM dependency names target Fedora-compatible distributions. Arch output is a
-binary package installable with `pacman -U`, not an AUR submission. Native
+binary package installable with `pacman -U`, not an AUR submission.
+
+Remote storage needs GVfs, a backend for each protocol, and the GVfs FUSE bridge:
+Commander's file engine works on the local folder GVfs exposes, so connections fail
+without `gvfs-fuse`. Debian and RPM packages recommend these together with
+`secret-tool` (forgetting saved passwords) and `avahi-browse` (servers on the local
+network). nFPM cannot write Arch optional dependencies, so tell Arch users to install
+`gvfs` plus `gvfs-smb` or `gvfs-nfs` as needed; `libsecret` and `avahi` provide the
+helper tools. Without a backend, the connection form marks that protocol as not
+installed and names the package. The AppImage bundles its own GIO, which reaches
+the host's GVfs daemons only through GVfs's GIO module; `release.py` refuses to build
+an AppImage without `libgvfsdbus.so`, so install `gvfs` on the build host. Native
 packages use system GTK libraries. AppImage bundles libraries, GTK resources,
 icons, and MIME data using linuxdeploy and the script's GTK staging; host graphics drivers,
 desktop services, and optional GVfs remote backends still come from the host.

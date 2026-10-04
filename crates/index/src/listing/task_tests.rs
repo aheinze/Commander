@@ -106,6 +106,41 @@ fn stalled_open_and_enumeration_time_out_without_waiting_for_io() {
 }
 
 #[test]
+fn abandoned_workers_mark_their_folder_blocked_until_io_returns() {
+    let folder = VPath::from("abandoned-remote");
+    let (entered, ready) = bounded(1);
+    let (release, blocked) = bounded(1);
+    let (exited, finished) = bounded(1);
+    let task = ListingTask::spawn_with_timeout(
+        Arc::new(BlockedFs {
+            opening: true,
+            entered,
+            release: blocked,
+            exited,
+        }),
+        ListingRequest::new(folder.clone()),
+        Duration::from_millis(50),
+    )
+    .unwrap();
+    ready.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert!(!listing_blocked(&folder), "a live task is not abandoned");
+    assert!(matches!(
+        task.wait_complete(),
+        Err(IndexError::ListingTimeout { .. })
+    ));
+    drop(task);
+    assert!(listing_blocked(&folder));
+    assert!(!listing_blocked(&VPath::from("another-folder")));
+    release.send(()).unwrap();
+    finished.recv_timeout(Duration::from_secs(2)).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while listing_blocked(&folder) {
+        assert!(Instant::now() < deadline, "returned workers are reaped");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
 fn cancellation_interrupts_a_stalled_listing_before_the_timeout() {
     for external in [false, true] {
         let (task, release, finished) = blocked_task(true, Duration::from_secs(30));
