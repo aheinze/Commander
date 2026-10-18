@@ -1165,6 +1165,27 @@ fn check_centered_topbar(app: &relm4::Controller<AppModel>) {
                 .len()
                 == 3
     });
+    // Without room inline, the filter row takes space only while the filter is in use.
+    for width in [1000, 1520] {
+        app.widget().set_default_size(width, 900);
+        wait_until(|| {
+            app.widget().width() == width
+                && app.model().window_width == app.widget().surface().unwrap().width()
+        });
+        drain_frames();
+        assert!(app.widgets().global_search.is_mapped());
+        if width == 1000 {
+            app.emit(AppMsg::ExecuteCommand(CommandId::FocusFiles));
+            wait_until(|| !app.widgets().global_search.is_mapped());
+            app.emit(AppMsg::ExecuteCommand(CommandId::FocusFilter));
+            wait_until(|| app.widgets().global_search.is_mapped());
+            assert!(
+                gtk::prelude::GtkWindowExt::focus(app.widget())
+                    .unwrap()
+                    .is_ancestor(&app.widgets().global_search)
+            );
+        }
+    }
 }
 
 fn miller_row_widget(view: &gtk::ListView, path: &VPath) -> gtk::Widget {

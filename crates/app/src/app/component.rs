@@ -240,6 +240,7 @@ impl SimpleComponent for AppModel {
         main_box.set_vexpand(true);
 
         let topbar = topbar::TopBarWidgets::new(&window, &sender);
+        #[cfg(test)]
         let global_search = topbar.search.clone();
         main_box.append(&topbar.root);
         let shutdown_status = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -634,6 +635,7 @@ impl SimpleComponent for AppModel {
             palette_pending_open,
             rendered_palette: None,
             topbar,
+            #[cfg(test)]
             global_search,
             rendered_dual_pane: !model.dual_pane,
             rendered_focus_filter_epoch: 0,
@@ -1680,7 +1682,7 @@ impl SimpleComponent for AppModel {
         let active_state = self.pane(self.active_pane);
         if widgets.rendered_focus_filter_epoch != active_state.focus_filter_epoch {
             widgets.rendered_focus_filter_epoch = active_state.focus_filter_epoch;
-            widgets.global_search.grab_focus();
+            widgets.topbar.focus_filter();
         }
         if widgets.rendered_focus_location_epoch != self.focus_location_epoch {
             widgets.rendered_focus_location_epoch = self.focus_location_epoch;

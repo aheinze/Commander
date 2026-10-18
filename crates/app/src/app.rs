@@ -1919,6 +1919,7 @@ pub struct AppWidgets {
     palette_pending_open: Rc<Cell<bool>>,
     rendered_palette: Option<(String, KeymapProfile, usize, action_policy::Context)>,
     topbar: topbar::TopBarWidgets,
+    #[cfg(test)]
     global_search: gtk::SearchEntry,
     rendered_dual_pane: bool,
     rendered_focus_filter_epoch: u64,

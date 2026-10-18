@@ -14,6 +14,7 @@ pub(super) struct TopBarWidgets {
     filter_row: gtk::Box,
     search_container: adw::Clamp,
     pub(super) search: gtk::SearchEntry,
+    search_focus: gtk::EventControllerFocus,
     filter_pane: Rc<Cell<PaneId>>,
     syncing_filter: Rc<Cell<bool>>,
     rendered_filter: Option<(PaneId, String)>,
@@ -131,6 +132,16 @@ fn command_row(
     button
 }
 
+/// A filter displaced from the primary row takes vertical space only while in use.
+fn sync_filter_row(
+    filter_row: &gtk::Box,
+    search: &gtk::SearchEntry,
+    focus: &gtk::EventControllerFocus,
+) {
+    let displaced = filter_row.first_child().is_some();
+    filter_row.set_visible(displaced && (focus.contains_focus() || !search.text().is_empty()));
+}
+
 fn toggle_row(button: gtk::ToggleButton, label: &'static str) -> gtk::ToggleButton {
     let icon = button.child();
     button.set_child(gtk::Widget::NONE);
@@ -236,16 +247,37 @@ impl TopBarWidgets {
         search_container.set_maximum_size(560);
         search_container.set_tightening_threshold(360);
         search_container.set_hexpand(true);
+        let filter_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        filter_row.add_css_class("toolbar-filter-row");
+        filter_row.append(&search_container);
+        root.append(&filter_row);
+        let search_focus = gtk::EventControllerFocus::new();
+        search.add_controller(search_focus.clone());
+        let row = filter_row.downgrade();
+        search_focus.connect_contains_focus_notify(move |focus| {
+            if let (Some(row), Some(search)) = (
+                row.upgrade(),
+                focus.widget().and_downcast::<gtk::SearchEntry>(),
+            ) {
+                sync_filter_row(&row, &search, focus);
+            }
+        });
         let filter_pane = Rc::new(Cell::new(PaneId::Left));
         let syncing_filter = Rc::new(Cell::new(false));
         let input = sender.input_sender().clone();
         let pane = Rc::clone(&filter_pane);
         let syncing = Rc::clone(&syncing_filter);
+        let row = filter_row.downgrade();
+        let focus = search_focus.clone();
         // SearchEntry's delayed search-changed lets unrelated model updates erase
         // pending input. Capture edits immediately, including their original pane.
         search.connect_changed(move |entry| {
             if !syncing.get() {
                 let _ = input.send(AppMsg::SetPaneFilter(pane.get(), entry.text().to_string()));
+            }
+            // Another pane's query keeps the displaced filter visible.
+            if let Some(row) = row.upgrade() {
+                sync_filter_row(&row, entry, &focus);
             }
         });
         let input = sender.input_sender().clone();
@@ -254,10 +286,6 @@ impl TopBarWidgets {
             let _ = input.send(AppMsg::SetPaneFilter(pane.get(), String::new()));
             let _ = input.send(AppMsg::ExecuteCommand(CommandId::FocusFiles));
         });
-        let filter_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        filter_row.add_css_class("toolbar-filter-row");
-        filter_row.append(&search_container);
-        root.append(&filter_row);
 
         let (new_menu, new_label, _, new_popover, new_items) =
             menu("New", "commander-plus-symbolic");
@@ -530,6 +558,7 @@ impl TopBarWidgets {
             filter_row,
             search_container,
             search,
+            search_focus,
             filter_pane,
             syncing_filter,
             rendered_filter: None,
@@ -625,7 +654,16 @@ impl TopBarWidgets {
                 }
             }
         }
-        self.filter_row.set_visible(!inline);
+        sync_filter_row(&self.filter_row, &self.search, &self.search_focus);
+    }
+
+    /// Focusing the filter reveals it when the bar has no room for it inline.
+    pub(super) fn focus_filter(&self) {
+        if self.filter_row.first_child().is_some() {
+            self.filter_row.set_visible(true);
+        }
+        self.search.grab_focus();
+        sync_filter_row(&self.filter_row, &self.search, &self.search_focus);
     }
 
     pub(super) fn render(&mut self, model: &AppModel) {

@@ -178,7 +178,7 @@ separator {
   box-shadow: inset 0 0 0 1px alpha(@carelo_accent, 0.55);
 }
 
-/* The compact bar keeps every menu and gives filtering its own row. */
+/* The compact bar keeps every menu; the filter gets its own row only while in use. */
 .toolbar-primary {
   min-height: 46px;
   padding: 0 8px;
