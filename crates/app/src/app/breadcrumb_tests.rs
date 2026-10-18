@@ -234,8 +234,12 @@ fn gtk_breadcrumbs_navigate_exactly_and_preserve_location_edits() {
     let long = VPath::from(long);
     app.emit(AppMsg::Navigate(PaneId::Left, long.clone()));
     app.emit(AppMsg::ToggleDualPane);
+    // Let the new split settle first: GTK takes a position set just before a
+    // resize as absolute for the new size, which would skew the panes.
+    wait_until(|| ready(&app, &long) && app.model().dual_pane);
+    drain();
     app.widget().set_default_size(720, 540);
-    wait_until(|| ready(&app, &long) && app.widget().width() == 720 && app.model().dual_pane);
+    wait_until(|| app.widget().width() == 720);
     drain();
     let widgets = app.widgets();
     let pane = &widgets.panes[0];

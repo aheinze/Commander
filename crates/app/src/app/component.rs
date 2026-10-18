@@ -1548,6 +1548,19 @@ impl SimpleComponent for AppModel {
         widgets.topbar.render(self);
         if widgets.paned.orientation() != orientation {
             widgets.paned.set_orientation(orientation);
+            // GTK would rescale the old position against the other axis and leave
+            // the panes lopsided; split the new direction evenly instead.
+            let paned = widgets.paned.clone();
+            glib::idle_add_local_once(move || {
+                let extent = if paned.orientation() == gtk::Orientation::Horizontal {
+                    paned.width()
+                } else {
+                    paned.height()
+                };
+                if extent > 0 {
+                    paned.set_position(extent / 2);
+                }
+            });
         }
         let active_index = self.active_pane.index();
         widgets.panes[0]
