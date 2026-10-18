@@ -857,10 +857,11 @@ mod tests {
         std::fs::write(root.join("other.txt"), "other").unwrap();
         std::fs::write(elsewhere.join("elsewhere.txt"), "elsewhere").unwrap();
         let (session_worker, startup) = SessionWorker::start().unwrap();
+        // Previews load only while shown, so the inspector stays open.
         let mut session = SessionState {
             dual_pane: true,
             sidebar_visible: false,
-            preview_visible: false,
+            preview_visible: true,
             ..SessionState::default()
         };
         session.left.view_mode = PaneViewMode::List;

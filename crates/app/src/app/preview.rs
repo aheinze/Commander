@@ -8,6 +8,8 @@ mod pdf;
 mod svg_tests;
 mod table;
 mod text;
+#[cfg(test)]
+mod video_tests;
 
 pub(super) struct QuickLookWidgets {
     pub(super) dialog: adw::Dialog,
@@ -69,9 +71,7 @@ impl QuickLookWidgets {
         stack.add_named(&picture, Some("image"));
         let pdf_view = pdf::PdfView::new();
         stack.add_named(&pdf_view.root, Some("pdf"));
-        let video = gtk::Video::new();
-        video.set_autoplay(true);
-        video.set_loop(false);
+        let video = preview_video();
         stack.add_named(&video, Some("media"));
         let text_view = text::new_view("quick-look-text");
         // Inset the text, not the viewport, so its surface fills the preview.
@@ -184,6 +184,7 @@ impl QuickLookWidgets {
         }
         if !model.quick_look_open {
             self.pdf_view.clear();
+            clear_video(&self.video);
             self.rendered_preview.set((u64::MAX, false));
             return;
         }
@@ -193,6 +194,7 @@ impl QuickLookWidgets {
             return;
         }
         self.rendered_preview.set(key);
+        clear_video(&self.video);
         self.table_view.clear();
         self.pdf_view.clear();
         self.title.set_label(
@@ -225,7 +227,6 @@ impl QuickLookWidgets {
         ));
         match &preview.payload {
             PreviewPayload::Table(document) => {
-                pause_video(&self.video);
                 self.table_view.render(document);
                 self.detail.set_label("Read-only table · Esc to close");
                 self.stack.set_visible_child_name("table");
@@ -234,7 +235,6 @@ impl QuickLookWidgets {
                 document,
                 truncated,
             } => {
-                pause_video(&self.video);
                 self.markdown_view
                     .render(document, &preview.path, *truncated);
                 self.detail.set_label(&format!(
@@ -244,7 +244,6 @@ impl QuickLookWidgets {
                 self.stack.set_visible_child_name("markdown");
             }
             PreviewPayload::Directory => {
-                pause_video(&self.video);
                 crate::icons::set_file_icon(
                     &self.icon,
                     preview.metadata.kind,
@@ -257,7 +256,6 @@ impl QuickLookWidgets {
                 width,
                 height,
             } => {
-                pause_video(&self.video);
                 let (Ok(width), Ok(height)) = (i32::try_from(*width), i32::try_from(*height))
                 else {
                     notifications::error("Image dimensions are too large to preview");
@@ -277,7 +275,6 @@ impl QuickLookWidgets {
                 self.stack.set_visible_child_name("image");
             }
             PreviewPayload::Pdf(document) => {
-                pause_video(&self.video);
                 self.pdf_view.render(document);
                 self.detail.set_label(&format!(
                     "PDF · {} pages · Scroll to read · Ctrl+L to go to a page",
@@ -291,7 +288,6 @@ impl QuickLookWidgets {
                 truncated,
                 highlights,
             } => {
-                pause_video(&self.video);
                 text::render(&self.text_view, content, highlights);
                 self.detail.set_label(&format!(
                     "{language}{} · Space to close · ←/→ to browse",
@@ -299,14 +295,13 @@ impl QuickLookWidgets {
                 ));
                 self.stack.set_visible_child_name("text");
             }
-            PreviewPayload::Media { bytes, kind } => {
-                set_video_bytes(&self.video, bytes);
+            PreviewPayload::Media { source, kind } => {
+                set_video(&self.video, source);
                 self.detail
                     .set_label(&format!("{kind} · Space to close · ←/→ to browse"));
                 self.stack.set_visible_child_name("media");
             }
             PreviewPayload::Unsupported => {
-                pause_video(&self.video);
                 crate::icons::set_file_icon(
                     &self.icon,
                     preview.metadata.kind,
@@ -443,9 +438,7 @@ impl PreviewWidgets {
         let pdf_view = pdf::PdfView::new();
         content_stack.set_vhomogeneous(false);
         content_stack.add_named(&pdf_view.root, Some("pdf"));
-        let video = gtk::Video::new();
-        video.set_autoplay(true);
-        video.set_loop(false);
+        let video = preview_video();
         content_stack.add_named(&video, Some("media"));
         let text_view = text::new_view("preview-text");
         let text_scroll = gtk::ScrolledWindow::builder()
@@ -764,6 +757,18 @@ impl PreviewWidgets {
                 .zip([InspectorPage::Info, InspectorPage::Work, InspectorPage::Log])
         {
             button.set_active(model.inspector_page == page);
+        }
+        // Quick Look shows the same item over the inspector; only one of them plays.
+        let autoplay = !model.quick_look_open;
+        if self.video.is_autoplay() != autoplay {
+            self.video.set_autoplay(autoplay);
+            if let Some(stream) = self.video.media_stream() {
+                if autoplay && self.video.is_mapped() {
+                    stream.play();
+                } else {
+                    stream.pause();
+                }
+            }
         }
         let selected_count = model.pane(model.active_pane).selection.len();
         self.render_content(&model.preview_state, selected_count);
@@ -1115,11 +1120,11 @@ impl PreviewWidgets {
             return;
         }
         self.rendered_preview.set(key);
+        clear_video(&self.video);
         self.content_stack.set_height_request(220);
         self.table_view.clear();
         self.pdf_view.clear();
         if selected_count > 1 {
-            pause_video(&self.video);
             self.content_stack.set_visible_child_name("multi");
             return;
         }
@@ -1139,7 +1144,6 @@ impl PreviewWidgets {
         };
         match &preview.payload {
             PreviewPayload::Table(document) => {
-                pause_video(&self.video);
                 self.table_view.render(document);
                 self.content_stack.set_visible_child_name("table");
             }
@@ -1147,13 +1151,11 @@ impl PreviewWidgets {
                 document,
                 truncated,
             } => {
-                pause_video(&self.video);
                 self.markdown_view
                     .render(document, &preview.path, *truncated);
                 self.content_stack.set_visible_child_name("markdown");
             }
             PreviewPayload::Directory => {
-                pause_video(&self.video);
                 crate::icons::set_file_icon(
                     &self.icon,
                     preview.metadata.kind,
@@ -1166,7 +1168,6 @@ impl PreviewWidgets {
                 width,
                 height,
             } => {
-                pause_video(&self.video);
                 let Ok(width_i32) = i32::try_from(*width) else {
                     notifications::error("Image is too wide to preview");
                     self.content_status.set_label("");
@@ -1191,7 +1192,6 @@ impl PreviewWidgets {
                 self.content_stack.set_visible_child_name("image");
             }
             PreviewPayload::Pdf(document) => {
-                pause_video(&self.video);
                 self.pdf_view.render(document);
                 self.content_stack.set_height_request(420);
                 self.content_stack.set_visible_child_name("pdf");
@@ -1202,7 +1202,6 @@ impl PreviewWidgets {
                 truncated,
                 highlights,
             } => {
-                pause_video(&self.video);
                 text::render(&self.text_view, content, highlights);
                 self.text_view.set_tooltip_text(Some(&format!(
                     "{language}{}",
@@ -1214,13 +1213,12 @@ impl PreviewWidgets {
                 )));
                 self.content_stack.set_visible_child_name("text");
             }
-            PreviewPayload::Media { bytes, kind } => {
-                set_video_bytes(&self.video, bytes);
+            PreviewPayload::Media { source, kind } => {
+                set_video(&self.video, source);
                 self.video.set_tooltip_text(Some(kind));
                 self.content_stack.set_visible_child_name("media");
             }
             PreviewPayload::Unsupported => {
-                pause_video(&self.video);
                 crate::icons::set_file_icon(
                     &self.icon,
                     preview.metadata.kind,
@@ -1620,18 +1618,37 @@ pub(super) fn summarize_entries(entries: &[(String, String)]) -> (GitItemState, 
     (state, parts.join(", "))
 }
 
-pub(super) fn set_video_bytes(video: &gtk::Video, data: &[u8]) {
-    let bytes = glib::Bytes::from_owned(data.to_vec());
-    let stream = gio::MemoryInputStream::from_bytes(&bytes);
-    let media = gtk::MediaFile::for_input_stream(&stream);
-    video.set_media_stream(Some(&media));
-    media.play();
+/// Media plays only while visible. Autoplay starts a stream once the video is
+/// mapped but keeps it running after unmap, so a hidden inspector or closed
+/// Quick Look must pause it.
+fn preview_video() -> gtk::Video {
+    let video = gtk::Video::new();
+    video.set_autoplay(true);
+    video.set_loop(false);
+    video.connect_unmap(pause_video);
+    video
 }
 
-pub(super) fn pause_video(video: &gtk::Video) {
+fn set_video(video: &gtk::Video, source: &MediaSource) {
+    let media = match source {
+        MediaSource::File(path) => gtk::MediaFile::for_filename(path),
+        // Shares the preview's buffer instead of copying it.
+        MediaSource::Bytes(bytes) => gtk::MediaFile::for_input_stream(
+            &gio::MemoryInputStream::from_bytes(&glib::Bytes::from_owned(Arc::clone(bytes))),
+        ),
+    };
+    video.set_media_stream(Some(&media));
+}
+
+fn pause_video(video: &gtk::Video) {
     if let Some(stream) = video.media_stream() {
         stream.pause();
     }
+}
+
+/// Stops and releases the previous item's media before showing anything else.
+fn clear_video(video: &gtk::Video) {
+    video.set_media_stream(None::<&gtk::MediaStream>);
 }
 
 #[cfg(test)]

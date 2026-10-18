@@ -84,6 +84,14 @@ pub trait Vfs: Send + Sync + 'static {
 
     fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadSeek>>;
 
+    /// A native path that reads at local-disk speed, for consumers that stream
+    /// contents themselves, such as media playback. `None` keeps them on
+    /// [`Vfs::open_read`].
+    fn local_file(&self, path: &VPath) -> Option<PathBuf> {
+        let _ = path;
+        None
+    }
+
     fn create_write(&self, path: &VPath, hint: SizeHint) -> Result<Box<dyn WriteSeek>>;
 
     /// Creates a new destination and attempts to clone `source` into the same open file.
@@ -249,6 +257,10 @@ impl Vfs for LocalFs {
         dualpane_platform::open_read(path.as_path())
             .map(|file| Box::new(file) as Box<dyn ReadSeek>)
             .map_err(|source| io_error("open for reading", path, source))
+    }
+
+    fn local_file(&self, path: &VPath) -> Option<PathBuf> {
+        Some(path.as_path().to_path_buf())
     }
 
     fn create_write(&self, path: &VPath, _hint: SizeHint) -> Result<Box<dyn WriteSeek>> {

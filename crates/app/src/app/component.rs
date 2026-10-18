@@ -102,6 +102,7 @@ impl SimpleComponent for AppModel {
             quick_look_open: false,
             inspector_page: InspectorPage::Info,
             preview_state: PreviewState::new(),
+            preview_demand: false,
             inspector_selection: InspectorSelectionState::new(),
             folder_measure: FolderMeasureState::new(),
             inspector_git: InspectorGitState::new(),
@@ -1495,6 +1496,7 @@ impl SimpleComponent for AppModel {
         for pane in [PaneId::Left, PaneId::Right] {
             self.sync_selection_size(pane, &sender);
         }
+        self.sync_preview_demand(&sender);
     }
 
     fn update_view(&self, widgets: &mut Self::Widgets, sender: ComponentSender<Self>) {

@@ -198,46 +198,47 @@ impl AppModel {
     }
 
     pub(super) fn on_permissions(&mut self, sender: &ComponentSender<Self>) -> Option<AppMsg> {
-        if let Some(target) = self.folder_action_target.clone() {
-            let vfs = Arc::clone(&self.vfs);
-            let input = sender.input_sender().clone();
-            match thread::Builder::new()
-                .name("dualpane-folder-permissions".to_owned())
-                .spawn(move || {
-                    let result = vfs
-                        .stat(&target.path, false)
-                        .map_err(|error| format!("Could not read folder permissions: {error}"))
-                        .and_then(|metadata| {
-                            metadata
-                                .mode
-                                .ok_or_else(|| "Folder permissions are unavailable".to_owned())
-                        });
-                    let _ = input.send(AppMsg::PermissionsInspected {
-                        pane: target.pane,
-                        path: target.path,
-                        result,
-                    });
-                }) {
-                Ok(worker) => self.aux_workers.push(worker),
-                Err(error) => {
-                    self.pane_mut(self.active_pane).error =
-                        Some(format!("Could not inspect folder permissions: {error}"))
-                }
-            }
-            return None;
-        }
-        if let Some(path) = self.focused_path(self.active_pane) {
-            let mode = self
+        let (pane, path) = if let Some(target) = self.folder_action_target.clone() {
+            (target.pane, target.path)
+        } else if let Some(path) = self.focused_path(self.active_pane) {
+            // A loaded preview already knows the mode. Without one (the inspector
+            // may be hidden), read it rather than guessing.
+            if let Some(mode) = self
                 .preview_state
                 .content
                 .as_ref()
                 .filter(|preview| preview.path == path)
                 .and_then(|preview| preview.metadata.mode)
-                .unwrap_or(0o644);
-            show_permissions_dialog(path, mode, sender);
+            {
+                show_permissions_dialog(path, mode, sender);
+                return None;
+            }
+            (self.active_pane, path)
         } else {
             self.pane_mut(self.active_pane).error =
                 Some("Focus an item before editing permissions".to_owned());
+            return None;
+        };
+        let vfs = Arc::clone(&self.vfs);
+        let input = sender.input_sender().clone();
+        match thread::Builder::new()
+            .name("dualpane-permissions".to_owned())
+            .spawn(move || {
+                let result = vfs
+                    .stat(&path, false)
+                    .map_err(|error| format!("Could not read permissions: {error}"))
+                    .and_then(|metadata| {
+                        metadata
+                            .mode
+                            .ok_or_else(|| "Permissions are unavailable".to_owned())
+                    });
+                let _ = input.send(AppMsg::PermissionsInspected { pane, path, result });
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => {
+                self.pane_mut(self.active_pane).error =
+                    Some(format!("Could not inspect permissions: {error}"))
+            }
         }
         None
     }

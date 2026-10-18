@@ -151,6 +151,16 @@ impl Vfs for GvfsFs {
         self.local.open_read(path)
     }
 
+    /// GVfs folders are network locations; streaming them through FUSE would
+    /// wait on a server round trip per block.
+    fn local_file(&self, path: &VPath) -> Option<PathBuf> {
+        if under_gvfs(path) {
+            None
+        } else {
+            self.local.local_file(path)
+        }
+    }
+
     fn create_write(&self, path: &VPath, hint: SizeHint) -> Result<Box<dyn WriteSeek>> {
         self.local.create_write(path, hint)
     }

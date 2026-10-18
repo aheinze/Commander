@@ -100,8 +100,9 @@ use dualpane_index::{
     MetadataResult, hydrate_metadata_rows,
 };
 use dualpane_thumbs::{
-    Preview, PreviewError, PreviewPayload, Thumbnail, ThumbnailError, ThumbnailFingerprint,
-    ThumbnailRequest, ThumbnailResponse, ThumbnailScheduler, load_preview, supports_thumbnail,
+    MediaSource, Preview, PreviewError, PreviewPayload, Thumbnail, ThumbnailError,
+    ThumbnailFingerprint, ThumbnailRequest, ThumbnailResponse, ThumbnailScheduler, load_preview,
+    supports_thumbnail,
 };
 #[cfg(test)]
 use dualpane_vfs::LocalFs;
@@ -1275,6 +1276,8 @@ pub struct AppModel {
     quick_look_open: bool,
     inspector_page: InspectorPage,
     preview_state: PreviewState,
+    /// Whether a preview started for the inspector or Quick Look since both last closed.
+    preview_demand: bool,
     inspector_selection: InspectorSelectionState,
     folder_measure: FolderMeasureState,
     inspector_git: InspectorGitState,

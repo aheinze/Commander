@@ -12,6 +12,7 @@ pub use syntax::{SyntaxKind, SyntaxSpan};
 
 use std::ffi::OsStr;
 use std::io::{BufReader, Read};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 
@@ -290,10 +291,19 @@ pub enum PreviewPayload {
     },
     Pdf(pdf::PdfDocument),
     Media {
-        bytes: Vec<u8>,
+        source: MediaSource,
         kind: &'static str,
     },
     Unsupported,
+}
+
+/// Where media playback reads from.
+#[derive(Clone, Debug)]
+pub enum MediaSource {
+    /// A local file the player streams at its own pace, whatever its size.
+    File(PathBuf),
+    /// Bounded contents read up front from a location without fast local access.
+    Bytes(Arc<[u8]>),
 }
 
 /// Metadata and renderable content for one path.
@@ -357,7 +367,7 @@ pub fn load_preview(
     } else if metadata.kind == EntryKind::File && is_pdf(path.as_path().extension()) {
         load_pdf(vfs, &path, cancel)?
     } else if metadata.kind == EntryKind::File && is_media(path.as_path().extension()) {
-        load_media(vfs, &path, cancel)?
+        load_media(vfs, &path, metadata.size, cancel)?
     } else if metadata.kind == EntryKind::File
         && let Some(text_syntax) = syntax::for_path(path.as_path())
     {
@@ -393,18 +403,19 @@ fn load_pdf(
 fn load_media(
     vfs: &dyn Vfs,
     path: &VPath,
+    size: u64,
     cancel: &CancelToken,
 ) -> Result<PreviewPayload, PreviewError> {
-    let mut reader = vfs.open_read(path)?;
-    let mut bytes = Vec::new();
-    reader
-        .by_ref()
-        .take((MAX_MEDIA_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    cancel.check().map_err(|_| PreviewError::Cancelled)?;
-    if bytes.len() > MAX_MEDIA_BYTES {
+    let source = if let Some(file) = vfs.local_file(path) {
+        MediaSource::File(file)
+    } else if size > MAX_MEDIA_BYTES as u64 {
         return Ok(PreviewPayload::Unsupported);
-    }
+    } else {
+        match read_capped(vfs, path, MAX_MEDIA_BYTES, cancel)? {
+            Some(bytes) => MediaSource::Bytes(bytes.into()),
+            None => return Ok(PreviewPayload::Unsupported),
+        }
+    };
     let extension = path
         .as_path()
         .extension()
@@ -419,7 +430,34 @@ fn load_media(
     } else {
         "Video"
     };
-    Ok(PreviewPayload::Media { bytes, kind })
+    Ok(PreviewPayload::Media { source, kind })
+}
+
+/// Reads at most `limit` bytes, stopping early on cancellation. `None` when the
+/// file is larger.
+fn read_capped(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    limit: usize,
+    cancel: &CancelToken,
+) -> Result<Option<Vec<u8>>, PreviewError> {
+    const CHUNK: usize = 1024 * 1024;
+    let mut reader = vfs.open_read(path)?;
+    let mut bytes = Vec::new();
+    let mut chunk = vec![0; CHUNK];
+    loop {
+        cancel.check().map_err(|_| PreviewError::Cancelled)?;
+        let read = match reader.read(&mut chunk) {
+            Ok(0) => return Ok(Some(bytes)),
+            Ok(read) => read,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error.into()),
+        };
+        if bytes.len() + read > limit {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&chunk[..read]);
+    }
 }
 
 fn load_image(
@@ -534,13 +572,98 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use dualpane_core::VPath;
-    use dualpane_vfs::{LocalFs, Vfs};
+    use dualpane_core::{Capabilities, Entry, EntryKind, Metadata, SizeHint, VPath};
+    use dualpane_vfs::{LocalFs, ReadSeek, Vfs, WriteSeek};
 
     use super::{
-        CancelToken, PreviewPayload, ThumbnailRequest, ThumbnailScheduler, load_preview,
-        load_thumbnail, supports_thumbnail,
+        CancelToken, MAX_MEDIA_BYTES, MediaSource, PreviewPayload, ThumbnailRequest,
+        ThumbnailScheduler, load_preview, load_thumbnail, supports_thumbnail,
     };
+
+    /// A location without fast local access, like a GVfs network folder.
+    struct RemoteFs {
+        reported_size: Option<u64>,
+    }
+
+    impl Vfs for RemoteFs {
+        fn read_dir(
+            &self,
+            path: &VPath,
+            cancel: &CancelToken,
+        ) -> dualpane_vfs::Result<Box<dyn Iterator<Item = dualpane_vfs::Result<Entry>> + Send>>
+        {
+            LocalFs.read_dir(path, cancel)
+        }
+
+        fn stat(&self, path: &VPath, follow: bool) -> dualpane_vfs::Result<Metadata> {
+            let mut metadata = LocalFs.stat(path, follow)?;
+            if let Some(size) = self.reported_size {
+                metadata.size = size;
+            }
+            Ok(metadata)
+        }
+
+        fn open_read(&self, path: &VPath) -> dualpane_vfs::Result<Box<dyn ReadSeek>> {
+            assert!(self.reported_size.is_none(), "oversized media was read");
+            LocalFs.open_read(path)
+        }
+
+        fn create_write(
+            &self,
+            path: &VPath,
+            hint: SizeHint,
+        ) -> dualpane_vfs::Result<Box<dyn WriteSeek>> {
+            LocalFs.create_write(path, hint)
+        }
+
+        fn rename(&self, from: &VPath, to: &VPath) -> dualpane_vfs::Result<()> {
+            LocalFs.rename(from, to)
+        }
+
+        fn remove(&self, path: &VPath, kind: EntryKind) -> dualpane_vfs::Result<()> {
+            LocalFs.remove(path, kind)
+        }
+
+        fn capabilities(&self) -> Capabilities {
+            LocalFs.capabilities()
+        }
+    }
+
+    #[test]
+    fn media_streams_locally_and_reads_bounded_bytes_elsewhere() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("clip.webm");
+        fs::write(&path, b"media bytes").expect("write media");
+        let cancel = CancelToken::new();
+
+        let local = load_preview(&LocalFs, VPath::from(path.as_path()), &cancel).expect("local");
+        let PreviewPayload::Media { source, kind } = local.payload else {
+            panic!("expected media preview");
+        };
+        assert_eq!(kind, "Video");
+        assert!(matches!(source, MediaSource::File(file) if file == path));
+
+        let remote = RemoteFs {
+            reported_size: None,
+        };
+        let preview = load_preview(&remote, VPath::from(path.as_path()), &cancel).expect("remote");
+        let PreviewPayload::Media {
+            source: MediaSource::Bytes(bytes),
+            ..
+        } = preview.payload
+        else {
+            panic!("expected media read into memory");
+        };
+        assert_eq!(&bytes[..], b"media bytes");
+
+        // The reported size rules out oversized media before any byte is read.
+        let oversized = RemoteFs {
+            reported_size: Some(MAX_MEDIA_BYTES as u64 + 1),
+        };
+        let preview =
+            load_preview(&oversized, VPath::from(path.as_path()), &cancel).expect("oversized");
+        assert!(matches!(preview.payload, PreviewPayload::Unsupported));
+    }
 
     #[test]
     fn loads_a_bounded_text_preview() {

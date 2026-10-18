@@ -52,7 +52,37 @@ impl AppModel {
             .map(|entry| (listing.parent().join_name(entry.name()), entry.kind()))
     }
 
+    /// Previews feed only the inspector and Quick Look; nothing loads for a hidden one.
+    fn preview_wanted(&self) -> bool {
+        self.preview_visible || self.quick_look_open
+    }
+
+    /// Starts the preview whenever the inspector or Quick Look appears, however it
+    /// was opened, and releases it, loaded media included, once neither shows it.
+    pub(super) fn sync_preview_demand(&mut self, sender: &ComponentSender<Self>) {
+        let wanted = self.preview_wanted();
+        if wanted && !self.preview_demand {
+            // Only when nothing started it: an explicit start may have used a
+            // temporary target, such as a tab's folder, that is gone by now.
+            self.start_preview(sender);
+        } else if !wanted && self.preview_demand {
+            self.preview_demand = false;
+            self.preview_state.cancel();
+            self.preview_state.generation = self.preview_state.generation.wrapping_add(1);
+            self.preview_state.path = None;
+            self.preview_state.content = None;
+            self.preview_state.error = None;
+            self.inspector_selection.reset();
+            self.inspector_git.reset();
+            self.folder_measure.reset();
+        }
+    }
+
     pub(super) fn start_preview(&mut self, sender: &ComponentSender<Self>) {
+        if !self.preview_wanted() {
+            return;
+        }
+        self.preview_demand = true;
         if self.folder_action_target.is_none() && self.pane(self.active_pane).selection.len() > 1 {
             self.preview_state.cancel();
             self.preview_state.path = None;
