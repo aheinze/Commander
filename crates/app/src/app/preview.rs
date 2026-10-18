@@ -22,6 +22,7 @@ pub(super) struct QuickLookWidgets {
     markdown_view: markdown::MarkdownView,
     table_view: table::TableView,
     pdf_view: pdf::PdfView,
+    loading: LoadingPage,
     pub(super) status: gtk::Label,
     pub(super) title: gtk::Label,
     pub(super) detail: gtk::Label,
@@ -89,9 +90,8 @@ impl QuickLookWidgets {
         stack.add_named(&markdown_view.root, Some("markdown"));
         let table_view = table::TableView::new();
         stack.add_named(&table_view.root, Some("table"));
-        let loading = gtk::Spinner::new();
-        loading.set_spinning(true);
-        stack.add_named(&loading, Some("loading"));
+        let loading = LoadingPage::new();
+        stack.add_named(&loading.root, Some("loading"));
         let status = gtk::Label::new(None);
         status.set_wrap(true);
         status.set_justify(gtk::Justification::Center);
@@ -166,6 +166,7 @@ impl QuickLookWidgets {
             markdown_view,
             table_view,
             pdf_view,
+            loading,
             status,
             title,
             detail,
@@ -185,6 +186,7 @@ impl QuickLookWidgets {
         if !model.quick_look_open {
             self.pdf_view.clear();
             clear_video(&self.video);
+            self.loading.cancel();
             self.rendered_preview.set((u64::MAX, false));
             return;
         }
@@ -195,6 +197,7 @@ impl QuickLookWidgets {
         }
         self.rendered_preview.set(key);
         clear_video(&self.video);
+        self.loading.cancel();
         self.table_view.clear();
         self.pdf_view.clear();
         self.title.set_label(
@@ -207,7 +210,7 @@ impl QuickLookWidgets {
         );
         if state.loading {
             self.detail.set_label("Loading preview…");
-            self.stack.set_visible_child_name("loading");
+            self.loading.show(&self.stack);
             return;
         }
         if let Some(error) = &state.error {
@@ -327,6 +330,7 @@ pub(super) struct PreviewWidgets {
     table_view: table::TableView,
     pdf_view: pdf::PdfView,
     pub(super) content_status: gtk::Label,
+    loading: LoadingPage,
     pub(super) rendered_preview: Cell<(u64, bool, usize)>,
     pub(super) identity: gtk::Box,
     pub(super) name: gtk::Label,
@@ -451,9 +455,8 @@ impl PreviewWidgets {
         content_stack.add_named(&markdown_view.root, Some("markdown"));
         let table_view = table::TableView::new();
         content_stack.add_named(&table_view.root, Some("table"));
-        let loading = gtk::Spinner::new();
-        loading.set_spinning(true);
-        content_stack.add_named(&loading, Some("loading"));
+        let loading = LoadingPage::new();
+        content_stack.add_named(&loading.root, Some("loading"));
         let content_status = gtk::Label::new(None);
         content_status.set_wrap(true);
         content_status.set_justify(gtk::Justification::Center);
@@ -691,6 +694,7 @@ impl PreviewWidgets {
             table_view,
             pdf_view,
             content_status,
+            loading,
             rendered_preview: Cell::new((u64::MAX, false, usize::MAX)),
             identity,
             name,
@@ -1121,6 +1125,7 @@ impl PreviewWidgets {
         }
         self.rendered_preview.set(key);
         clear_video(&self.video);
+        self.loading.cancel();
         self.content_stack.set_height_request(220);
         self.table_view.clear();
         self.pdf_view.clear();
@@ -1129,7 +1134,7 @@ impl PreviewWidgets {
             return;
         }
         if state.loading {
-            self.content_stack.set_visible_child_name("loading");
+            self.loading.show(&self.content_stack);
             return;
         }
         if let Some(error) = &state.error {
@@ -1616,6 +1621,49 @@ pub(super) fn summarize_entries(entries: &[(String, String)]) -> (GitItemState, 
         GitItemState::Untracked
     };
     (state, parts.join(", "))
+}
+
+/// The loading page of a preview stack. Fast previews pass through it blank;
+/// a small spinner fades in only when loading is slow enough to need feedback.
+struct LoadingPage {
+    root: gtk::Box,
+    epoch: Rc<Cell<u64>>,
+}
+
+impl LoadingPage {
+    fn new() -> Self {
+        let spinner = gtk::Spinner::new();
+        spinner.set_spinning(true);
+        spinner.set_size_request(16, 16);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.add_css_class("preview-loading");
+        root.set_halign(gtk::Align::Center);
+        root.set_valign(gtk::Align::Center);
+        root.append(&spinner);
+        Self {
+            root,
+            epoch: Rc::new(Cell::new(0)),
+        }
+    }
+
+    fn show(&self, stack: &gtk::Stack) {
+        self.cancel();
+        let epoch = self.epoch.get();
+        self.root.remove_css_class("slow");
+        stack.set_visible_child(&self.root);
+        let current = Rc::clone(&self.epoch);
+        let root = self.root.clone();
+        glib::timeout_add_local_once(PREVIEW_SPINNER_DELAY, move || {
+            if current.get() == epoch {
+                root.add_css_class("slow");
+            }
+        });
+    }
+
+    /// Drops a pending reveal once anything else replaces the page.
+    fn cancel(&self) {
+        self.epoch.set(self.epoch.get().wrapping_add(1));
+    }
 }
 
 /// Media plays only while visible. Autoplay starts a stream once the video is

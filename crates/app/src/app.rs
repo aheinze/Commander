@@ -188,6 +188,8 @@ const PREVIEW_DEFAULT_WIDTH: i32 = 340;
 const PREVIEW_MIN_WIDTH: i32 = 330;
 const PREVIEW_MAX_WIDTH: i32 = 560;
 const PREVIEW_SETTLE_DELAY: Duration = Duration::from_millis(120);
+/// Previews that load faster than this replace the old one without a spinner.
+const PREVIEW_SPINNER_DELAY: Duration = Duration::from_millis(450);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PaneId {

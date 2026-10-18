@@ -1335,6 +1335,14 @@ paned > separator:hover {
   color: @carelo_icon;
 }
 
+.preview-loading spinner {
+  color: @carelo_faint;
+  opacity: 0;
+  transition: opacity 240ms ease-out;
+}
+
+.preview-loading.slow spinner { opacity: 0.7; }
+
 .preview-text {
   padding: 10px;
   border-radius: 6px;
