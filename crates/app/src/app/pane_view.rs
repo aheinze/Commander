@@ -458,6 +458,22 @@ impl PaneWidgets {
         let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         tab_bar.add_css_class("pane-tabs");
         tab_bar.set_hexpand(true);
+        // Double-clicking the free space beside the tabs opens a new one; the tabs
+        // themselves keep their own clicks.
+        let new_tab = gtk::GestureClick::new();
+        new_tab.set_button(gdk::BUTTON_PRIMARY);
+        {
+            let input = sender.input_sender().clone();
+            new_tab.connect_pressed(move |gesture, presses, x, y| {
+                let Some(bar) = gesture.widget() else {
+                    return;
+                };
+                if presses == 2 && bar.pick(x, y, gtk::PickFlags::DEFAULT).as_ref() == Some(&bar) {
+                    let _ = input.send(AppMsg::NewTab(pane));
+                }
+            });
+        }
+        tab_bar.add_controller(new_tab);
         root.append(&tab_bar);
 
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);

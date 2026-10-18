@@ -134,3 +134,33 @@ fn gtk_transfer_retry_keeps_previous_error_and_only_copies_remaining_files() {
     app.widget().close();
     wait(|| !app.widget().is_visible());
 }
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_double_click_beside_tabs_opens_a_new_tab() {
+    let fixture = tempfile::tempdir().unwrap();
+    let app = launch(fixture.path());
+    let bar = app.widgets().panes[0].tab_bar.clone();
+    wait(|| bar.width() > 0 && bar.first_child().is_some());
+    let gesture = bar
+        .observe_controllers()
+        .into_iter()
+        .filter_map(|controller| controller.ok()?.downcast::<gtk::GestureClick>().ok())
+        .next()
+        .unwrap();
+    let double_click = |x: f64| gesture.emit_by_name::<()>("pressed", &[&2i32, &x, &4.0f64]);
+    let tabs = || app.model().pane(PaneId::Left).tabs.len();
+    assert_eq!(tabs(), 1);
+
+    // On a tab, a double-click stays the tab's own.
+    let tab = bar.first_child().unwrap().compute_bounds(&bar).unwrap();
+    double_click(f64::from(tab.x() + tab.width() / 2.0));
+    wait(|| !glib::MainContext::default().pending());
+    assert_eq!(tabs(), 1);
+
+    double_click(f64::from(bar.width() - 4));
+    wait(|| tabs() == 2);
+    assert_eq!(app.model().pane(PaneId::Left).active_tab, 1);
+    app.widget().close();
+    wait(|| !app.widget().is_visible());
+}
