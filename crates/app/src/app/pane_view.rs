@@ -23,17 +23,11 @@ pub(super) fn selected_drag_paths(state: &PaneState) -> Vec<VPath> {
     if state.view_mode == PaneViewMode::Columns {
         return state.selected_miller_sources();
     }
-    let Some(listing) = state.active().listing.as_ref() else {
-        return Vec::new();
-    };
-    listing
-        .rows()
-        .filter(|entry| {
-            state
-                .selection
-                .contains(&SelectionKey::for_entry(listing.parent(), entry))
-        })
-        .map(|entry| listing.parent().join_name(entry.name()))
+    state
+        .all_display_rows()
+        .into_iter()
+        .filter(|row| state.selection.contains(&row.key))
+        .map(|row| row.path)
         .collect()
 }
 
@@ -141,8 +135,10 @@ pub(super) fn install_file_drag_source(
 ) {
     let source = gtk::DragSource::new();
     source.set_actions(gdk::DragAction::COPY | gdk::DragAction::MOVE);
+    let drag_count = Rc::new(Cell::new(0_usize));
     {
         let pane_drag = Rc::clone(&pane_drag);
+        let drag_count = Rc::clone(&drag_count);
         source.connect_prepare(move |source, _, _| {
             let widget = source.widget()?;
             let state = pane_drag.borrow();
@@ -151,17 +147,34 @@ pub(super) fn install_file_drag_source(
             } else {
                 gdk::DragAction::COPY | gdk::DragAction::MOVE
             });
-            file_list_provider(&state.drag_paths(&widget))
+            let paths = state.drag_paths(&widget);
+            drag_count.set(paths.len());
+            file_list_provider(&paths)
         });
     }
     {
         let drag_ui = Rc::clone(&drag_ui);
-        source.connect_drag_begin(move |source, _| {
+        let drag_count = Rc::clone(&drag_count);
+        source.connect_drag_begin(move |source, drag| {
             drag_ui.internal_active.set(true);
             if let Some(widget) = source.widget() {
                 widget.add_css_class("file-drag-source");
-                let paintable = gtk::WidgetPaintable::new(Some(&widget));
-                source.set_icon(Some(&paintable), 16, 16);
+                let count = drag_count.get();
+                if count > 1 {
+                    let badge = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    badge.add_css_class("file-drag-badge");
+                    let icon = gtk::Image::from_icon_name("commander-files-symbolic");
+                    icon.set_pixel_size(14);
+                    let label = gtk::Label::new(Some(&format!("{count} items")));
+                    badge.append(&icon);
+                    badge.append(&label);
+                    let drag_icon = gtk::DragIcon::for_drag(drag);
+                    drag_icon.set_child(Some(&badge));
+                    drag.set_hotspot(12, 12);
+                } else {
+                    let paintable = gtk::WidgetPaintable::new(Some(&widget));
+                    source.set_icon(Some(&paintable), 16, 16);
+                }
             }
         });
     }
@@ -193,10 +206,16 @@ pub(super) fn install_file_drop_target(
                 return gdk::DragAction::empty();
             };
             let Some(destination) = destination(&widget) else {
+                widget.remove_css_class("file-drop-target");
                 return gdk::DragAction::empty();
             };
-            widget.add_css_class("file-drop-target");
-            preferred_file_drop_action(target, &drag_ui, &destination)
+            let action = preferred_file_drop_action(target, &drag_ui, &destination);
+            if action.is_empty() {
+                widget.remove_css_class("file-drop-target");
+            } else {
+                widget.add_css_class("file-drop-target");
+            }
+            action
         });
     }
     {
@@ -207,9 +226,16 @@ pub(super) fn install_file_drop_target(
                 return gdk::DragAction::empty();
             };
             let Some(destination) = destination(&widget) else {
+                widget.remove_css_class("file-drop-target");
                 return gdk::DragAction::empty();
             };
-            preferred_file_drop_action(target, &drag_ui, &destination)
+            let action = preferred_file_drop_action(target, &drag_ui, &destination);
+            if action.is_empty() {
+                widget.remove_css_class("file-drop-target");
+            } else {
+                widget.add_css_class("file-drop-target");
+            }
+            action
         });
     }
     target.connect_leave(|target| {
@@ -263,18 +289,27 @@ pub(super) struct PaneWidgets {
     pub(super) glob_revealer: gtk::Revealer,
     pub(super) glob_label: gtk::Label,
     pub(super) glob_entry: gtk::Entry,
+    filter_revealer: gtk::Revealer,
+    filter_label: gtk::Label,
     pub(super) model: ListingListModel,
     pub(super) view_stack: gtk::Stack,
     pub(super) loading_revealer: gtk::Revealer,
     pub(super) loading_label: gtk::Label,
+    empty_state: gtk::Box,
+    empty_icon: gtk::Image,
+    empty_title: gtk::Label,
+    empty_clear: gtk::Button,
     pub(super) column_view: gtk::ColumnView,
     /// Set while rendering applies the pane's sort to the column headers.
     syncing_sort_headers: Rc<Cell<bool>>,
+    /// Set while rendering applies persisted column order/widths to `column_view`.
+    syncing_columns: Rc<Cell<bool>>,
     pub(super) list_hadjustment: gtk::Adjustment,
     list_vadjustment: gtk::Adjustment,
     grid_vadjustment: gtk::Adjustment,
     scroll_path: Rc<RefCell<Option<VPath>>>,
     restoring_scroll: Rc<Cell<bool>>,
+    restoring_scroll_timers: Rc<Cell<u32>>,
     rendered_scroll_restore: u64,
     pub(super) grid_view: gtk::GridView,
     pub(super) miller_box: gtk::Box,
@@ -283,6 +318,8 @@ pub(super) struct PaneWidgets {
     pub(super) miller_reveal_pending: Rc<Cell<bool>>,
     pub(super) miller_columns: Vec<MillerColumnWidgets>,
     pub(super) status: gtk::Label,
+    free_space_label: gtk::Label,
+    rendered_free_space: Option<(VPath, u64)>,
     pub(super) git: pane_git::GitStatusWidgets,
     pub(super) spinner: gtk::Spinner,
     pub(super) rendered_revision: u64,
@@ -316,6 +353,11 @@ pub(super) struct PaneWidgets {
     pub(super) file_drag_ui: Rc<FileDragUiState>,
     pub(super) rendered_tags_revision: u64,
     pub(super) rendered_breadcrumb_path: Option<VPath>,
+    pub(super) rendered_tree_revision: u64,
+    pub(super) rendered_list_columns: Option<crate::session::ListColumnSettings>,
+    pub(super) inline_folder_sizes_enabled: Rc<Cell<bool>>,
+    pub(super) folder_sizes: Rc<RefCell<HashMap<VPath, u64>>>,
+    pub(super) rendered_folder_sizes_revision: u64,
 }
 
 pub(super) struct MillerColumnWidgets {
@@ -645,6 +687,34 @@ impl PaneWidgets {
             });
         }
 
+        let filter_revealer = gtk::Revealer::new();
+        filter_revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+        filter_revealer.set_transition_duration(120);
+        filter_revealer.set_reveal_child(false);
+        let filter_banner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        filter_banner.add_css_class("pane-filter-banner");
+        let filter_icon = gtk::Image::from_icon_name("commander-search-symbolic");
+        filter_icon.set_pixel_size(12);
+        let filter_label = gtk::Label::new(None);
+        filter_label.set_xalign(0.0);
+        filter_label.set_hexpand(true);
+        filter_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let filter_clear = gtk::Button::with_label("Clear");
+        filter_clear.add_css_class("flat");
+        filter_clear.add_css_class("pane-filter-clear");
+        filter_clear.set_tooltip_text(Some("Clear the active filter in this pane"));
+        {
+            let input = sender.input_sender().clone();
+            filter_clear.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::SetPaneFilter(pane, String::new()));
+            });
+        }
+        filter_banner.append(&filter_icon);
+        filter_banner.append(&filter_label);
+        filter_banner.append(&filter_clear);
+        filter_revealer.set_child(Some(&filter_banner));
+        root.append(&filter_revealer);
+
         let model = ListingListModel::new();
         {
             let input = sender.input_sender().clone();
@@ -661,6 +731,7 @@ impl PaneWidgets {
         column_view.set_vexpand(true);
         column_view.add_css_class("file-list");
         column_view.set_enable_rubberband(true);
+        column_view.set_reorderable(true);
         column_view.set_show_column_separators(false);
         column_view.set_show_row_separators(false);
 
@@ -668,19 +739,10 @@ impl PaneWidgets {
         let max_bind_ns = Rc::new(Cell::new(0));
         let max_render_ns = Rc::new(Cell::new(0));
         let metadata_request_pending = Rc::new(Cell::new(false));
-        append_column(
-            &column_view,
-            pane,
-            ColumnKind::Name,
-            sender,
-            Rc::clone(&bound_rows),
-            Rc::clone(&max_bind_ns),
-            Rc::clone(&metadata_request_pending),
-            Rc::clone(&tag_store),
-            Rc::clone(&pane_drag),
-            Rc::clone(&file_drag_ui),
-        );
-        for kind in [ColumnKind::Size, ColumnKind::Modified] {
+        let folder_sizes: Rc<RefCell<HashMap<VPath, u64>>> = Rc::new(RefCell::new(HashMap::new()));
+        let inline_folder_sizes_enabled = Rc::new(Cell::new(false));
+        let syncing_columns = Rc::new(Cell::new(false));
+        for kind in ColumnKind::ALL {
             append_column(
                 &column_view,
                 pane,
@@ -690,9 +752,26 @@ impl PaneWidgets {
                 Rc::clone(&max_bind_ns),
                 Rc::clone(&metadata_request_pending),
                 Rc::clone(&tag_store),
+                Rc::clone(&folder_sizes),
+                Rc::clone(&inline_folder_sizes_enabled),
                 Rc::clone(&pane_drag),
                 Rc::clone(&file_drag_ui),
+                Rc::clone(&syncing_columns),
             );
+        }
+        {
+            let column_view_ref = column_view.clone();
+            let syncing = Rc::clone(&syncing_columns);
+            let input = sender.input_sender().clone();
+            column_view
+                .columns()
+                .connect_items_changed(move |_, _, _, _| {
+                    if syncing.get() {
+                        return;
+                    }
+                    let (order, widths) = snapshot_column_layout(&column_view_ref);
+                    let _ = input.send(AppMsg::UpdateListColumnsLayout { order, widths });
+                });
         }
         let syncing_sort_headers = Rc::new(Cell::new(false));
         connect_header_sorting(&column_view, pane, sender, Rc::clone(&syncing_sort_headers));
@@ -709,10 +788,11 @@ impl PaneWidgets {
             keymap.clone(),
             Rc::clone(&custom_tool_store),
             Rc::clone(&pane_drag),
+            Rc::clone(&tag_store),
         );
 
         let list_scrolled = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::External)
+            .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .hexpand(true)
             .vexpand(true)
@@ -722,6 +802,7 @@ impl PaneWidgets {
         let list_vadjustment = list_scrolled.vadjustment();
         let scroll_path = Rc::new(RefCell::new(None));
         let restoring_scroll = Rc::new(Cell::new(false));
+        let restoring_scroll_timers = Rc::new(Cell::new(0));
         observe_scroll(
             &list_scrolled,
             &list_vadjustment,
@@ -729,14 +810,9 @@ impl PaneWidgets {
             false,
             scroll_path.clone(),
             restoring_scroll.clone(),
+            restoring_scroll_timers.clone(),
             sender.input_sender(),
         );
-        list_hadjustment.connect_value_changed(|adjustment| {
-            let leading_edge = adjustment.lower();
-            if (adjustment.value() - leading_edge).abs() > f64::EPSILON {
-                adjustment.set_value(leading_edge);
-            }
-        });
         list_scrolled.add_css_class("file-view-scroller");
 
         let thumbnail_generation = Rc::new(Cell::new(0));
@@ -773,6 +849,7 @@ impl PaneWidgets {
             keymap.clone(),
             Rc::clone(&custom_tool_store),
             Rc::clone(&pane_drag),
+            Rc::clone(&tag_store),
         );
         let grid_scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
@@ -790,6 +867,7 @@ impl PaneWidgets {
             false,
             scroll_path.clone(),
             restoring_scroll.clone(),
+            restoring_scroll_timers.clone(),
             sender.input_sender(),
         );
 
@@ -812,6 +890,7 @@ impl PaneWidgets {
             true,
             scroll_path.clone(),
             restoring_scroll.clone(),
+            restoring_scroll_timers.clone(),
             sender.input_sender(),
         );
 
@@ -842,10 +921,38 @@ impl PaneWidgets {
         loading_card.append(&loading_label);
         loading_revealer.set_child(Some(&loading_card));
 
+        let empty_state = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        empty_state.add_css_class("pane-empty-state");
+        empty_state.set_halign(gtk::Align::Center);
+        empty_state.set_valign(gtk::Align::Center);
+        empty_state.set_visible(false);
+        let empty_icon = gtk::Image::from_icon_name("commander-folder-open-symbolic");
+        empty_icon.set_pixel_size(28);
+        empty_icon.add_css_class("pane-empty-icon");
+        let empty_title = gtk::Label::new(Some("This folder is empty"));
+        empty_title.add_css_class("pane-empty-title");
+        empty_title.set_wrap(true);
+        empty_title.set_max_width_chars(36);
+        empty_title.set_justify(gtk::Justification::Center);
+        let empty_clear = gtk::Button::with_label("Clear filter");
+        empty_clear.add_css_class("pane-empty-action");
+        empty_clear.set_halign(gtk::Align::Center);
+        empty_clear.set_visible(false);
+        {
+            let input = sender.input_sender().clone();
+            empty_clear.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::SetPaneFilter(pane, String::new()));
+            });
+        }
+        empty_state.append(&empty_icon);
+        empty_state.append(&empty_title);
+        empty_state.append(&empty_clear);
+
         let view_overlay = gtk::Overlay::new();
         view_overlay.set_hexpand(true);
         view_overlay.set_vexpand(true);
         view_overlay.set_child(Some(&view_stack));
+        view_overlay.add_overlay(&empty_state);
         view_overlay.add_overlay(&loading_revealer);
         root.append(&view_overlay);
 
@@ -859,6 +966,10 @@ impl PaneWidgets {
         status.set_width_chars(1);
         status_box.append(&spinner);
         status_box.append(&status);
+        let free_space_label = gtk::Label::new(None);
+        free_space_label.add_css_class("pane-free-space");
+        free_space_label.set_visible(false);
+        status_box.append(&free_space_label);
         let git = pane_git::GitStatusWidgets::new();
         status_box.append(&git.root);
         let terminal = icon_button(
@@ -893,17 +1004,25 @@ impl PaneWidgets {
             glob_revealer,
             glob_label,
             glob_entry,
+            filter_revealer,
+            filter_label,
             model,
             view_stack,
             loading_revealer,
             loading_label,
+            empty_state,
+            empty_icon,
+            empty_title,
+            empty_clear,
             column_view,
             syncing_sort_headers,
+            syncing_columns,
             list_hadjustment,
             list_vadjustment,
             grid_vadjustment,
             scroll_path,
             restoring_scroll,
+            restoring_scroll_timers,
             rendered_scroll_restore: u64::MAX,
             grid_view,
             miller_box,
@@ -911,6 +1030,8 @@ impl PaneWidgets {
             miller_reveal_pending: Rc::default(),
             miller_columns: Vec::new(),
             status,
+            free_space_label,
+            rendered_free_space: None,
             git,
             spinner,
             rendered_revision: u64::MAX,
@@ -944,6 +1065,11 @@ impl PaneWidgets {
             file_drag_ui,
             rendered_tags_revision: u64::MAX,
             rendered_breadcrumb_path: None,
+            rendered_tree_revision: u64::MAX,
+            rendered_list_columns: None,
+            inline_folder_sizes_enabled,
+            folder_sizes,
+            rendered_folder_sizes_revision: u64::MAX,
         }
     }
 
@@ -995,12 +1121,16 @@ impl PaneWidgets {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn render(
         &mut self,
         state: &PaneState,
         active: bool,
         started: Instant,
         tags_revision: u64,
+        list_columns: &crate::session::ListColumnSettings,
+        folder_sizes: &HashMap<VPath, u64>,
+        folder_sizes_revision: u64,
         archives: &archive_browser::ArchiveLocations,
         sender: &ComponentSender<AppModel>,
     ) {
@@ -1216,10 +1346,7 @@ impl PaneWidgets {
             )
         } else if let Some(listing) = status_listing {
             if listing.is_complete() {
-                let item_count = if state.filter_query.is_empty()
-                    || state.filtering
-                    || (miller_column.is_some() && state.miller_columns.len() > 1)
-                {
+                let item_count = if state.filter_query.is_empty() || state.filtering {
                     format!("{} items", listing.len())
                 } else {
                     format!("{} of {} items", listing.len(), listing.source_len())
@@ -1258,6 +1385,68 @@ impl PaneWidgets {
                 .map_or_else(|| status.clone(), |reason| format!("{status}\n{reason}"));
             self.status.set_tooltip_text(Some(&tooltip));
         }
+        let free_key = (state.current_directory().clone(), state.revision);
+        if self.rendered_free_space.as_ref() != Some(&free_key) {
+            self.rendered_free_space = Some(free_key);
+            let dir = state.current_directory();
+            let free_bytes = if !crate::gvfs_fs::under_gvfs(dir) && !archives.contains(dir) {
+                dualpane_platform::available_space(dir.as_path())
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            };
+            if let Some(bytes) = free_bytes {
+                let formatted = format!("{} free", format_size(bytes, EntryKind::File));
+                self.free_space_label.set_label(&formatted);
+                self.free_space_label
+                    .set_tooltip_text(Some(&format!("Available disk space: {formatted}")));
+                self.free_space_label.set_visible(true);
+            } else {
+                self.free_space_label.set_visible(false);
+            }
+        }
+        let has_filter = !state.filter_query.is_empty();
+        self.filter_revealer.set_reveal_child(has_filter);
+        if has_filter {
+            let summary = if let Some(listing) = status_listing
+                && listing.is_complete()
+                && !state.filtering
+            {
+                format!(
+                    "Filtered by “{}” · {} of {} items",
+                    state.filter_query,
+                    listing.len(),
+                    listing.source_len()
+                )
+            } else {
+                format!("Filtering by “{}”…", state.filter_query)
+            };
+            if self.filter_label.text().as_str() != summary {
+                self.filter_label.set_label(&summary);
+            }
+        }
+        let show_empty = state.view_mode != PaneViewMode::Columns
+            && !spinning
+            && status_error.is_none()
+            && status_listing.is_some_and(|listing| listing.is_complete() && listing.is_empty());
+        if show_empty {
+            if has_filter {
+                self.empty_icon
+                    .set_icon_name(Some("commander-search-symbolic"));
+                self.empty_title
+                    .set_label(&format!("No items match “{}”", state.filter_query));
+                self.empty_clear.set_visible(true);
+                self.empty_state.set_can_target(true);
+            } else {
+                self.empty_icon
+                    .set_icon_name(Some("commander-folder-open-symbolic"));
+                self.empty_title.set_label("This folder is empty");
+                self.empty_clear.set_visible(false);
+                self.empty_state.set_can_target(false);
+            }
+        }
+        self.empty_state.set_visible(show_empty);
         self.git.render(state.git.info.as_ref());
         if self.rendered_view_mode != Some(state.view_mode) {
             self.rendered_view_mode = Some(state.view_mode);
@@ -1276,10 +1465,6 @@ impl PaneWidgets {
             self.rendered_miller_revision = state.miller_revision;
             self.render_miller(state, active, tags_changed, archives, sender);
         }
-        if active && self.rendered_focus_files_epoch != state.focus_files_epoch {
-            self.rendered_focus_files_epoch = state.focus_files_epoch;
-            self.focus_files(state);
-        }
         if self.rendered_sort != Some(state.sort) {
             self.rendered_sort = Some(state.sort);
             self.sort_dropdown.set_selected(match state.sort.key {
@@ -1293,10 +1478,10 @@ impl PaneWidgets {
                     SortDirection::Ascending => "commander-arrow-down-a-z-symbolic",
                     SortDirection::Descending => "commander-arrow-down-z-a-symbolic",
                 });
-            // Type has no column, so sorting by it clears the header arrows.
+            // Sync column sort arrows for sortable columns.
             let column = ColumnKind::ALL
                 .into_iter()
-                .find(|kind| kind.sort_key() == state.sort.key)
+                .find(|kind| kind.sort_key() == Some(state.sort.key))
                 .and_then(|kind| header_column(&self.column_view, kind));
             self.syncing_sort_headers.set(true);
             self.column_view.sort_by_column(
@@ -1334,6 +1519,57 @@ impl PaneWidgets {
             self.rendered_tabs_revision = state.tabs_revision;
             self.render_tabs(state, archives, sender);
         }
+        if self.rendered_list_columns.as_ref() != Some(list_columns) {
+            let inline_changed = self
+                .rendered_list_columns
+                .as_ref()
+                .is_none_or(|prev| prev.inline_folder_sizes != list_columns.inline_folder_sizes);
+            self.rendered_list_columns = Some(list_columns.clone());
+            self.inline_folder_sizes_enabled
+                .set(list_columns.inline_folder_sizes);
+            self.syncing_columns.set(true);
+            for kind in ColumnKind::ALL {
+                if let Some(column) = header_column(&self.column_view, kind) {
+                    column.set_visible(kind.is_visible(list_columns));
+                    if let Some(&width) = list_columns.widths.get(kind.id())
+                        && width >= 40
+                    {
+                        column.set_fixed_width(width);
+                    }
+                }
+            }
+            if !list_columns.order.is_empty() {
+                let mut target_pos = 0_u32;
+                for id in &list_columns.order {
+                    if let Some(kind) = ColumnKind::ALL.into_iter().find(|k| k.id() == id)
+                        && let Some(column) = header_column(&self.column_view, kind)
+                    {
+                        let current_pos = (0..self.column_view.columns().n_items()).find(|&idx| {
+                            self.column_view
+                                .columns()
+                                .item(idx)
+                                .and_downcast::<gtk::ColumnViewColumn>()
+                                .and_then(|c| c.id())
+                                .is_some_and(|cid| cid == kind.id())
+                        });
+                        if current_pos != Some(target_pos) {
+                            self.column_view.remove_column(&column);
+                            self.column_view.insert_column(target_pos, &column);
+                        }
+                        target_pos += 1;
+                    }
+                }
+            }
+            self.syncing_columns.set(false);
+            if inline_changed {
+                self.model.refresh_visible();
+            }
+        }
+        if self.rendered_folder_sizes_revision != folder_sizes_revision {
+            self.rendered_folder_sizes_revision = folder_sizes_revision;
+            self.folder_sizes.borrow_mut().clone_from(folder_sizes);
+            self.model.refresh_visible();
+        }
         if self.rendered_revision != state.revision {
             if self.rendered_scroll_restore != state.scroll_restore_epoch {
                 self.restoring_scroll.set(true);
@@ -1347,6 +1583,10 @@ impl PaneWidgets {
             self.metadata_request_pending.set(false);
             let model_started = Instant::now();
             self.model.set_listing(listing);
+            if state.uses_tree_rows() {
+                self.model.set_tree_expansion(&state.tree_expansion);
+            }
+            self.rendered_tree_revision = state.tree_revision;
             tracing::debug!(
                 pane = self.pane.label(),
                 elapsed_ms = model_started.elapsed().as_secs_f64() * 1_000.0,
@@ -1361,11 +1601,35 @@ impl PaneWidgets {
         if tags_changed {
             self.model.refresh_visible();
         }
+        if self.rendered_tree_revision != state.tree_revision
+            || (!state.uses_tree_rows() && self.model.has_tree_rows())
+        {
+            self.rendered_tree_revision = state.tree_revision;
+            if state.uses_tree_rows() {
+                self.model.set_tree_expansion(&state.tree_expansion);
+            } else {
+                self.model
+                    .set_tree_expansion(&crate::features::list_tree::TreeExpansionState::default());
+            }
+            if state.view_mode == PaneViewMode::List {
+                // Keep GTK focus anchored to the pane's current cursor row if the
+                // expanded/collapsed folder itself was rebound.
+                self.rendered_cursor = None;
+            }
+        }
         if self.rendered_metadata_revision != state.metadata_revision {
             self.rendered_metadata_revision = state.metadata_revision;
             self.metadata_request_pending.set(false);
             if let Some(listing) = state.active().listing.clone() {
                 self.model.update_metadata(listing);
+            }
+            if state.view_mode == PaneViewMode::List
+                && let Some(row) = self.model.first_unhydrated_visible_row()
+                && !self.metadata_request_pending.replace(true)
+            {
+                let _ = sender
+                    .input_sender()
+                    .send(AppMsg::MetadataVisible(self.pane, row));
             }
         }
         if self.rendered_selection_revision != state.selection_revision {
@@ -1377,17 +1641,40 @@ impl PaneWidgets {
             // cancelled with the old generation without rebinding the whole grid.
             self.model.refresh_paths(&thumbnail_rebind);
         }
+        if active && self.rendered_focus_files_epoch != state.focus_files_epoch {
+            self.rendered_focus_files_epoch = state.focus_files_epoch;
+            self.focus_files(state);
+        }
+        if self.rendered_scroll_restore != state.scroll_restore_epoch && !state.loading {
+            self.rendered_scroll_restore = state.scroll_restore_epoch;
+            self.restoring_scroll.set(false);
+            let adjustment = match state.view_mode {
+                PaneViewMode::List => self.list_vadjustment.clone(),
+                PaneViewMode::Grid => self.grid_vadjustment.clone(),
+                PaneViewMode::Columns => self.miller_hadjustment.clone(),
+            };
+            let value = if state.view_mode == PaneViewMode::Columns {
+                state.miller_scroll_x
+            } else {
+                state.scroll_y
+            };
+            if value > 0 {
+                let timers = self.restoring_scroll_timers.clone();
+                timers.set(timers.get().saturating_add(1));
+                glib::timeout_add_local_once(Duration::from_millis(40), move || {
+                    adjustment.set_value(
+                        (value as f64).min((adjustment.upper() - adjustment.page_size()).max(0.0)),
+                    );
+                    timers.set(timers.get().saturating_sub(1));
+                });
+            }
+        }
         let cursor_state = (state.cursor_row, active);
-        if self.rendered_cursor != Some(cursor_state) {
+        if self.rendered_cursor != Some(cursor_state)
+            && (!active || self.rendered_scroll_restore == state.scroll_restore_epoch)
+        {
             self.rendered_cursor = Some(cursor_state);
-            if active
-                && self.rendered_scroll_restore == state.scroll_restore_epoch
-                && state
-                    .active()
-                    .listing
-                    .as_ref()
-                    .is_some_and(|listing| (state.cursor_row as usize) < listing.len())
-            {
+            if active && state.cursor_row < self.model.n_items() {
                 match state.view_mode {
                     PaneViewMode::List => self.column_view.scroll_to(
                         state.cursor_row,
@@ -1403,27 +1690,6 @@ impl PaneWidgets {
                     PaneViewMode::Columns => {}
                 }
             }
-        }
-        if self.rendered_scroll_restore != state.scroll_restore_epoch && !state.loading {
-            self.rendered_scroll_restore = state.scroll_restore_epoch;
-            let adjustment = match state.view_mode {
-                PaneViewMode::List => self.list_vadjustment.clone(),
-                PaneViewMode::Grid => self.grid_vadjustment.clone(),
-                PaneViewMode::Columns => self.miller_hadjustment.clone(),
-            };
-            let value = if state.view_mode == PaneViewMode::Columns {
-                state.miller_scroll_x
-            } else {
-                state.scroll_y
-            };
-            let guard = self.restoring_scroll.clone();
-            guard.set(true);
-            glib::timeout_add_local_once(Duration::from_millis(40), move || {
-                adjustment.set_value(
-                    (value as f64).min((adjustment.upper() - adjustment.page_size()).max(0.0)),
-                );
-                guard.set(false);
-            });
         }
         if active && self.rendered_reveal_epoch != state.reveal_epoch {
             self.rendered_reveal_epoch = state.reveal_epoch;
@@ -1449,13 +1715,9 @@ impl PaneWidgets {
                 (model.clone(), view.clone().upcast())
             }
         };
-        let Some(listing) = model.listing() else {
+        let Some((target, _)) = model.row_target(row) else {
             return;
         };
-        let Some(entry) = listing.row(row as usize) else {
-            return;
-        };
-        let target = listing.parent().join_name(entry.name());
         let root = self.root.downgrade();
         let view = view.downgrade();
         // Restore the folder scroll first, then wait for the destination view's
@@ -1472,11 +1734,9 @@ impl PaneWidgets {
                     return glib::ControlFlow::Break;
                 };
                 let still_selected = model.is_selected(row)
-                    && model.listing().is_some_and(|listing| {
-                        listing
-                            .row(row as usize)
-                            .is_some_and(|entry| listing.parent().join_name(entry.name()) == target)
-                    });
+                    && model
+                        .row_target(row)
+                        .is_some_and(|(path, _)| path == target);
                 if !still_selected || !view.is_visible() || !root.is_visible() {
                     return glib::ControlFlow::Break;
                 }
@@ -1512,9 +1772,13 @@ impl PaneWidgets {
             .iter()
             .zip(&state.miller_columns)
             .take_while(|(widgets, column)| {
+                let empty = column
+                    .listing
+                    .as_ref()
+                    .is_none_or(|listing| listing.is_empty());
                 widgets.path == column.path
                     && widgets.model.is_some() == column.listing.is_some()
-                    && (widgets.model.is_some()
+                    && (!empty
                         || (widgets.loading == column.loading && widgets.error == column.error))
             })
             .count();
@@ -1523,6 +1787,7 @@ impl PaneWidgets {
                 self.miller_box.remove(&column.container);
             }
         }
+        let created_from = self.miller_columns.len();
         for (column_index, column) in state
             .miller_columns
             .iter()
@@ -1761,6 +2026,7 @@ impl PaneWidgets {
                     self.keymap.clone(),
                     Rc::clone(&self.custom_tool_store),
                     Rc::clone(&self.pane_drag),
+                    Rc::clone(&self.tag_store),
                 );
                 let scroll = gtk::ScrolledWindow::builder()
                     .hscrollbar_policy(gtk::PolicyType::Never)
@@ -1777,13 +2043,16 @@ impl PaneWidgets {
                     false,
                     column_path,
                     self.restoring_scroll.clone(),
+                    self.restoring_scroll_timers.clone(),
                     sender.input_sender(),
                 );
-                restore_scroll_after_layout(
-                    &scroll,
-                    column.scroll_y,
-                    self.restoring_scroll.clone(),
-                );
+                if column.scroll_y > 0 {
+                    restore_scroll_after_layout(
+                        &scroll,
+                        column.scroll_y,
+                        self.restoring_scroll_timers.clone(),
+                    );
+                }
                 body.append(&scroll);
                 (Some(model), Some(view), Some(scroll))
             } else {
@@ -1858,13 +2127,15 @@ impl PaneWidgets {
                     self.restoring_scroll.set(true);
                 }
                 model.set_listing(Some(Arc::clone(&listing)));
-                if self.rendered_scroll_restore != state.scroll_restore_epoch
+                if index < created_from
+                    && self.rendered_scroll_restore != state.scroll_restore_epoch
+                    && column.scroll_y > 0
                     && let Some(scroll) = &widgets.scroll
                 {
                     restore_scroll_after_layout(
                         scroll,
                         column.scroll_y,
-                        self.restoring_scroll.clone(),
+                        self.restoring_scroll_timers.clone(),
                     );
                 }
                 if tags_changed {
@@ -1915,7 +2186,6 @@ impl PaneWidgets {
             .map(|index| &state.miller_columns[index])
             .map(|column| (column.path.clone(), column.selected_row));
         if self.rendered_miller_cursor != cursor {
-            self.rendered_miller_cursor = cursor;
             // Refreshes, tags and async listings must not take focus from a text field.
             let file_focus = self
                 .root
@@ -1928,18 +2198,20 @@ impl PaneWidgets {
                         &["file-list", "file-grid", "column-browser"],
                     )
                 });
-            if active
-                && file_focus
-                && self.rendered_scroll_restore == state.scroll_restore_epoch
-                && let Some(index) = active_column
-                && let Some((view, row)) = self
-                    .miller_columns
-                    .get(index)
-                    .and_then(|column| column.view.as_ref())
-                    .zip(state.miller_columns[index].selected_row)
-            {
-                view.scroll_to(row, gtk::ListScrollFlags::FOCUS, None);
-                view.grab_focus();
+            if !active || self.rendered_scroll_restore == state.scroll_restore_epoch {
+                self.rendered_miller_cursor = cursor;
+                if active
+                    && file_focus
+                    && let Some(index) = active_column
+                    && let Some((view, row)) = self
+                        .miller_columns
+                        .get(index)
+                        .and_then(|column| column.view.as_ref())
+                        .zip(state.miller_columns[index].selected_row)
+                {
+                    view.scroll_to(row, gtk::ListScrollFlags::FOCUS, None);
+                    view.grab_focus();
+                }
             }
         }
     }
@@ -2200,6 +2472,10 @@ pub(super) enum ColumnKind {
     Name,
     Size,
     Modified,
+    Kind,
+    Permissions,
+    Owner,
+    SymlinkTarget,
 }
 
 pub(super) const TAG_CLASSES: &[&str] = &[
@@ -2261,7 +2537,29 @@ pub(super) fn set_context_target_metadata(
         "commander-context:{}",
         gio::File::for_path(path.as_path()).uri()
     ));
-    widget.set_tooltip_text(Some(&path.to_string()));
+    let mut broken_symlink = false;
+    let tooltip = if kind == EntryKind::Symlink && !crate::gvfs_fs::under_gvfs(path) {
+        if let Some((target, broken)) =
+            crate::features::links::inspect_local_symlink(path.as_path())
+        {
+            broken_symlink = broken;
+            if broken {
+                format!("{path} → {target} (broken link)")
+            } else {
+                format!("{path} → {target}")
+            }
+        } else {
+            path.to_string()
+        }
+    } else {
+        path.to_string()
+    };
+    widget.set_tooltip_text(Some(&tooltip));
+    if broken_symlink {
+        widget.add_css_class("broken-symlink");
+    } else {
+        widget.remove_css_class("broken-symlink");
+    }
     let name = path
         .file_name()
         .map_or_else(|| path.to_string(), display_name);
@@ -2383,6 +2681,14 @@ pub(super) fn build_grid_factory(
         };
         let row = boxed.borrow::<RowReference>();
         let Some(entry) = row.listing.entry(row.source_index) else {
+            label.set_label("");
+            card.set_tooltip_text(None);
+            card.remove_css_class("broken-symlink");
+            card.remove_css_class("file-drop-target");
+            card.remove_css_class("file-drag-source");
+            apply_tag_indicator(&tag, None);
+            bind_pane_drag.borrow_mut().unbind(&card);
+            bind_thumbnail_ui.borrow_mut().unbind(&preview, &picture);
             return;
         };
         crate::icons::set_file_icon(&icon, entry.kind(), entry.name());
@@ -2428,6 +2734,8 @@ pub(super) fn build_grid_factory(
         let Some(preview) = card.first_child().and_downcast::<gtk::Stack>() else {
             return;
         };
+        card.remove_css_class("file-drop-target");
+        card.remove_css_class("file-drag-source");
         pane_drag.borrow_mut().unbind(&card);
         let Some(picture) = preview
             .child_by_name("thumbnail")
@@ -2516,6 +2824,14 @@ pub(super) fn build_column_browser_factory(
         };
         let row = boxed.borrow::<RowReference>();
         let Some(entry) = row.listing.entry(row.source_index) else {
+            label.set_label("");
+            arrow.set_visible(false);
+            container.set_tooltip_text(None);
+            container.remove_css_class("broken-symlink");
+            container.remove_css_class("file-drop-target");
+            container.remove_css_class("file-drag-source");
+            apply_tag_indicator(&tag, None);
+            bind_pane_drag.borrow_mut().unbind(&container);
             return;
         };
         crate::icons::set_file_icon(&icon, entry.kind(), entry.name());
@@ -2537,19 +2853,33 @@ pub(super) fn build_column_browser_factory(
         else {
             return;
         };
+        container.remove_css_class("file-drop-target");
+        container.remove_css_class("file-drag-source");
         pane_drag.borrow_mut().unbind(&container);
     });
     factory
 }
 
 impl ColumnKind {
-    const ALL: [Self; 3] = [Self::Name, Self::Size, Self::Modified];
+    const ALL: [Self; 7] = [
+        Self::Name,
+        Self::Size,
+        Self::Modified,
+        Self::Kind,
+        Self::Permissions,
+        Self::Owner,
+        Self::SymlinkTarget,
+    ];
 
     pub(super) const fn title(self) -> &'static str {
         match self {
             Self::Name => "Name",
             Self::Size => "Size",
             Self::Modified => "Modified",
+            Self::Kind => "Type",
+            Self::Permissions => "Permissions",
+            Self::Owner => "Owner",
+            Self::SymlinkTarget => "Target",
         }
     }
 
@@ -2558,14 +2888,32 @@ impl ColumnKind {
             Self::Name => "name",
             Self::Size => "size",
             Self::Modified => "modified",
+            Self::Kind => "kind",
+            Self::Permissions => "permissions",
+            Self::Owner => "owner",
+            Self::SymlinkTarget => "symlink-target",
         }
     }
 
-    const fn sort_key(self) -> SortKey {
+    const fn sort_key(self) -> Option<SortKey> {
         match self {
-            Self::Name => SortKey::Name,
-            Self::Size => SortKey::Size,
-            Self::Modified => SortKey::Modified,
+            Self::Name => Some(SortKey::Name),
+            Self::Size => Some(SortKey::Size),
+            Self::Modified => Some(SortKey::Modified),
+            Self::Kind => Some(SortKey::Kind),
+            Self::Permissions | Self::Owner | Self::SymlinkTarget => None,
+        }
+    }
+
+    const fn is_visible(self, settings: &crate::session::ListColumnSettings) -> bool {
+        match self {
+            Self::Name => true,
+            Self::Size => settings.size,
+            Self::Modified => settings.modified,
+            Self::Kind => settings.kind,
+            Self::Permissions => settings.permissions,
+            Self::Owner => settings.owner,
+            Self::SymlinkTarget => settings.symlink_target,
         }
     }
 }
@@ -2599,11 +2947,14 @@ fn connect_header_sorting(
         }) else {
             return;
         };
+        let Some(sort_key) = kind.sort_key() else {
+            return;
+        };
         let direction = match sorter.primary_sort_order() {
             gtk::SortType::Descending => SortDirection::Descending,
             _ => SortDirection::Ascending,
         };
-        let _ = input.send(AppMsg::SortBy(pane, kind.sort_key(), direction));
+        let _ = input.send(AppMsg::SortBy(pane, sort_key, direction));
     });
 }
 
@@ -2617,8 +2968,11 @@ pub(super) fn append_column(
     max_bind_ns: Rc<Cell<u64>>,
     metadata_request_pending: Rc<Cell<bool>>,
     tag_store: Rc<RefCell<BTreeMap<String, String>>>,
+    folder_sizes: Rc<RefCell<HashMap<VPath, u64>>>,
+    inline_folder_sizes_enabled: Rc<Cell<bool>>,
     pane_drag: Rc<RefCell<PaneDragState>>,
     file_drag_ui: Rc<FileDragUiState>,
+    syncing_columns: Rc<Cell<bool>>,
 ) {
     let factory = gtk::SignalListItemFactory::new();
     let setup_pane_drag = Rc::clone(&pane_drag);
@@ -2639,12 +2993,33 @@ pub(super) fn append_column(
             label.set_hexpand(true);
             label.set_width_chars(1);
             label.set_max_width_chars(1);
-            let cell = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+            let cell = gtk::Box::new(gtk::Orientation::Horizontal, 5);
             cell.add_css_class("file-name-cell");
-            cell.set_margin_start(8);
+            cell.set_margin_start(6);
             cell.set_margin_end(6);
             cell.set_margin_top(3);
             cell.set_margin_bottom(3);
+            let expander = gtk::Button::from_icon_name("commander-chevron-right-symbolic");
+            expander.add_css_class("flat");
+            expander.add_css_class("tree-expander-button");
+            expander.set_width_request(18);
+            expander.set_focusable(false);
+            expander.set_can_focus(false);
+            expander.set_opacity(0.0);
+            expander.set_sensitive(false);
+            expander.set_can_target(false);
+            {
+                let input = setup_sender.input_sender().clone();
+                let expand_drag = Rc::clone(&setup_pane_drag);
+                expander.connect_clicked(move |button| {
+                    if let Some(parent) = button.parent()
+                        && let Some(path) = expand_drag.borrow().folder_for_widget(&parent)
+                    {
+                        let _ = input.send(AppMsg::ToggleExpandFolder(pane, path));
+                    }
+                });
+            }
+            cell.append(&expander);
             let icon = gtk::Image::new();
             icon.set_pixel_size(16);
             cell.append(&icon);
@@ -2668,6 +3043,18 @@ pub(super) fn append_column(
             label.set_margin_end(8);
             label.set_margin_top(3);
             label.set_margin_bottom(3);
+            install_file_drag_source(
+                &label,
+                Rc::clone(&setup_pane_drag),
+                Rc::clone(&setup_file_drag_ui),
+            );
+            let drop_pane_drag = Rc::clone(&setup_pane_drag);
+            install_file_drop_target(
+                &label,
+                &setup_sender,
+                Rc::clone(&setup_file_drag_ui),
+                move |widget| drop_pane_drag.borrow().folder_for_widget(widget),
+            );
             item.set_child(Some(&label));
         }
     });
@@ -2694,82 +3081,181 @@ pub(super) fn append_column(
             return;
         };
         let row = boxed.borrow::<RowReference>();
-        let Some(entry) = row.listing.entry(row.source_index) else {
-            label.set_label("");
-            return;
+        let (name_os, entry_kind, metadata, path) = if let Some(child_node) = &row.child {
+            (
+                child_node.name.as_os_str(),
+                child_node.kind,
+                child_node.metadata.as_ref(),
+                child_node.path.clone(),
+            )
+        } else {
+            let Some(entry) = row.listing.entry(row.source_index) else {
+                label.set_label("");
+                return;
+            };
+            (
+                entry.name(),
+                entry.kind(),
+                row.listing.metadata(row.source_index),
+                row.listing.parent().join_name(entry.name()),
+            )
         };
-        let metadata = row.listing.metadata(row.source_index);
-        let path = row.listing.parent().join_name(entry.name());
         if let Some(child) = item.child() {
-            set_context_target_metadata(&child, &path, entry.kind());
-            if matches!(kind, ColumnKind::Name) {
-                bind_pane_drag
-                    .borrow_mut()
-                    .bind(&child, path.clone(), entry.kind());
-            }
+            set_context_target_metadata(&child, &path, entry_kind);
+            bind_pane_drag
+                .borrow_mut()
+                .bind(&child, path.clone(), entry_kind);
         }
         if matches!(kind, ColumnKind::Name)
             && let Some(cell) = item.child().and_downcast::<gtk::Box>()
-            && let Some(icon) = cell.first_child().and_downcast::<gtk::Image>()
         {
-            crate::icons::set_file_icon(&icon, entry.kind(), entry.name());
-            if let Some(tag) = icon.next_sibling().and_downcast::<gtk::Label>() {
-                apply_tag_indicator(&tag, tag_store.borrow().get(&path.to_storage_string()));
+            cell.set_margin_start(6 + i32::from(row.depth) * 16);
+            if let Some(expander) = cell.first_child().and_downcast::<gtk::Button>() {
+                let is_dir = entry_kind.is_directory();
+                expander.set_opacity(if is_dir { 1.0 } else { 0.0 });
+                expander.set_sensitive(is_dir);
+                expander.set_can_target(is_dir);
+                expander.set_icon_name(if row.expanded {
+                    "commander-chevron-down-symbolic"
+                } else {
+                    "commander-chevron-right-symbolic"
+                });
+                if let Some(icon) = expander.next_sibling().and_downcast::<gtk::Image>() {
+                    crate::icons::set_file_icon(&icon, entry_kind, name_os);
+                    if let Some(tag) = icon.next_sibling().and_downcast::<gtk::Label>() {
+                        apply_tag_indicator(
+                            &tag,
+                            tag_store.borrow().get(&path.to_storage_string()),
+                        );
+                    }
+                }
             }
         }
         let text = match kind {
-            ColumnKind::Name => display_name(entry.name()),
-            ColumnKind::Size => metadata.map_or_else(
-                || "—".to_owned(),
-                |metadata| format_size(metadata.size, metadata.kind),
-            ),
+            ColumnKind::Name => display_name(name_os),
+            ColumnKind::Size => {
+                if entry_kind == EntryKind::Directory {
+                    if inline_folder_sizes_enabled.get() {
+                        folder_sizes.borrow().get(&path).map_or_else(
+                            || "—".to_owned(),
+                            |bytes| format_size(*bytes, EntryKind::File),
+                        )
+                    } else {
+                        "—".to_owned()
+                    }
+                } else {
+                    metadata.map_or_else(
+                        || "—".to_owned(),
+                        |metadata| format_size(metadata.size, metadata.kind),
+                    )
+                }
+            }
             ColumnKind::Modified => metadata
                 .and_then(|metadata| metadata.modified)
                 .map_or_else(|| "—".to_owned(), |value| format_timestamp(value.seconds)),
+            ColumnKind::Kind => crate::features::list_tree::format_entry_kind(entry_kind, name_os),
+            ColumnKind::Permissions => metadata.and_then(|metadata| metadata.mode).map_or_else(
+                || "—".to_owned(),
+                crate::features::list_tree::format_unix_mode,
+            ),
+            ColumnKind::Owner => {
+                if crate::gvfs_fs::under_gvfs(&path) {
+                    "—".to_owned()
+                } else {
+                    crate::features::list_tree::format_local_owner(path.as_path())
+                }
+            }
+            ColumnKind::SymlinkTarget => {
+                if entry_kind == EntryKind::Symlink && !crate::gvfs_fs::under_gvfs(&path) {
+                    crate::features::links::inspect_local_symlink(path.as_path())
+                        .map_or_else(|| "—".to_owned(), |(target, _)| target)
+                } else {
+                    "—".to_owned()
+                }
+            }
         };
         label.set_label(&text);
         if matches!(kind, ColumnKind::Name)
+            && row.child.is_none()
             && metadata.is_none()
             && !metadata_request_pending.replace(true)
         {
-            let _ = input.send(AppMsg::MetadataVisible(pane, row.row_index));
+            let _ = input.send(AppMsg::MetadataVisible(pane, item.position()));
         }
         bound_rows.set(bound_rows.get().saturating_add(1));
         let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
         max_bind_ns.set(max_bind_ns.get().max(elapsed));
     });
     factory.connect_unbind(move |_, item| {
-        if !matches!(kind, ColumnKind::Name) {
-            return;
-        }
         if let Some(child) = item
             .downcast_ref::<gtk::ListItem>()
             .and_then(gtk::ListItem::child)
         {
+            child.remove_css_class("file-drop-target");
+            child.remove_css_class("file-drag-source");
             pane_drag.borrow_mut().unbind(&child);
         }
     });
 
     let column = gtk::ColumnViewColumn::new(Some(kind.title()), Some(factory));
     column.set_id(Some(kind.id()));
-    // The listing worker sorts rows. A sorter that never reorders makes the
-    // header clickable and shows the direction; clicks are read back from the
-    // view's sorter (see `connect_header_sorting`).
-    column.set_sorter(Some(&gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal)));
+    if kind.sort_key().is_some() {
+        // The listing worker sorts rows. A sorter that never reorders makes the
+        // header clickable and shows the direction; clicks are read back from the
+        // view's sorter (see `connect_header_sorting`).
+        column.set_sorter(Some(&gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal)));
+    }
     column.set_resizable(true);
     if matches!(kind, ColumnKind::Name) {
         column.set_fixed_width(80);
         column.set_expand(true);
     } else {
         column.set_fixed_width(match kind {
-            ColumnKind::Size => 82,
+            ColumnKind::Size => 96,
             ColumnKind::Modified => 128,
+            ColumnKind::Kind => 96,
+            ColumnKind::Permissions => 96,
+            ColumnKind::Owner => 88,
+            ColumnKind::SymlinkTarget => 160,
             ColumnKind::Name => -1,
         });
     }
+    {
+        let view_ref = view.clone();
+        let syncing = Rc::clone(&syncing_columns);
+        let input = sender.input_sender().clone();
+        column.connect_fixed_width_notify(move |_| {
+            if syncing.get() {
+                return;
+            }
+            let (order, widths) = snapshot_column_layout(&view_ref);
+            let _ = input.send(AppMsg::UpdateListColumnsLayout { order, widths });
+        });
+    }
+    column.set_visible(kind.is_visible(&crate::session::ListColumnSettings::default()));
     view.append_column(&column);
 }
 
+fn snapshot_column_layout(view: &gtk::ColumnView) -> (Vec<String>, BTreeMap<String, i32>) {
+    let columns = view.columns();
+    let mut order = Vec::new();
+    let mut widths = BTreeMap::new();
+    for idx in 0..columns.n_items() {
+        if let Some(column) = columns.item(idx).and_downcast::<gtk::ColumnViewColumn>()
+            && let Some(id) = column.id()
+        {
+            let id_str = id.to_string();
+            let width = column.fixed_width();
+            if width >= 40 {
+                widths.insert(id_str.clone(), width);
+            }
+            order.push(id_str);
+        }
+    }
+    (order, widths)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn observe_scroll(
     scroller: &gtk::ScrolledWindow,
     adjustment: &gtk::Adjustment,
@@ -2777,13 +3263,17 @@ fn observe_scroll(
     x: bool,
     path: Rc<RefCell<Option<VPath>>>,
     restoring: Rc<Cell<bool>>,
+    restoring_timers: Rc<Cell<u32>>,
     input: &relm4::Sender<AppMsg>,
 ) {
     let pending = Rc::new(RefCell::new(None::<glib::SourceId>));
     let scroller = scroller.downgrade();
     let input = input.clone();
     adjustment.connect_value_changed(move |adjustment| {
-        if restoring.get() || !scroller.upgrade().is_some_and(|widget| widget.is_mapped()) {
+        if restoring.get()
+            || restoring_timers.get() > 0
+            || !scroller.upgrade().is_some_and(|widget| widget.is_mapped())
+        {
             return;
         }
         let Some(path) = path.borrow().clone() else {
@@ -2813,10 +3303,10 @@ fn observe_scroll(
 fn restore_scroll_after_layout(
     scroller: &gtk::ScrolledWindow,
     value: u32,
-    restoring: Rc<Cell<bool>>,
+    restoring_timers: Rc<Cell<u32>>,
 ) {
     let scroller = scroller.downgrade();
-    restoring.set(true);
+    restoring_timers.set(restoring_timers.get().saturating_add(1));
     glib::timeout_add_local_once(Duration::from_millis(40), move || {
         if let Some(scroller) = scroller.upgrade() {
             let adjustment = scroller.vadjustment();
@@ -2824,7 +3314,7 @@ fn restore_scroll_after_layout(
                 (value as f64).min((adjustment.upper() - adjustment.page_size()).max(0.0)),
             );
         }
-        restoring.set(false);
+        restoring_timers.set(restoring_timers.get().saturating_sub(1));
     });
 }
 
@@ -2855,6 +3345,60 @@ mod tests {
             choose_file_drop_action(gdk::DragAction::COPY, gdk::ModifierType::SHIFT_MASK, true,),
             gdk::DragAction::COPY
         );
+    }
+
+    #[test]
+    fn tree_expanded_rows_resolve_children_and_prune_hidden_selections() {
+        let fixture = tempfile::tempdir().unwrap();
+        std::fs::create_dir(fixture.path().join("a")).unwrap();
+        std::fs::write(fixture.path().join("b.txt"), b"b").unwrap();
+        let root = VPath::from(fixture.path());
+        let dir_a = root.join_name(std::ffi::OsStr::new("a"));
+        let child_path = dir_a.join_name(std::ffi::OsStr::new("inside.txt"));
+        let file_b = root.join_name(std::ffi::OsStr::new("b.txt"));
+        let listing = ListingTask::spawn(
+            Arc::new(dualpane_vfs::LocalFs),
+            ListingRequest {
+                path: root.clone(),
+                sort: SortSpec::default(),
+            },
+        )
+        .unwrap()
+        .wait_complete()
+        .unwrap()
+        .0;
+        let mut pane = PaneState::from_session(&PaneSession::default(), root.clone());
+        pane.view_mode = PaneViewMode::List;
+        pane.active_mut().base_listing = Some(Arc::clone(&listing));
+        pane.active_mut().listing = Some(listing);
+        pane.tree_expansion.set_expanded(
+            dir_a.clone(),
+            vec![crate::features::list_tree::ExpandedNode {
+                path: child_path.clone(),
+                name: OsString::from("inside.txt"),
+                kind: EntryKind::File,
+                metadata: None,
+                depth: 1,
+            }],
+        );
+
+        assert_eq!(pane.display_row_count(), 3);
+        assert_eq!(pane.display_row_info(1).unwrap().path, child_path);
+        assert_eq!(pane.display_row_info(2).unwrap().path, file_b);
+        assert_eq!(pane.root_row_for_display_row(1), None);
+        assert_eq!(pane.root_row_for_display_row(2), Some(1));
+
+        let (row, key) = pane.find_display_row_by_path(&child_path).unwrap();
+        assert_eq!(row, 1);
+        pane.selection.replace([key]);
+        assert_eq!(selected_drag_paths(&pane), vec![child_path.clone()]);
+
+        // Collapsing clears child selection and clamps cursor safely.
+        pane.cursor_row = 2;
+        pane.clear_tree_expansion();
+        pane.clamp_cursor_and_prune_selection();
+        assert_eq!(pane.cursor_row, 1);
+        assert!(pane.selection.is_empty());
     }
 }
 

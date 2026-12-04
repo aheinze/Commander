@@ -97,7 +97,7 @@ fn gtk_favorite_labels_rename_without_changing_destinations() {
         std::slice::from_ref(&path_string)
     );
 
-    let project = directories::ProjectDirs::from("org", "example", "Dualpane").unwrap();
+    let project = directories::ProjectDirs::from("com", "agentejo", "Commander").unwrap();
     let saved_path = project.state_dir().unwrap().join("session.toml");
     wait_until(|| {
         std::fs::read_to_string(&saved_path)

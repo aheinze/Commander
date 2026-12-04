@@ -11,14 +11,18 @@ use relm4::gtk;
 use relm4::gtk::prelude::SelectionModelExt;
 use relm4::gtk::{gio, glib};
 
+pub use crate::features::list_tree::TreeRow;
+
 type SelectionCallback = Box<dyn Fn(Selection, Option<u32>)>;
 
 /// Lightweight object materialized only for rows requested by GTK's virtualized view.
 #[derive(Clone, Debug)]
 pub struct RowReference {
     pub listing: Arc<Listing>,
-    pub row_index: u32,
     pub source_index: u32,
+    pub depth: u16,
+    pub expanded: bool,
+    pub child: Option<crate::features::list_tree::ExpandedNode>,
 }
 
 mod imp {
@@ -27,6 +31,7 @@ mod imp {
     #[derive(Default)]
     pub struct ListingListModel {
         pub listing: RefCell<Option<Arc<Listing>>>,
+        pub tree_rows: RefCell<Option<Vec<TreeRow>>>,
         pub published_items: Cell<u32>,
         pub visible_items: RefCell<HashMap<u32, glib::WeakRef<glib::BoxedAnyObject>>>,
         pub selection: RefCell<Selection>,
@@ -62,12 +67,37 @@ mod imp {
             }
 
             let listing = Arc::clone(self.listing.borrow().as_ref()?);
-            let source_index = listing.source_index_at_row(position as usize)?;
-            let item = glib::BoxedAnyObject::new(RowReference {
-                listing,
-                row_index: position,
-                source_index,
-            });
+            let row_ref = if let Some(rows) = self.tree_rows.borrow().as_ref() {
+                match rows.get(position as usize)? {
+                    TreeRow::Root {
+                        source_index,
+                        expanded,
+                    } => RowReference {
+                        listing,
+                        source_index: *source_index,
+                        depth: 0,
+                        expanded: *expanded,
+                        child: None,
+                    },
+                    TreeRow::Child { node, expanded } => RowReference {
+                        listing,
+                        source_index: u32::MAX,
+                        depth: node.depth,
+                        expanded: *expanded,
+                        child: Some((**node).clone()),
+                    },
+                }
+            } else {
+                let source_index = listing.source_index_at_row(position as usize)?;
+                RowReference {
+                    listing,
+                    source_index,
+                    depth: 0,
+                    expanded: false,
+                    child: None,
+                }
+            };
+            let item = glib::BoxedAnyObject::new(row_ref);
             let mut visible_items = self.visible_items.borrow_mut();
             if visible_items.len() > 4_096 {
                 visible_items.retain(|_, weak| weak.upgrade().is_some());
@@ -144,13 +174,25 @@ mod imp {
             if keys.is_empty() {
                 return true;
             }
+            let first_row = position;
+            let last_row = end.saturating_sub(1);
             let mut selection = self.selection.borrow_mut();
             let previous = selection.clone();
+            let previous_anchor = selection.anchor().cloned();
+            let upward = first_row < last_row
+                && previous_anchor.is_some()
+                && previous_anchor == self.selection_key(last_row);
+            let cursor_row = Some(if upward { first_row } else { last_row });
             if unselect_rest {
                 selection.clear();
             }
             for key in keys {
                 selection.select_preserving_anchor(key);
+            }
+            if let Some(anchor) = previous_anchor.filter(|anchor| selection.contains(anchor)) {
+                selection.set_anchor(Some(anchor));
+            } else if selection.anchor().is_none() {
+                selection.set_anchor(self.selection_key(first_row));
             }
             selection.mark();
             let changed = *selection != previous;
@@ -158,12 +200,12 @@ mod imp {
             if changed {
                 if unselect_rest {
                     // Rows outside the new range may have been deselected.
-                    self.publish_selection(0, self.published_items.get(), end.checked_sub(1));
+                    self.publish_selection(0, self.published_items.get(), cursor_row);
                 } else {
-                    self.publish_selection(position, end - position, end.checked_sub(1));
+                    self.publish_selection(position, end - position, cursor_row);
                 }
             } else {
-                self.publish_selection(0, 0, end.checked_sub(1));
+                self.publish_selection(0, 0, cursor_row);
             }
             true
         }
@@ -282,6 +324,15 @@ mod imp {
         fn selection_key(&self, position: u32) -> Option<SelectionKey> {
             let listing = self.listing.borrow();
             let listing = listing.as_ref()?;
+            if let Some(rows) = self.tree_rows.borrow().as_ref() {
+                return match rows.get(position as usize)? {
+                    TreeRow::Root { source_index, .. } => {
+                        let entry = listing.entry(*source_index)?;
+                        Some(SelectionKey::for_entry(listing.parent(), entry))
+                    }
+                    TreeRow::Child { node, .. } => Some(node.selection_key()),
+                };
+            }
             let source_index = listing.source_index_at_row(position as usize)?;
             let entry = listing.entry(source_index)?;
             Some(SelectionKey::for_entry(listing.parent(), entry))
@@ -334,12 +385,15 @@ impl ListingListModel {
             self.update_metadata(Arc::clone(current));
             return;
         }
-        let append_only = previous
-            .as_ref()
-            .zip(listing.as_ref())
-            .is_some_and(|(previous, current)| current.is_append_only_successor_of(previous));
+        let had_tree_rows = self.imp().tree_rows.borrow().is_some();
+        let append_only = !had_tree_rows
+            && previous
+                .as_ref()
+                .zip(listing.as_ref())
+                .is_some_and(|(previous, current)| current.is_append_only_successor_of(previous));
 
         *self.imp().listing.borrow_mut() = listing;
+        *self.imp().tree_rows.borrow_mut() = None;
         self.imp().published_items.set(new_items);
 
         if append_only {
@@ -354,6 +408,145 @@ impl ListingListModel {
                 self.selection_changed(0, new_items);
             }
         }
+    }
+
+    /// Returns whether inline tree rows are currently active in this model.
+    #[must_use]
+    pub fn has_tree_rows(&self) -> bool {
+        self.imp().tree_rows.borrow().is_some()
+    }
+
+    /// Projects inline expanded folders into the list model using a minimal
+    /// `items_changed` diff so unaffected rows (including row 0) and GTK's
+    /// focus/scroll state are preserved across expand/collapse.
+    pub fn set_tree_expansion(&self, expansion: &crate::features::list_tree::TreeExpansionState) {
+        let Some(listing) = self.imp().listing.borrow().clone() else {
+            return;
+        };
+        let old_items = self.n_items();
+        let old_tree_rows = self.imp().tree_rows.borrow().clone();
+        if expansion.is_empty() && old_tree_rows.is_none() {
+            return;
+        }
+        let new_tree_rows = if expansion.is_empty() {
+            None
+        } else {
+            Some(crate::features::list_tree::build_tree_rows(
+                &listing, expansion,
+            ))
+        };
+        let new_items = new_tree_rows.as_ref().map_or_else(
+            || u32::try_from(listing.len()).unwrap_or(u32::MAX),
+            |rows| u32::try_from(rows.len()).unwrap_or(u32::MAX),
+        );
+
+        let old_len = old_items as usize;
+        let new_len = new_items as usize;
+        let same_row = |old_idx: usize, new_idx: usize| -> bool {
+            let old_root = |idx: usize| -> Option<(u32, bool)> {
+                match old_tree_rows.as_ref() {
+                    Some(rows) => match rows.get(idx)? {
+                        TreeRow::Root {
+                            source_index,
+                            expanded,
+                        } => Some((*source_index, *expanded)),
+                        TreeRow::Child { .. } => None,
+                    },
+                    None => Some((listing.source_index_at_row(idx)?, false)),
+                }
+            };
+            let new_root = |idx: usize| -> Option<(u32, bool)> {
+                match new_tree_rows.as_ref() {
+                    Some(rows) => match rows.get(idx)? {
+                        TreeRow::Root {
+                            source_index,
+                            expanded,
+                        } => Some((*source_index, *expanded)),
+                        TreeRow::Child { .. } => None,
+                    },
+                    None => Some((listing.source_index_at_row(idx)?, false)),
+                }
+            };
+            if let (Some(a), Some(b)) = (old_root(old_idx), new_root(new_idx)) {
+                return a == b;
+            }
+            match (
+                old_tree_rows.as_ref().and_then(|rows| rows.get(old_idx)),
+                new_tree_rows.as_ref().and_then(|rows| rows.get(new_idx)),
+            ) {
+                (
+                    Some(TreeRow::Child {
+                        node: a,
+                        expanded: a_exp,
+                    }),
+                    Some(TreeRow::Child {
+                        node: b,
+                        expanded: b_exp,
+                    }),
+                ) => a.path == b.path && a.depth == b.depth && a_exp == b_exp,
+                _ => false,
+            }
+        };
+
+        let mut prefix = 0;
+        while prefix < old_len && prefix < new_len && same_row(prefix, prefix) {
+            prefix += 1;
+        }
+        let mut suffix = 0;
+        while suffix < (old_len - prefix)
+            && suffix < (new_len - prefix)
+            && same_row(old_len - 1 - suffix, new_len - 1 - suffix)
+        {
+            suffix += 1;
+        }
+        let removed = old_len - prefix - suffix;
+        let added = new_len - prefix - suffix;
+
+        *self.imp().tree_rows.borrow_mut() = new_tree_rows;
+        self.imp().published_items.set(new_items);
+        if removed == 0 && added == 0 {
+            return;
+        }
+        let prefix_u32 = u32::try_from(prefix).unwrap_or(u32::MAX);
+        let removed_u32 = u32::try_from(removed).unwrap_or(u32::MAX);
+        let added_u32 = u32::try_from(added).unwrap_or(u32::MAX);
+        let suffix_start = prefix_u32.saturating_add(removed_u32);
+        {
+            let mut visible = self.imp().visible_items.borrow_mut();
+            let mut updated = HashMap::with_capacity(visible.len());
+            for (position, weak) in visible.drain() {
+                if weak.upgrade().is_none() {
+                    continue;
+                }
+                if position < prefix_u32 {
+                    updated.insert(position, weak);
+                } else if position >= suffix_start {
+                    let shifted = position - removed_u32 + added_u32;
+                    updated.insert(shifted, weak);
+                }
+            }
+            *visible = updated;
+        }
+        self.items_changed(prefix_u32, removed_u32, added_u32);
+    }
+
+    /// Resolves the path and entry kind at a rendered row position, including
+    /// inline expanded children.
+    pub fn row_target(&self, position: u32) -> Option<(VPath, dualpane_core::EntryKind)> {
+        let listing = self.imp().listing.borrow();
+        let listing = listing.as_ref()?;
+        if let Some(rows) = self.imp().tree_rows.borrow().as_ref() {
+            return match rows.get(position as usize)? {
+                TreeRow::Root { source_index, .. } => {
+                    let entry = listing.entry(*source_index)?;
+                    Some((listing.parent().join_name(entry.name()), entry.kind()))
+                }
+                TreeRow::Child { node, .. } => Some((node.path.clone(), node.kind)),
+            };
+        }
+        let source_index = listing.source_index_at_row(position as usize)?;
+        let entry = listing.entry(source_index)?;
+        Some((listing.parent().join_name(entry.name()), entry.kind()))
     }
 
     /// Rebinds only row objects that GTK currently keeps alive.
@@ -377,9 +570,9 @@ impl ListingListModel {
 
     /// Rebinds visible files whose pending thumbnail work needs to be restarted.
     pub fn refresh_paths(&self, paths: &HashSet<VPath>) {
-        let Some(listing) = self.imp().listing.borrow().clone() else {
+        if self.imp().listing.borrow().is_none() {
             return;
-        };
+        }
         let mut positions = self
             .imp()
             .visible_items
@@ -387,10 +580,8 @@ impl ListingListModel {
             .iter()
             .filter_map(|(&position, weak)| {
                 weak.upgrade()?;
-                let entry = listing.row(position as usize)?;
-                paths
-                    .contains(&listing.parent().join_name(entry.name()))
-                    .then_some(position)
+                let (path, _) = self.row_target(position)?;
+                paths.contains(&path).then_some(position)
             })
             .collect::<Vec<_>>();
         positions.sort_unstable();
@@ -403,6 +594,7 @@ impl ListingListModel {
     /// Replaces metadata while notifying only row objects GTK currently keeps alive.
     pub fn update_metadata(&self, listing: Arc<Listing>) {
         let previous = self.imp().listing.borrow().clone();
+        let tree_rows = self.imp().tree_rows.borrow();
         let mut positions: Vec<_> = self
             .imp()
             .visible_items
@@ -410,14 +602,24 @@ impl ListingListModel {
             .iter()
             .filter_map(|(&position, weak)| {
                 weak.upgrade()?;
-                let source_index = listing.source_index_at_row(position as usize)?;
+                let source_index = if let Some(rows) = tree_rows.as_ref() {
+                    match rows.get(position as usize)? {
+                        TreeRow::Root { source_index, .. } => *source_index,
+                        TreeRow::Child { .. } => return None,
+                    }
+                } else {
+                    listing.source_index_at_row(position as usize)?
+                };
                 let changed = previous.as_ref().is_none_or(|previous| {
-                    previous.source_index_at_row(position as usize) != Some(source_index)
+                    let prev_source_changed = tree_rows.is_none()
+                        && previous.source_index_at_row(position as usize) != Some(source_index);
+                    prev_source_changed
                         || previous.metadata(source_index) != listing.metadata(source_index)
                 });
                 changed.then_some(position)
             })
             .collect();
+        drop(tree_rows);
         positions.sort_unstable();
         *self.imp().listing.borrow_mut() = Some(listing);
         self.imp()
@@ -428,6 +630,35 @@ impl ListingListModel {
             });
 
         self.notify_positions_changed(positions);
+    }
+
+    /// Returns the first currently materialized display row whose root listing entry
+    /// is still missing lazy metadata, so hydration resumes after fast scrolls.
+    #[must_use]
+    pub fn first_unhydrated_visible_row(&self) -> Option<u32> {
+        let listing = self.imp().listing.borrow();
+        let listing = listing.as_ref()?;
+        if !listing.is_complete() {
+            return None;
+        }
+        let tree_rows = self.imp().tree_rows.borrow();
+        self.imp()
+            .visible_items
+            .borrow()
+            .iter()
+            .filter_map(|(&position, weak)| {
+                weak.upgrade()?;
+                let source_index = if let Some(rows) = tree_rows.as_ref() {
+                    match rows.get(position as usize)? {
+                        TreeRow::Root { source_index, .. } => *source_index,
+                        TreeRow::Child { .. } => return None,
+                    }
+                } else {
+                    listing.source_index_at_row(position as usize)?
+                };
+                listing.metadata(source_index).is_none().then_some(position)
+            })
+            .min()
     }
 
     fn notify_positions_changed(&self, positions: Vec<u32>) {
@@ -477,5 +708,181 @@ impl ListingListModel {
 impl Default for ListingListModel {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::ffi::{OsStr, OsString};
+    use std::fs;
+    use std::rc::Rc;
+
+    use dualpane_core::{CancelToken, EntryKind, SortSpec};
+    use dualpane_index::{ListingRequest, ListingTask, hydrate_metadata_rows};
+    use dualpane_vfs::LocalFs;
+
+    use super::*;
+    use crate::features::list_tree::{ExpandedNode, TreeExpansionState};
+
+    fn load_listing(path: &VPath) -> Arc<Listing> {
+        ListingTask::spawn(
+            Arc::new(LocalFs),
+            ListingRequest {
+                path: path.clone(),
+                sort: SortSpec::default(),
+            },
+        )
+        .unwrap()
+        .wait_complete()
+        .unwrap()
+        .0
+    }
+
+    #[test]
+    #[ignore = "requires GTK; run alone with --ignored --test-threads=1"]
+    fn gtk_list_model_tree_rows_range_selection_and_metadata() {
+        gtk::init().unwrap();
+
+        // 1. Append-only snapshot while tree rows are expanded preserves GListModel counts.
+        let fixture = tempfile::tempdir().unwrap();
+        fs::create_dir(fixture.path().join("a")).unwrap();
+        fs::write(fixture.path().join("b.txt"), b"b").unwrap();
+        let root = VPath::from(fixture.path());
+        let dir_a = root.join_name(OsStr::new("a"));
+        let initial = load_listing(&root);
+
+        let model = ListingListModel::new();
+        let tracked = Rc::new(Cell::new(0_u32));
+        let tracked_cb = Rc::clone(&tracked);
+        model.connect_items_changed(move |m, pos, removed, added| {
+            let before = tracked_cb.get();
+            assert!(pos <= before, "pos {pos} > tracked {before}");
+            assert!(
+                pos + removed <= before,
+                "pos {pos} + removed {removed} > tracked {before}"
+            );
+            let after = before - removed + added;
+            assert_eq!(after, m.n_items(), "GListModel count invariant violated");
+            tracked_cb.set(after);
+        });
+
+        model.set_listing(Some(initial));
+        assert_eq!(tracked.get(), 2);
+
+        let mut expansion = TreeExpansionState::default();
+        expansion.set_expanded(
+            dir_a.clone(),
+            vec![
+                ExpandedNode {
+                    path: dir_a.join_name(OsStr::new("child1.txt")),
+                    name: OsString::from("child1.txt"),
+                    kind: EntryKind::File,
+                    metadata: None,
+                    depth: 1,
+                },
+                ExpandedNode {
+                    path: dir_a.join_name(OsStr::new("child2.txt")),
+                    name: OsString::from("child2.txt"),
+                    kind: EntryKind::File,
+                    metadata: None,
+                    depth: 1,
+                },
+            ],
+        );
+        model.set_tree_expansion(&expansion);
+        assert_eq!(tracked.get(), 4);
+
+        // Expanding a second folder must emit a minimal diff starting at that folder,
+        // leaving row 0 untouched.
+        let diff_fixture = tempfile::tempdir().unwrap();
+        fs::create_dir(diff_fixture.path().join("alpha")).unwrap();
+        fs::create_dir(diff_fixture.path().join("beta")).unwrap();
+        fs::write(diff_fixture.path().join("gamma.txt"), b"g").unwrap();
+        let diff_root = VPath::from(diff_fixture.path());
+        let diff_beta = diff_root.join_name(OsStr::new("beta"));
+        let diff_model = ListingListModel::new();
+        diff_model.set_listing(Some(load_listing(&diff_root)));
+        let row0_before = diff_model.item(0).unwrap();
+        let diff_events = Rc::new(RefCell::new(Vec::new()));
+        let diff_events_cb = Rc::clone(&diff_events);
+        diff_model.connect_items_changed(move |_, pos, removed, added| {
+            diff_events_cb.borrow_mut().push((pos, removed, added));
+        });
+        let mut beta_exp = TreeExpansionState::default();
+        beta_exp.set_expanded(
+            diff_beta.clone(),
+            vec![ExpandedNode {
+                path: diff_beta.join_name(OsStr::new("inside.txt")),
+                name: OsString::from("inside.txt"),
+                kind: EntryKind::File,
+                metadata: None,
+                depth: 1,
+            }],
+        );
+        diff_model.set_tree_expansion(&beta_exp);
+        assert_eq!(*diff_events.borrow(), [(1, 1, 2)]);
+        assert_eq!(diff_model.item(0).unwrap(), row0_before);
+
+        fs::write(fixture.path().join("c.txt"), b"c").unwrap();
+        let successor = load_listing(&root);
+        model.set_listing(Some(successor));
+        assert_eq!(tracked.get(), 3);
+        model.set_tree_expansion(&expansion);
+        assert_eq!(tracked.get(), 5);
+
+        // 2. Upward Shift+Click places cursor at clicked top row and preserves anchor.
+        let range_fixture = tempfile::tempdir().unwrap();
+        for name in ["0.txt", "1.txt", "2.txt", "3.txt"] {
+            fs::write(range_fixture.path().join(name), b"x").unwrap();
+        }
+        let range_root = VPath::from(range_fixture.path());
+        let range_listing = load_listing(&range_root);
+        let expected_anchor =
+            SelectionKey::for_entry(range_listing.parent(), range_listing.row(3).unwrap());
+        let range_model = ListingListModel::new();
+        range_model.set_listing(Some(range_listing));
+        let last_cursor = Rc::new(Cell::new(None::<u32>));
+        let last_selection = Rc::new(RefCell::new(Selection::new()));
+        let cb_cursor = Rc::clone(&last_cursor);
+        let cb_selection = Rc::clone(&last_selection);
+        range_model.set_selection_callback(move |selection, cursor| {
+            *cb_selection.borrow_mut() = selection;
+            cb_cursor.set(cursor);
+        });
+        range_model.select_item(3, true);
+        assert_eq!(last_cursor.get(), Some(3));
+        range_model.select_range(1, 3, true);
+        assert_eq!(last_cursor.get(), Some(1));
+        assert_eq!(last_selection.borrow().len(), 3);
+        assert_eq!(last_selection.borrow().anchor(), Some(&expected_anchor));
+
+        // 3. Lazy metadata update & unhydrated visible scan map through expanded tree rows.
+        let meta_fixture = tempfile::tempdir().unwrap();
+        fs::create_dir(meta_fixture.path().join("a")).unwrap();
+        fs::write(meta_fixture.path().join("b.txt"), b"hello").unwrap();
+        let meta_root = VPath::from(meta_fixture.path());
+        let meta_dir_a = meta_root.join_name(OsStr::new("a"));
+        let meta_listing = load_listing(&meta_root);
+        let meta_model = ListingListModel::new();
+        meta_model.set_listing(Some(Arc::clone(&meta_listing)));
+        let mut meta_expansion = TreeExpansionState::default();
+        meta_expansion.set_expanded(
+            meta_dir_a.clone(),
+            vec![ExpandedNode {
+                path: meta_dir_a.join_name(OsStr::new("c.txt")),
+                name: OsString::from("c.txt"),
+                kind: EntryKind::File,
+                metadata: None,
+                depth: 1,
+            }],
+        );
+        meta_model.set_tree_expansion(&meta_expansion);
+        let _row2 = meta_model.item(2).expect("shifted root row exists");
+        assert_eq!(meta_model.first_unhydrated_visible_row(), Some(2));
+        let hydrated =
+            hydrate_metadata_rows(&LocalFs, &meta_listing, &CancelToken::new(), 0..2).unwrap();
+        meta_model.update_metadata(hydrated.listing);
+        assert_eq!(meta_model.first_unhydrated_visible_row(), None);
     }
 }

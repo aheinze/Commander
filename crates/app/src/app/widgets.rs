@@ -667,32 +667,86 @@ impl AppWidgets {
             self.palette_commands.remove(&child);
         }
         let items = model.palette_items();
-        let visible_rows = items.len().min(7) as i32;
-        self.palette_dialog
-            .set_content_height((112 + visible_rows * 41).max(190));
+        let total = items.len();
+        self.palette_count.set_label(&if total == 1 {
+            "1 result".to_owned()
+        } else {
+            format!("{total} results")
+        });
         if items.is_empty() {
-            let empty = gtk::Label::new(Some("No matching commands"));
+            let empty_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            empty_box.set_halign(gtk::Align::Center);
+            empty_box.set_valign(gtk::Align::Center);
+            empty_box.set_vexpand(true);
+            empty_box.set_margin_top(48);
+            empty_box.set_margin_bottom(48);
+            let icon = gtk::Image::from_icon_name("commander-search-symbolic");
+            icon.set_pixel_size(24);
+            icon.add_css_class("dim-label");
+            let msg = if model.palette_query.trim().is_empty() {
+                "No commands available".to_owned()
+            } else {
+                format!("No commands match “{}”", model.palette_query.trim())
+            };
+            let empty = gtk::Label::new(Some(&msg));
             empty.add_css_class("command-palette-empty");
-            empty.set_vexpand(true);
-            self.palette_commands.append(&empty);
+            empty_box.append(&icon);
+            empty_box.append(&empty);
+            self.palette_commands.append(&empty_box);
             return;
         }
+        let mut selected_button: Option<gtk::Button> = None;
         for (index, item) in items.into_iter().enumerate() {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let icon_name = match &item.action {
+                PaletteAction::Command(_) => "commander-terminal-symbolic",
+                PaletteAction::Navigate(_) if item.label.starts_with("Open recent") => {
+                    "commander-rotate-ccw-clock-symbolic"
+                }
+                PaletteAction::Navigate(_) => "commander-folder-symbolic",
+                PaletteAction::Workspace(_) => "commander-panels-top-left-symbolic",
+                PaletteAction::Remote(_) => "commander-server-symbolic",
+                PaletteAction::CustomTool(_) => "commander-settings-2-symbolic",
+            };
+            let icon = gtk::Image::from_icon_name(icon_name);
+            icon.set_pixel_size(14);
+            icon.add_css_class("command-row-icon");
+            row.append(&icon);
             let (title, detail) = match item.label.split_once(" · ") {
                 Some((title, detail)) => (title, Some(detail)),
                 None => (item.label.as_str(), None),
             };
+            let decision = match &item.action {
+                PaletteAction::Command(command) => {
+                    Some(model.action_context(model.active_pane).action(*command))
+                }
+                _ => None,
+            };
             let label = gtk::Label::new(Some(title));
             label.set_xalign(0.0);
+            label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             label.add_css_class("command-row-label");
             row.append(&label);
-            let detail_label = gtk::Label::new(detail);
+            let detail_text = detail.or_else(|| {
+                decision
+                    .as_ref()
+                    .filter(|d| !d.enabled())
+                    .and_then(|d| d.reason)
+            });
+            let detail_label = gtk::Label::new(detail_text);
             detail_label.set_xalign(0.0);
             detail_label.set_hexpand(true);
             detail_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             detail_label.add_css_class("command-row-detail");
             row.append(&detail_label);
+            if model.palette_query.trim().is_empty()
+                && let PaletteAction::Command(command) = &item.action
+                && model.recent_palette_commands.contains(command)
+            {
+                let recent_badge = gtk::Label::new(Some("Recent"));
+                recent_badge.add_css_class("command-row-recent");
+                row.append(&recent_badge);
+            }
             if !item.binding.is_empty() {
                 row.append(&binding_keycaps(&item.binding));
             }
@@ -701,10 +755,10 @@ impl AppWidgets {
             button.add_css_class("command-row");
             if index == model.palette_selection {
                 button.add_css_class("command-row-selected");
+                selected_button = Some(button.clone());
             }
             button.set_child(Some(&row));
-            if let PaletteAction::Command(command) = &item.action {
-                let decision = model.action_context(model.active_pane).action(*command);
+            if let Some(decision) = decision {
                 button.set_sensitive(decision.enabled());
                 if let Some(reason) = decision.reason {
                     button.set_tooltip_text(Some(reason));
@@ -717,17 +771,32 @@ impl AppWidgets {
             self.palette_commands.append(&button);
         }
         let adjustment = self.palette_scroll.vadjustment();
+        let container_weak = self.palette_commands.downgrade();
+        let selected_weak = selected_button
+            .as_ref()
+            .map(glib::object::ObjectExt::downgrade);
         let selected = model.palette_selection;
         glib::idle_add_local_once(move || {
-            let row_height = 41.0;
-            let row_top = selected as f64 * row_height;
-            let row_bottom = row_top + row_height;
+            let (row_top, row_bottom) = if let (Some(container), Some(btn)) = (
+                container_weak.upgrade(),
+                selected_weak.and_then(|w| w.upgrade()),
+            ) && let Some(bounds) = btn.compute_bounds(&container)
+            {
+                (
+                    f64::from(bounds.y()),
+                    f64::from(bounds.y() + bounds.height()),
+                )
+            } else {
+                let row_height = 41.0;
+                let top = selected as f64 * row_height;
+                (top, top + row_height)
+            };
             let visible_top = adjustment.value();
             let visible_bottom = visible_top + adjustment.page_size();
             if row_top < visible_top {
-                adjustment.set_value(row_top);
+                adjustment.set_value((row_top - 6.0).max(0.0));
             } else if row_bottom > visible_bottom {
-                adjustment.set_value((row_bottom - adjustment.page_size()).max(0.0));
+                adjustment.set_value((row_bottom + 6.0 - adjustment.page_size()).max(0.0));
             }
         });
     }

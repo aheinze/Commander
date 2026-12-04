@@ -39,15 +39,20 @@ impl AppModel {
                 state.filtering = false;
                 return;
             };
+            state.clear_tree_expansion();
             state.active_mut().listing = Some(if state.show_hidden {
                 base_listing
             } else {
                 base_listing.without_hidden()
             });
             state.filtering = false;
+            state.clamp_cursor_and_prune_selection();
             state.revision = state.revision.wrapping_add(1);
             let _ = state;
             self.sync_miller_root(pane);
+            if pane == self.active_pane {
+                self.start_preview(sender);
+            }
             return;
         }
         if self.pane(pane).filter_sender.is_none() {
@@ -207,10 +212,9 @@ impl AppModel {
                 );
                 state.filter_elapsed = Some(result.elapsed);
                 completed_elapsed = Some(result.elapsed);
-                state.cursor_row = state
-                    .cursor_row
-                    .min(u32::try_from(result.listing.len().saturating_sub(1)).unwrap_or(u32::MAX));
+                state.clear_tree_expansion();
                 state.active_mut().listing = Some(result.listing);
+                state.clamp_cursor_and_prune_selection();
                 state.revision = state.revision.wrapping_add(1);
             }
             Err(IndexError::Cancelled) => {}
@@ -264,27 +268,44 @@ impl AppModel {
     }
 
     pub(super) fn start_glob(&mut self, pane: PaneId, sender: &ComponentSender<Self>) {
-        let (listing, pattern, select, generation) = {
+        let (candidates, pattern, select, generation) = {
             let state = self.pane_mut(pane);
             if let Some(cancel) = state.glob_cancel.take() {
                 cancel.cancel();
             }
-            let listing = if state.view_mode == PaneViewMode::Columns {
-                state
-                    .active_miller_column()
-                    .and_then(|index| state.miller_columns[index].listing.clone())
-            } else {
-                state.active().listing.clone()
-            };
-            let Some(listing) = listing else {
-                return;
-            };
             if state.glob_query.is_empty() {
                 return;
             }
+            let candidates: Vec<(OsString, SelectionKey)> =
+                if state.view_mode == PaneViewMode::Columns {
+                    let Some(listing) = state
+                        .active_miller_column()
+                        .and_then(|index| state.miller_columns[index].listing.clone())
+                    else {
+                        return;
+                    };
+                    listing
+                        .rows()
+                        .map(|entry| {
+                            (
+                                entry.name().to_os_string(),
+                                SelectionKey::for_entry(listing.parent(), entry),
+                            )
+                        })
+                        .collect()
+                } else {
+                    if state.active().listing.is_none() {
+                        return;
+                    }
+                    state
+                        .all_display_rows()
+                        .into_iter()
+                        .map(|row| (row.name, row.key))
+                        .collect()
+                };
             state.glob_generation = state.glob_generation.wrapping_add(1);
             (
-                listing,
+                candidates,
                 state.glob_query.to_lowercase(),
                 state.glob_select,
                 state.glob_generation,
@@ -298,12 +319,12 @@ impl AppModel {
             .spawn(move || {
                 let started = Instant::now();
                 let mut keys = Vec::new();
-                for (index, entry) in listing.rows().enumerate() {
+                for (index, (name, key)) in candidates.into_iter().enumerate() {
                     if index.is_multiple_of(256) && cancel.is_cancelled() {
                         return;
                     }
-                    if wildcard_matches(&pattern, &entry.name().to_string_lossy().to_lowercase()) {
-                        keys.push(SelectionKey::for_entry(listing.parent(), entry));
+                    if wildcard_matches(&pattern, &name.to_string_lossy().to_lowercase()) {
+                        keys.push(key);
                     }
                 }
                 let _ = input.send(AppMsg::GlobReady {
@@ -342,6 +363,14 @@ impl AppModel {
             "glob selection ready"
         );
         state.clear_restore_selection();
+        if state.view_mode == PaneViewMode::Columns
+            && let Some(column) = state.active_miller_column()
+        {
+            state.retain_miller_column_selection(column);
+        }
+        if select && !state.selection.is_marked() {
+            state.selection.clear();
+        }
         for key in keys {
             if select {
                 state.selection.select_preserving_anchor(key);
@@ -349,7 +378,9 @@ impl AppModel {
                 state.selection.deselect(&key);
             }
         }
-        state.selection.mark();
+        if !state.selection.is_empty() {
+            state.selection.mark();
+        }
         state.selection_revision = state.selection_revision.wrapping_add(1);
         state.glob_cancel = None;
         state.glob_open = false;
@@ -357,9 +388,13 @@ impl AppModel {
     }
 
     pub(super) fn selection_key_at(&self, pane: PaneId, row: u32) -> Option<SelectionKey> {
-        let listing = self.selection_listing(pane)?;
-        let entry = listing.row(row as usize)?;
-        Some(SelectionKey::for_entry(listing.parent(), entry))
+        if self.pane(pane).view_mode == PaneViewMode::Columns {
+            let listing = self.selection_listing(pane)?;
+            let entry = listing.row(row as usize)?;
+            Some(SelectionKey::for_entry(listing.parent(), entry))
+        } else {
+            self.pane(pane).display_row_info(row).map(|item| item.key)
+        }
     }
 
     pub(super) fn selection_listing(&self, pane: PaneId) -> Option<&Listing> {

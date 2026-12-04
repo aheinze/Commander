@@ -56,6 +56,25 @@ impl TerminalSession {
         Self::spawn_command(command)
     }
 
+    /// Launches an interactive SSH session directly into a remote SFTP host and folder.
+    pub fn spawn_ssh(
+        target: &crate::features::ssh_config::SftpTerminalTarget,
+    ) -> Result<(Self, Receiver<TerminalEvent>), String> {
+        let mut command = CommandBuilder::new("ssh");
+        command.arg("-t");
+        if let Some(port) = target.port {
+            command.arg("-p");
+            command.arg(port.to_string());
+        }
+        let destination = match &target.user {
+            Some(user) => format!("{user}@{}", target.host),
+            None => target.host.clone(),
+        };
+        command.arg(destination);
+        command.arg(target.remote_shell_command());
+        Self::spawn_command(command)
+    }
+
     fn spawn_command(
         mut command: CommandBuilder,
     ) -> Result<(Self, Receiver<TerminalEvent>), String> {

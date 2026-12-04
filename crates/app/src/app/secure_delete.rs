@@ -6,7 +6,10 @@ use dualpane_platform::secure_delete::{
 
 pub(super) struct Review {
     dialog: adw::Dialog,
-    status: notifications::Feedback,
+    status_banner: gtk::Box,
+    status_spinner: gtk::Spinner,
+    status_icon: gtk::Image,
+    status_label: gtk::Label,
     acknowledge: gtk::CheckButton,
     erase: gtk::Button,
     plan: RefCell<Option<SecureDeletePlan>>,
@@ -27,51 +30,91 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
     let parent = relm4::main_application()
         .active_window()
         .or_else(|| relm4::main_application().windows().first().cloned())?;
-    let dialog = adw::Dialog::builder()
-        .title("Secure delete")
-        .content_width(600)
-        .follows_content_size(true)
-        .presentation_mode(adw::DialogPresentationMode::Floating)
-        .build();
-    dialog.add_css_class("utility-dialog");
-    dialog.add_css_class("secure-delete-dialog");
-    let view = adw::ToolbarView::new();
-    view.add_top_bar(&chrome::dialog_header(&dialog));
+    let (dialog, view) = dialogs::utility_dialog("Secure Delete", 600, 0, "secure-delete-dialog");
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_start(18);
-    root.set_margin_end(18);
-    root.set_margin_top(8);
-    root.set_margin_bottom(18);
-    root.append(&label("Overwrite file contents, sync to disk, verify the overwrite, then delete. Files bypass Trash and cannot be restored with Undo."));
-    let limitation = label(
-        "Recovery may still be possible on SSDs, flash drives, and filesystems with snapshots or copy-on-write. Backups and other copies are not erased.",
-    );
-    root.append(&limitation);
-    let status = notifications::Feedback::default();
+    root.add_css_class("dialog-body");
+
+    root.append(&label(
+        "Performs a 1-pass zero overwrite, syncs to disk, verifies the overwrite, then deletes. Files bypass Trash and cannot be restored with Undo.",
+    ));
+    root.append(&dialogs::dialog_banner(
+        "commander-triangle-alert-symbolic",
+        "Recovery may still be possible on SSDs, flash drives, and copy-on-write or snapshot filesystems. Backups and other copies are not erased.",
+        "dialog-banner-warning",
+    ));
+
+    // Persistent inline review status banner (loading -> ready or error)
+    let status_banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    status_banner.add_css_class("dialog-banner");
+    status_banner.add_css_class("dialog-banner-info");
+    let status_spinner = gtk::Spinner::new();
+    status_spinner.start();
+    let status_icon = gtk::Image::from_icon_name("commander-info-symbolic");
+    status_icon.set_pixel_size(15);
+    status_icon.set_valign(gtk::Align::Start);
+    status_icon.set_margin_top(1);
+    status_icon.set_visible(false);
+    let status_label = gtk::Label::new(Some("Reviewing selected files…"));
+    status_label.set_xalign(0.0);
+    status_label.set_hexpand(true);
+    status_label.set_wrap(true);
+    status_label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    status_banner.append(&status_spinner);
+    status_banner.append(&status_icon);
+    status_banner.append(&status_label);
+    root.append(&status_banner);
+
+    let list_heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let list_eyebrow = gtk::Label::new(Some("Files to Overwrite"));
+    list_eyebrow.set_xalign(0.0);
+    list_eyebrow.set_hexpand(true);
+    list_eyebrow.add_css_class("dialog-eyebrow");
+    list_eyebrow.set_margin_top(0);
+    let count_pill = gtk::Label::new(Some(&format!(
+        "{} {}",
+        paths.len(),
+        if paths.len() == 1 { "item" } else { "items" }
+    )));
+    count_pill.add_css_class("dialog-pill");
+    count_pill.add_css_class("dialog-pill-muted");
+    list_heading.append(&list_eyebrow);
+    list_heading.append(&count_pill);
+    root.append(&list_heading);
+
     let names: Vec<_> = paths.iter().map(ToString::to_string).collect();
     let strings = gtk::StringList::new(&names.iter().map(String::as_str).collect::<Vec<_>>());
     let factory = gtk::SignalListItemFactory::new();
     factory.connect_setup(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.set_margin_start(10);
+        row.set_margin_end(10);
+        row.set_margin_top(7);
+        row.set_margin_bottom(7);
+        let icon = gtk::Image::from_icon_name("commander-file-symbolic");
+        icon.set_pixel_size(15);
+        icon.add_css_class("dim-label");
         let name = gtk::Label::new(None);
         name.set_xalign(0.0);
+        name.set_hexpand(true);
         name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         name.set_width_chars(1);
-        name.set_margin_start(10);
-        name.set_margin_end(10);
-        name.set_margin_top(8);
-        name.set_margin_bottom(8);
-        item.set_child(Some(&name));
+        row.append(&icon);
+        row.append(&name);
+        item.set_child(Some(&row));
     });
     factory.connect_bind(|_, item| {
         let item = item.downcast_ref::<gtk::ListItem>().unwrap();
         let value = item.item().and_downcast::<gtk::StringObject>().unwrap();
-        let name = item.child().and_downcast::<gtk::Label>().unwrap();
-        name.set_label(&value.string());
-        name.set_tooltip_text(Some(&value.string()));
+        let row = item.child().and_downcast::<gtk::Box>().unwrap();
+        if let Some(name) = row.last_child().and_downcast::<gtk::Label>() {
+            name.set_label(&value.string());
+            name.set_tooltip_text(Some(&value.string()));
+        }
     });
     let list = gtk::ListView::new(Some(gtk::NoSelection::new(Some(strings))), Some(factory));
-    list.add_css_class("boxed-list");
+    list.add_css_class("dialog-card-list");
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .min_content_height(40)
@@ -79,11 +122,15 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
         .propagate_natural_height(true)
         .child(&list)
         .build();
+    scroll.add_css_class("power-tools-table-card");
     root.append(&scroll);
+
     let note = label(
         "Local regular files only. Folders, symbolic links, and files with hard links are not supported. Stopping cannot undo bytes already overwritten.",
     );
+    note.add_css_class("dialog-hint");
     root.append(&note);
+
     let acknowledge =
         gtk::CheckButton::with_label("I understand that this cannot be undone in Commander");
     if let Some(text) = acknowledge.child().and_downcast::<gtk::Label>() {
@@ -91,22 +138,26 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
         text.set_xalign(0.0);
     }
     root.append(&acknowledge);
-    let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    actions.set_halign(gtk::Align::End);
-    actions.add_css_class("dialog-actions");
+    outer.append(&root);
+
+    let actions = dialogs::dialog_actions();
     let cancel = gtk::Button::with_label("Cancel");
+    cancel.add_css_class("dialog-button");
     let erase = gtk::Button::with_label("Overwrite and delete");
+    erase.add_css_class("dialog-button");
     erase.add_css_class("destructive-action");
     erase.set_sensitive(false);
     actions.append(&cancel);
     actions.append(&erase);
-    root.append(&actions);
-    view.set_content(Some(&root));
-    dialog.set_child(Some(&view));
+    outer.append(&actions);
+    view.set_content(Some(&outer));
     dialog.set_default_widget(Some(&cancel));
     let state = Rc::new(Review {
         dialog,
-        status,
+        status_banner,
+        status_spinner,
+        status_icon,
+        status_label,
         acknowledge,
         erase,
         plan: RefCell::new(None),
@@ -169,10 +220,21 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
             });
             let _ = tx.send(result);
         });
-    if let Err(error) = worker {
+    let show_error = |state: &Review, msg: &str| {
+        state.status_spinner.stop();
+        state.status_spinner.set_visible(false);
         state
-            .status
-            .error(&format!("Could not review files: {error}"));
+            .status_icon
+            .set_icon_name(Some("commander-triangle-alert-symbolic"));
+        state.status_icon.set_visible(true);
+        state.status_banner.remove_css_class("dialog-banner-info");
+        state.status_banner.add_css_class("dialog-banner-error");
+        state.status_label.set_label(msg);
+        state.acknowledge.set_sensitive(false);
+        state.erase.set_sensitive(false);
+    };
+    if let Err(error) = worker {
+        show_error(&state, &format!("Could not review files: {error}"));
         return Some(state);
     }
     let weak = Rc::downgrade(&state);
@@ -183,7 +245,13 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
         match rx.try_recv() {
             Ok(Ok(plan)) => {
                 let noun = if plan.len() == 1 { "file" } else { "files" };
-                state.status.info(&format!(
+                state.status_spinner.stop();
+                state.status_spinner.set_visible(false);
+                state
+                    .status_icon
+                    .set_icon_name(Some("commander-circle-check-symbolic"));
+                state.status_icon.set_visible(true);
+                state.status_label.set_label(&format!(
                     "{} {noun} · {} · ready to overwrite",
                     plan.len(),
                     format_size(plan.bytes, EntryKind::File)
@@ -192,14 +260,18 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
                 state.erase.set_sensitive(state.acknowledge.is_active());
             }
             Ok(Err(error)) => {
-                state
-                    .status
-                    .error(&format!("Cannot securely delete this selection: {error}"));
+                show_error(
+                    &state,
+                    &format!("Cannot securely delete this selection: {error}"),
+                );
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
-            Err(_) => state
-                .status
-                .error("Review stopped unexpectedly. Close this dialog and try again."),
+            Err(_) => {
+                show_error(
+                    &state,
+                    "Review stopped unexpectedly. Close this dialog and try again.",
+                );
+            }
         }
         glib::ControlFlow::Break
     });

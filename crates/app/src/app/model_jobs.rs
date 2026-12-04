@@ -126,11 +126,38 @@ impl AppModel {
                 ),
             ),
             CommandId::Trash => (JobKind::Trash, self.operation_engine.spawn_trash(sources)),
-            CommandId::DeletePermanent => (
-                JobKind::DeletePermanent,
-                self.operation_engine
-                    .spawn_delete_permanently(sources, confirmed_count),
-            ),
+            CommandId::DeletePermanent => {
+                if !sources.is_empty() && sources.iter().all(crate::features::trash::is_in_trash) {
+                    let vfs = Arc::clone(&self.vfs);
+                    let input = sender.input_sender().clone();
+                    match thread::Builder::new()
+                        .name("commander-trash-delete".to_owned())
+                        .spawn(move || {
+                            let result =
+                                crate::features::trash::delete_from_trash(vfs.as_ref(), &sources)
+                                    .map(|count| {
+                                        if count == 1 {
+                                            "Deleted 1 item from Trash".to_owned()
+                                        } else {
+                                            format!("Deleted {count} items from Trash")
+                                        }
+                                    });
+                            let _ = input.send(AppMsg::TrashActionFinished(result));
+                        }) {
+                        Ok(worker) => self.aux_workers.push(worker),
+                        Err(error) => {
+                            self.pane_mut(source_pane).error =
+                                Some(format!("Could not delete from Trash: {error}"));
+                        }
+                    }
+                    return;
+                }
+                (
+                    JobKind::DeletePermanent,
+                    self.operation_engine
+                        .spawn_delete_permanently(sources, confirmed_count),
+                )
+            }
             _ => return,
         };
         self.monitor_operation(source_pane, kind, handle, history, retry, sender);
@@ -334,6 +361,12 @@ impl AppModel {
                     }
                 }
                 let summary = handle.join();
+                // Clean up remote overwrite backups before reporting completion
+                // so panes refresh without showing hidden `.commander-undo-…`
+                // files and servers never keep lingering backups.
+                let remote_backups_discarded = summary.state == JobState::Done
+                    && summary.outcome.errors.is_empty()
+                    && fileops::discard_remote_backups(vfs.as_ref(), &summary.outcome.backups);
                 let _ = input.send(AppMsg::OperationFinished(FinishedOperation {
                     id: summary.id,
                     source_pane,
@@ -343,6 +376,7 @@ impl AppModel {
                     trash_records: summary.outcome.trash_records,
                     transfers: summary.outcome.transfers,
                     backups: summary.outcome.backups,
+                    remote_backups_discarded,
                     completed_items: summary.outcome.completed_items,
                 }));
             }) {
@@ -607,24 +641,18 @@ impl AppModel {
                 .map(|(path, _)| vec![path.clone()])
                 .unwrap_or_default();
         }
-        let Some(listing) = state.active().listing.as_ref() else {
-            return Vec::new();
-        };
-        let selected: Vec<_> = listing
-            .rows()
-            .filter(|entry| {
-                state
-                    .selection
-                    .contains(&SelectionKey::for_entry(listing.parent(), entry))
-            })
-            .map(|entry| listing.parent().join_name(entry.name()))
+        let selected: Vec<_> = state
+            .all_display_rows()
+            .into_iter()
+            .filter(|row| state.selection.contains(&row.key))
+            .map(|row| row.path)
             .collect();
         if !selected.is_empty() {
             selected
         } else {
-            listing
-                .row(state.cursor_row as usize)
-                .map(|entry| vec![listing.parent().join_name(entry.name())])
+            state
+                .display_row_info(state.cursor_row)
+                .map(|row| vec![row.path])
                 .unwrap_or_default()
         }
     }
@@ -941,6 +969,7 @@ impl AppModel {
     ) {
         let FinishedOperation {
             backups,
+            remote_backups_discarded,
             completed_items,
             id,
             source_pane,
@@ -1016,7 +1045,14 @@ impl AppModel {
             }
             // Backups of a finished job serve undo only; recovery needs them
             // just for jobs that failed. Without an entry keeping them, they go.
-            let mut unclaimed = backups.clone();
+            // Remote overwrite backups were already removed before completion.
+            let mut unclaimed: Vec<_> = backups
+                .iter()
+                .filter(|backup| {
+                    !remote_backups_discarded || !fileops::on_remote_storage(&backup.backup)
+                })
+                .cloned()
+                .collect();
             if kind == JobKind::Trash && !trash_records.is_empty() {
                 self.record_history(HistoryEntry::Trash {
                     records: trash_records,
@@ -1033,10 +1069,12 @@ impl AppModel {
                         self.discard_history(dropped);
                         self.redo_stack.clear();
                         self.persist_history();
-                        self.push_operation_log(
+                        let message = if remote_backups_discarded {
+                            "Undo is unavailable after overwriting files on remote storage"
+                        } else {
                             "Undo is unavailable for transfers that replace or merge existing items"
-                                .to_owned(),
-                        );
+                        };
+                        self.push_operation_log(message.to_owned());
                     }
                 }
             }

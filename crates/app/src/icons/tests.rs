@@ -168,7 +168,7 @@ fn gtk_bundled_icons_render_and_recycled_rows_keep_correct_colors() {
                     icon.file()
                         .unwrap()
                         .uri()
-                        .starts_with("resource:///org/example/Dualpane/icons/"),
+                        .starts_with("resource:///com/agentejo/Commander/icons/"),
                     "{name}"
                 );
                 for foreground in [gdk::RGBA::WHITE, gdk::RGBA::new(0.15, 0.3, 0.55, 1.0)] {

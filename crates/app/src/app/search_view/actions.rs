@@ -201,7 +201,22 @@ impl Controls {
         if let Some((x, y)) = point {
             menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         }
-        let title = gtk::Label::new(Some(&if hits.len() == 1 {
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        header.add_css_class("context-menu-title");
+        let header_icon = gtk::Image::new();
+        header_icon.set_pixel_size(16);
+        header_icon.add_css_class("context-menu-header-icon");
+        if hits.len() == 1 {
+            crate::icons::set_file_icon(
+                &header_icon,
+                hits[0].kind,
+                hits[0].path.file_name().unwrap_or_default(),
+            );
+        } else {
+            header_icon.set_icon_name(Some("commander-files-symbolic"));
+        }
+        header.append(&header_icon);
+        let title_text = if hits.len() == 1 {
             hits[0]
                 .path
                 .file_name()
@@ -210,12 +225,34 @@ impl Controls {
                 .into_owned()
         } else {
             format!("{} selected results", hits.len())
-        }));
-        title.add_css_class("context-menu-title");
+        };
+        let title = gtk::Label::new(Some(&title_text));
         title.set_xalign(0.0);
+        title.set_hexpand(true);
         title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        title.set_max_width_chars(32);
-        content.append(&title);
+        title.set_max_width_chars(24);
+        title.set_tooltip_text(Some(&title_text));
+        header.append(&title);
+        let badge_text = if hits.len() > 1 {
+            format!("{} items", hits.len())
+        } else if hits[0].kind.is_directory() {
+            "Folder".to_owned()
+        } else {
+            hits[0]
+                .path
+                .as_path()
+                .extension()
+                .and_then(std::ffi::OsStr::to_str)
+                .filter(|ext| !ext.is_empty() && ext.len() <= 6)
+                .map_or_else(|| "File".to_owned(), str::to_uppercase)
+        };
+        let badge = gtk::Label::new(Some(&badge_text));
+        badge.add_css_class("context-menu-badge");
+        header.append(&badge);
+        content.append(&header);
+        let header_sep = gtk::Separator::new(gtk::Orientation::Horizontal);
+        header_sep.add_css_class("context-menu-separator");
+        content.append(&header_sep);
         use CommandId::*;
         let mut groups = Vec::new();
         for commands in [
@@ -276,16 +313,21 @@ impl Controls {
                     self.keymap.binding_label(command)
                 };
                 let label = decision.label(label);
-                let button = context_menu::context_menu_item_button(label, icon, Some(&shortcut));
+                let button = context_menu::context_menu_item_button(
+                    label,
+                    icon,
+                    (!shortcut.is_empty()).then_some(shortcut.as_str()),
+                );
                 button.set_sensitive(decision.enabled());
                 if let Some(reason) = decision.reason {
                     button.set_tooltip_text(Some(reason));
-                }
-                if matches!(command, Copy | Move) {
+                } else if matches!(command, Copy | Move) {
                     button.set_tooltip_text(Some(&format!(
                         "{label}: {}",
                         self.context.borrow().destination
                     )));
+                } else if !shortcut.is_empty() {
+                    button.set_tooltip_text(Some(&format!("{label} · {shortcut}")));
                 }
                 if matches!(command, Trash | DeletePermanent) {
                     button.add_css_class("destructive-action");
@@ -302,7 +344,7 @@ impl Controls {
                 });
                 rows.push((button, label.to_owned()));
             }
-            context_menu::append_context_menu_group(&content, &mut groups, rows);
+            context_menu::append_context_menu_group(&content, &mut groups, None, rows);
         }
         let buttons: Vec<_> = groups
             .iter()
@@ -318,13 +360,26 @@ impl Controls {
         });
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak_menu = menu.downgrade();
         keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(menu) = weak_menu.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            if key == gdk::Key::Escape {
+                menu.popdown();
+                return glib::Propagation::Stop;
+            }
             if buttons.is_empty() {
                 return glib::Propagation::Proceed;
             }
+            let focus = menu.root().and_then(|root| root.focus());
             let current = buttons
                 .iter()
-                .position(|button| button.has_focus())
+                .position(|button| {
+                    focus.as_ref().is_some_and(|f| {
+                        f == button.upcast_ref::<gtk::Widget>() || f.is_ancestor(button)
+                    })
+                })
                 .unwrap_or(0);
             let next = match key {
                 gdk::Key::Down | gdk::Key::KP_Down => (current + 1) % buttons.len(),

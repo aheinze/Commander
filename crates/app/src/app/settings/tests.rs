@@ -231,7 +231,7 @@ fn gtk_settings_shortcuts_preferences_about_and_persistence() {
         OsStr::new("a.txt")
     );
     let keymap_path = std::path::PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap())
-        .join("dualpane/keymaps.toml");
+        .join("commander/keymaps.toml");
     wait_until(|| keymap_path.exists());
     let stored: KeymapOverrides =
         toml_edit::de::from_str(&std::fs::read_to_string(&keymap_path).unwrap()).unwrap();

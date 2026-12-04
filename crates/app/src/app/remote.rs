@@ -262,7 +262,10 @@ pub(super) fn show_remote_dialog(
         hint.set_xalign(0.0);
         hint.set_wrap(true);
         hint.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        hint.add_css_class("dialog-body");
+        hint.set_margin_start(22);
+        hint.set_margin_end(22);
+        hint.set_margin_bottom(12);
+        hint.add_css_class("dialog-hint");
         content.append(&hint);
     }
     let scrolled = gtk::ScrolledWindow::builder()
@@ -280,7 +283,7 @@ pub(super) fn show_remote_dialog(
     if let Some(replacing) = editing.clone() {
         let save = gtk::Button::with_label("Save");
         save.add_css_class("suggested-action");
-        form.set_save_button(&save);
+        form.set_save_button(&save, &dialog);
         actions.append(&save);
         let input = sender.input_sender().clone();
         let form = form.clone();
@@ -366,9 +369,14 @@ pub(super) fn show_remote_dialog(
             }
             if servers.is_empty() {
                 network_status.set_label("0 servers");
-                notifications::info(
-                    "No shared folders were discovered on this network. Enter a server address to connect directly.",
-                );
+                let empty = gtk::Label::new(Some(
+                    "No shared folders were discovered on this network. Enter a server address above to connect directly.",
+                ));
+                empty.set_xalign(0.0);
+                empty.set_wrap(true);
+                empty.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                empty.add_css_class("remote-empty");
+                network_rows.append(&empty);
                 return;
             }
             network_status.set_label(&format!(
@@ -415,17 +423,44 @@ pub(super) fn show_remote_error(
     };
     let missing = needs_local_component(&error);
     let auth_related = !missing && looks_like_auth_failure(&error);
-    let dialog = AlertSheet::new(Some("Connection options"), None);
-    let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    let heading = if missing {
+        "Component Required"
+    } else if auth_related {
+        "Authentication Failed"
+    } else {
+        "Couldn’t Connect"
+    };
+    let dialog = AlertSheet::new(Some(heading), None);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
     content.add_css_class("remote-error");
     let address = gtk::Label::new(Some(&uri));
     address.set_xalign(0.0);
-    address.set_halign(gtk::Align::Start);
+    address.set_hexpand(true);
     address.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    address.set_tooltip_text(Some(&uri));
     address.set_selectable(true);
     address.set_can_focus(false);
     address.add_css_class("remote-error-address");
     content.append(&address);
+
+    let failure_text = connection_failure(&error);
+    let callout = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    callout.add_css_class("remote-error-callout");
+    let icon = gtk::Image::from_icon_name("commander-triangle-alert-symbolic");
+    icon.set_pixel_size(15);
+    icon.set_valign(gtk::Align::Start);
+    icon.add_css_class("remote-error-icon");
+    let message = gtk::Label::new(Some(&failure_text));
+    message.set_xalign(0.0);
+    message.set_hexpand(true);
+    message.set_wrap(true);
+    message.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    message.set_selectable(true);
+    message.add_css_class("remote-error-message");
+    callout.append(&icon);
+    callout.append(&message);
+    content.append(&callout);
+
     let hint = gtk::Label::new(Some(if missing {
         "This computer is missing a component for this kind of connection. Install it, or edit the connection to use another protocol."
     } else if auth_related {
@@ -442,6 +477,7 @@ pub(super) fn show_remote_error(
     dialog.add_response("edit", "Edit Address…");
     if missing {
         dialog.set_default_response(Some("edit"));
+        dialog.set_response_appearance("edit", adw::ResponseAppearance::Suggested);
     } else if auth_related {
         dialog.add_response("forget", "Forget Password & Retry");
         dialog.set_default_response(Some("forget"));
@@ -705,7 +741,11 @@ fn server_row(
     row.set_child(Some(&content));
     let uri = uri.to_owned();
     let form = form.clone();
+    let clear_name = !matches!(kind, RowKind::Recent);
     row.connect_clicked(move |_| {
+        if clear_name {
+            form.set_name("");
+        }
         form.load_uri(&uri);
         form.focus();
     });
@@ -916,6 +956,7 @@ fn show_password_prompt(
     let dialog = AlertSheet::new(Some("Sign In"), Some(&body));
     let form = gtk::Box::new(gtk::Orientation::Vertical, 8);
     form.add_css_class("dialog-form");
+    form.add_css_class("dialog-card");
     let username = gtk::Entry::new();
     username.set_text(default_user);
     username.set_activates_default(true);
@@ -925,16 +966,12 @@ fn show_password_prompt(
     let password = gtk::PasswordEntry::new();
     password.set_show_peek_icon(true);
     password.set_activates_default(true);
-    let anonymous = gtk::CheckButton::with_label("Connect as guest, without a password");
-    let remember = gtk::DropDown::from_strings(&[
-        "Forget the password immediately",
-        "Remember until you log out",
-        "Remember forever",
-    ]);
+    let anonymous = gtk::CheckButton::with_label("Connect as guest");
+    let remember = gtk::DropDown::from_strings(&["Do not save", "Until logout", "Save in keyring"]);
     remember.set_selected(1);
     let mut first_field: Option<gtk::Widget> = None;
     if flags.contains(gio::AskPasswordFlags::NEED_USERNAME) {
-        form.append(&form_row("User name", &username));
+        form.append(&form_row("Username", &username));
         first_field.get_or_insert_with(|| username.clone().upcast());
     }
     if flags.contains(gio::AskPasswordFlags::NEED_DOMAIN) {
@@ -950,17 +987,19 @@ fn show_password_prompt(
         let username = username.clone();
         let domain = domain.clone();
         let password = password.clone();
+        let remember = remember.clone();
         anonymous.connect_toggled(move |check| {
             let named = !check.is_active();
             username.set_sensitive(named);
             domain.set_sensitive(named);
             password.set_sensitive(named);
+            remember.set_sensitive(named);
         });
     }
     if flags.contains(gio::AskPasswordFlags::SAVING_SUPPORTED)
         && flags.contains(gio::AskPasswordFlags::NEED_PASSWORD)
     {
-        form.append(&form_row("Remember", &remember));
+        form.append(&form_row("Storage", &remember));
     }
     // The password field is what people came for; put the cursor there unless a
     // user name is still missing.
@@ -980,6 +1019,7 @@ fn show_password_prompt(
     let operation = operation.clone();
     dialog.connect_response(None, move |_, response| {
         if response != "connect" {
+            password.set_text("");
             operation.reply(gio::MountOperationResult::Aborted);
             return;
         }
@@ -996,6 +1036,7 @@ fn show_password_prompt(
                 operation.set_password(Some(&password.text()));
             }
         }
+        password.set_text("");
         operation.set_password_save(match remember.selected() {
             0 => gio::PasswordSave::Never,
             2 => gio::PasswordSave::Permanently,
@@ -1003,10 +1044,10 @@ fn show_password_prompt(
         });
         operation.reply(gio::MountOperationResult::Handled);
     });
-    dialog.present(Some(&window));
     if let Some(field) = focus {
-        field.grab_focus();
+        dialog.focus_widget(&field);
     }
+    dialog.present(Some(&window));
 }
 
 fn show_question_prompt(operation: &gio::MountOperation, message: &str, choices: &[String]) {
@@ -1015,7 +1056,27 @@ fn show_question_prompt(operation: &gio::MountOperation, message: &str, choices:
         return;
     };
     let (heading, body) = split_message(message);
-    let dialog = AlertSheet::new(Some(&heading), body.as_deref());
+    let has_fingerprint = body
+        .as_deref()
+        .is_some_and(|text| text.contains("SHA256:") || text.contains(':'));
+    let dialog = if has_fingerprint {
+        let dialog = AlertSheet::new(Some(&heading), None);
+        if let Some(body_text) = &body {
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            card.add_css_class("dialog-card");
+            let label = gtk::Label::new(Some(body_text));
+            label.set_xalign(0.0);
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            label.set_selectable(true);
+            label.add_css_class("monospace");
+            card.append(&label);
+            dialog.set_extra_child(Some(&card));
+        }
+        dialog
+    } else {
+        AlertSheet::new(Some(&heading), body.as_deref())
+    };
     let ids: Vec<String> = (0..choices.len())
         .map(|index| format!("choice-{index}"))
         .collect();

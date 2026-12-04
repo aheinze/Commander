@@ -170,11 +170,20 @@ impl PdfView {
         }
         let zoom_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         zoom_bar.set_halign(gtk::Align::Center);
+        let copy_text = button("commander-copy-symbolic", "Copy current page text");
+        let search_entry = gtk::SearchEntry::new();
+        search_entry.set_placeholder_text(Some("Find in PDF…"));
+        search_entry.set_width_chars(14);
+        let search_status = gtk::Label::new(None);
+        search_status.add_css_class("pdf-preview-page");
         for widget in [
             zoom_out.upcast_ref::<gtk::Widget>(),
             zoom.upcast_ref(),
             zoom_in.upcast_ref(),
             fit.upcast_ref(),
+            copy_text.upcast_ref(),
+            search_entry.upcast_ref(),
+            search_status.upcast_ref(),
         ] {
             zoom_bar.append(widget);
         }
@@ -234,6 +243,82 @@ impl PdfView {
                 view.fit_width();
             }
         });
+        {
+            let weak = Rc::downgrade(&inner);
+            copy_text.connect_clicked(move |_| {
+                let Some(view) = weak.upgrade() else {
+                    return;
+                };
+                let text = view
+                    .document
+                    .borrow()
+                    .as_ref()
+                    .map(|doc| doc.source.page_text(doc.current).to_owned())
+                    .unwrap_or_default();
+                if text.trim().is_empty() {
+                    notifications::show(
+                        notifications::Kind::Info,
+                        "No extractable text on this page",
+                    );
+                } else if let Some(display) = gdk::Display::default() {
+                    display.clipboard().set_text(&text);
+                    notifications::show(notifications::Kind::Success, "Copied PDF page text");
+                }
+            });
+        }
+        {
+            let weak = Rc::downgrade(&inner);
+            let status_label = search_status.clone();
+            let match_index = Rc::new(Cell::new(0_usize));
+            let jump_match = {
+                let weak = weak.clone();
+                let status_label = status_label.clone();
+                let match_index = Rc::clone(&match_index);
+                move |query: &str, advance: bool| {
+                    let Some(view) = weak.upgrade() else {
+                        return;
+                    };
+                    let pages = view
+                        .document
+                        .borrow()
+                        .as_ref()
+                        .map(|doc| doc.source.search_pages(query))
+                        .unwrap_or_default();
+                    if query.trim().is_empty() {
+                        status_label.set_label("");
+                        match_index.set(0);
+                        return;
+                    }
+                    if pages.is_empty() {
+                        status_label.set_label("0 matches");
+                        match_index.set(0);
+                        return;
+                    }
+                    let idx = if advance {
+                        (match_index.get() + 1) % pages.len()
+                    } else {
+                        0
+                    };
+                    match_index.set(idx);
+                    let page = pages[idx];
+                    status_label.set_label(&format!(
+                        "{}/{} (p.{})",
+                        idx + 1,
+                        pages.len(),
+                        page + 1
+                    ));
+                    view.go_to(page);
+                    view.sync_controls();
+                }
+            };
+            let on_changed = jump_match.clone();
+            search_entry.connect_search_changed(move |entry| {
+                on_changed(entry.text().as_str(), false);
+            });
+            search_entry.connect_activate(move |entry| {
+                jump_match(entry.text().as_str(), true);
+            });
+        }
         let weak = Rc::downgrade(&inner);
         inner.page.connect_activate(move |entry| {
             if let Some(view) = weak.upgrade() {

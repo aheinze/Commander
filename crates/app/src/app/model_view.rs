@@ -46,8 +46,15 @@ impl AppModel {
         self.pane_mut(pane).remember_navigation();
         let reroot = mode != PaneViewMode::Columns && path != self.pane(pane).active().path;
         if reroot {
-            self.pane_mut(pane).active_mut().navigate(path);
-            self.pane_mut(pane).reset_directory_view();
+            let state = self.pane_mut(pane);
+            state.active_mut().navigate(path);
+            state.reset_directory_view();
+            state.tabs_revision = state.tabs_revision.wrapping_add(1);
+        }
+        if mode != PaneViewMode::List {
+            let state = self.pane_mut(pane);
+            state.clear_tree_expansion();
+            state.clamp_cursor_and_prune_selection();
         }
         self.pane_mut(pane).view_mode = mode;
         if mode == PaneViewMode::Columns {
@@ -139,6 +146,7 @@ impl AppModel {
         let pane = self.active_pane;
         let state = self.pane_mut(pane);
         state.show_hidden = !state.show_hidden;
+        state.clear_tree_expansion();
         if let Some(cancel) = state.filter_cancel.take() {
             cancel.cancel();
         }
@@ -146,6 +154,7 @@ impl AppModel {
         state.filter_ready = false;
         self.ensure_filter_worker(pane, sender);
         self.start_filter(pane, sender);
+        self.start_preview(sender);
         self.persist_session();
     }
 
@@ -163,6 +172,7 @@ impl AppModel {
             let width = width.clamp(PREVIEW_MIN_WIDTH, PREVIEW_MAX_WIDTH);
             if width != self.preview_width {
                 self.preview_width = width;
+                self.refresh_grid_column_estimates();
                 self.persist_session();
             }
         }

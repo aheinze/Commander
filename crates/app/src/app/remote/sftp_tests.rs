@@ -605,7 +605,6 @@ fn sftp_replace_merge_undo_and_delete_nested_trees() {
                 write(server.join("docs/deep/nested/data.csv"), b"old data");
                 write(server.join("switch-to-dir"), b"was a file");
                 write(server.join("switch-to-file/inner.txt"), b"was a dir");
-                let before = server_tree(&server);
 
                 let local = tempfile::tempdir().unwrap();
                 let source = local.path().join("project");
@@ -658,61 +657,25 @@ fn sftp_replace_merge_undo_and_delete_nested_trees() {
                 );
                 assert!(
                     !uploaded.outcome.backups.is_empty(),
-                    "replacements keep undo data"
+                    "replacements record recovery backups during transfer"
                 );
 
-                // Undo deletes the new copies (SFTP has no trash) and puts every
-                // replaced original back: the tree is exactly as before, with no
-                // hidden leftovers. There is nothing to redo from.
+                // Remote overwrites are not retained for Undo; their `.commander-undo-…`
+                // backups are discarded immediately once the transfer finishes cleanly.
                 let history_engine = |name: &str| app_engine(local.path().join(name)).0;
-                let mut history = crate::app::fileops::transfer_history_with_backups(
-                    JobKind::Copy,
-                    uploaded.outcome.transfers.clone(),
-                    uploaded.outcome.backups.clone(),
-                )
-                .expect("replacing copies are undoable");
-                let undone = crate::app::fileops::apply_history(
-                    history_engine("undo-copy"),
+                assert!(
+                    crate::app::fileops::transfer_history_with_backups(
+                        JobKind::Copy,
+                        uploaded.outcome.transfers.clone(),
+                        uploaded.outcome.backups.clone(),
+                    )
+                    .is_none(),
+                    "remote overwrites do not keep server-side undo backups"
+                );
+                assert!(crate::app::fileops::discard_remote_backups(
                     &GvfsFs::default(),
-                    &mut history,
-                    HistoryDirection::Undo,
-                );
-                assert_eq!(
-                    undone,
-                    Ok(crate::app::fileops::Reversal::Unavailable { leftovers: 0 })
-                );
-                assert_eq!(server_tree(&server), before);
-                assert_eq!(read("readme.txt"), b"old readme");
-                assert_eq!(read("big.bin"), old_big);
-                assert_eq!(read("docs/guide.md"), b"old guide");
-                assert_eq!(read("docs/old-only.txt"), b"keep me");
-                assert_eq!(read("docs/deep/nested/data.csv"), b"old data");
-                assert_eq!(read("switch-to-dir"), b"was a file");
-                assert_eq!(read("switch-to-file/inner.txt"), b"was a dir");
-
-                // Replacing again, then dropping that history entry, deletes its backups.
-                let replaced = finish(
-                    engine.spawn_copy(
-                        vec![VPath::from(source.as_path())],
-                        remote.clone(),
-                        ScanOptions::default(),
-                        options,
-                    ),
-                    |_| {},
-                );
-                assert_eq!(replaced.state, JobState::Done, "{replaced:?}");
-                // Backup names are unique per operation.
-                let visible = |tree: Vec<String>| {
-                    tree.into_iter()
-                        .filter(|path| !path.contains(".commander-undo-"))
-                        .collect::<Vec<_>>()
-                };
-                assert_eq!(visible(server_tree(&server)), visible(after_upload.clone()));
-                let backups = replaced.outcome.backups.clone();
-                assert_eq!(
-                    crate::app::fileops::discard_backups(&GvfsFs::default(), &backups),
-                    backups.len()
-                );
+                    &uploaded.outcome.backups,
+                ));
                 let after_discard = server_tree(&server);
                 assert!(
                     after_discard
@@ -721,6 +684,13 @@ fn sftp_replace_merge_undo_and_delete_nested_trees() {
                     "{after_discard:?}"
                 );
                 assert_eq!(read("readme.txt"), b"new readme");
+                assert_eq!(read("big.bin"), new_big);
+                assert_eq!(read("docs/guide.md"), b"new guide");
+                assert_eq!(read("docs/old-only.txt"), b"keep me");
+                assert_eq!(read("docs/new-only.txt"), b"fresh");
+                assert_eq!(read("docs/deep/nested/data.csv"), b"new data");
+                assert_eq!(read("switch-to-dir/child.txt"), b"now a dir");
+                assert_eq!(read("switch-to-file"), b"now a file");
 
                 // Undoing a plain copy to the server deletes exactly that copy.
                 write(local.path().join("fresh/inner/note.txt"), b"fresh copy");
@@ -753,7 +723,8 @@ fn sftp_replace_merge_undo_and_delete_nested_trees() {
                 assert!(!backing().join("fresh").exists());
                 assert!(local.path().join("fresh/inner/note.txt").is_file());
 
-                // Downloading onto an existing local tree replaces its files.
+                // Downloading onto an existing local tree replaces its files
+                // and keeps local undo backups intact.
                 let download = tempfile::tempdir().unwrap();
                 write(download.path().join("project/readme.txt"), b"stale local");
                 write(download.path().join("project/big.bin"), b"stale local big");
@@ -771,6 +742,19 @@ fn sftp_replace_merge_undo_and_delete_nested_trees() {
                     |_| {},
                 );
                 assert_eq!(downloaded.state, JobState::Done, "{downloaded:?}");
+                assert!(!crate::app::fileops::discard_remote_backups(
+                    &GvfsFs::default(),
+                    &downloaded.outcome.backups,
+                ));
+                assert!(
+                    crate::app::fileops::transfer_history_with_backups(
+                        JobKind::Copy,
+                        downloaded.outcome.transfers.clone(),
+                        downloaded.outcome.backups.clone(),
+                    )
+                    .is_some(),
+                    "local overwrites from SFTP remain undoable"
+                );
                 for path in server_tree(&server) {
                     let remote_path = server.join(&path);
                     if remote_path.is_file() {
@@ -782,9 +766,9 @@ fn sftp_replace_merge_undo_and_delete_nested_trees() {
                     }
                 }
 
-                // Moving onto existing remote files replaces them and removes the
-                // sources; undo moves them back and restores the replaced files,
-                // and redo moves them again.
+                // Moving onto existing remote files replaces them, removes the
+                // sources, and discards the remote `.commander-undo-…` backups
+                // immediately on completion.
                 let moving = tempfile::tempdir().unwrap();
                 write(moving.path().join("project/readme.txt"), b"moved readme");
                 write(
@@ -804,55 +788,23 @@ fn sftp_replace_merge_undo_and_delete_nested_trees() {
                 assert!(!moving.path().join("project").exists());
                 assert_eq!(read("readme.txt"), b"moved readme");
                 assert_eq!(read("docs/deep/nested/data.csv"), b"moved data");
-                let mut history = crate::app::fileops::transfer_history_with_backups(
-                    JobKind::Move,
-                    moved.outcome.transfers.clone(),
-                    moved.outcome.backups.clone(),
-                )
-                .expect("replacing moves are undoable");
-                for (direction, name) in [
-                    (HistoryDirection::Undo, "undo-move"),
-                    (HistoryDirection::Redo, "redo-move"),
-                ] {
-                    assert_eq!(
-                        crate::app::fileops::apply_history(
-                            history_engine(name),
-                            &GvfsFs::default(),
-                            &mut history,
-                            direction,
-                        ),
-                        Ok(crate::app::fileops::Reversal::Available),
-                        "{direction:?}"
-                    );
-                    let undo = matches!(direction, HistoryDirection::Undo);
-                    assert_eq!(
-                        std::fs::read(moving.path().join("project/readme.txt")).ok(),
-                        undo.then(|| b"moved readme".to_vec())
-                    );
-                    assert_eq!(
-                        read("readme.txt"),
-                        if undo {
-                            &b"new readme"[..]
-                        } else {
-                            b"moved readme"
-                        }
-                    );
-                    assert_eq!(
-                        read("docs/deep/nested/data.csv"),
-                        if undo {
-                            &b"new data"[..]
-                        } else {
-                            b"moved data"
-                        }
-                    );
-                }
-                let HistoryEntry::Replaced { backups, .. } = &history else {
-                    panic!("{history:?}");
-                };
-                assert_eq!(
-                    crate::app::fileops::discard_backups(&GvfsFs::default(), backups),
-                    backups.len()
+                assert!(
+                    !moved.outcome.backups.is_empty(),
+                    "remote move replacements record recovery backups during transfer"
                 );
+                assert!(
+                    crate::app::fileops::transfer_history_with_backups(
+                        JobKind::Move,
+                        moved.outcome.transfers.clone(),
+                        moved.outcome.backups.clone(),
+                    )
+                    .is_none(),
+                    "remote overwrite moves do not keep server-side undo backups"
+                );
+                assert!(crate::app::fileops::discard_remote_backups(
+                    &GvfsFs::default(),
+                    &moved.outcome.backups,
+                ));
                 assert!(
                     server_tree(&server)
                         .iter()

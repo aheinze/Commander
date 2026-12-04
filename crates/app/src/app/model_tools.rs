@@ -41,7 +41,10 @@ impl AppModel {
         let generation = self.search_generation;
         self.search_loading = true;
         self.search_error = None;
-        let search_actions::Session { root, options, .. } = session;
+        let search_actions::Session {
+            root, mut options, ..
+        } = session;
+        options.tag_map = self.tags.clone();
         let cancel = CancelToken::new();
         self.search_cancel = Some(cancel.clone());
         let vfs = Arc::clone(&self.vfs);
@@ -57,6 +60,38 @@ impl AppModel {
                 self.search_loading = false;
                 self.search_cancel = None;
                 self.search_error = Some(format!("Could not start search: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn browse_tag(&mut self, color: String, sender: &ComponentSender<Self>) {
+        if let Some(cancel) = self.search_cancel.take() {
+            cancel.cancel();
+        }
+        self.search_open = true;
+        self.search_content_preset = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
+        let generation = self.search_generation;
+        self.search_loading = true;
+        self.search_error = None;
+        self.search_results = SearchResults::default();
+        self.search_session = None;
+        let vfs = Arc::clone(&self.vfs);
+        let tags = self.tags.clone();
+        let input = sender.input_sender().clone();
+        match thread::Builder::new()
+            .name("commander-tag-browse".to_owned())
+            .spawn(move || {
+                let results = crate::features::search_tagged_files(vfs.as_ref(), &tags, &color);
+                let _ = input.send(AppMsg::SearchReady {
+                    generation,
+                    result: Ok(results),
+                });
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => {
+                self.search_loading = false;
+                self.search_error = Some(format!("Could not load tagged files: {error}"));
             }
         }
     }
@@ -348,10 +383,18 @@ impl AppModel {
     pub(super) fn start_terminal_at(&mut self, cwd: VPath, sender: &ComponentSender<Self>) {
         let id = self.next_terminal_id;
         self.next_terminal_id = self.next_terminal_id.wrapping_add(1).max(1);
+        let ssh_target = crate::features::ssh_config::parse_gvfs_sftp_target(&cwd);
+        let (title, display_cwd) = match &ssh_target {
+            Some(target) => (
+                format!("ssh: {}", target.host),
+                format!("{}:{}", target.host, target.remote_dir),
+            ),
+            None => (terminal_title(&cwd), cwd.to_string()),
+        };
         self.terminal_tabs.push(TerminalTabState {
             id,
-            title: terminal_title(&cwd),
-            cwd: cwd.to_string(),
+            title,
+            cwd: display_cwd,
             starting: true,
             exited: false,
             session: None,
@@ -363,7 +406,10 @@ impl AppModel {
         match thread::Builder::new()
             .name(format!("dualpane-terminal-{id}-start"))
             .spawn(move || {
-                let result = TerminalSession::spawn(cwd.as_path());
+                let result = match &ssh_target {
+                    Some(target) => TerminalSession::spawn_ssh(target),
+                    None => TerminalSession::spawn(cwd.as_path()),
+                };
                 let _ = input.send(AppMsg::TerminalStarted { id, result });
             }) {
             Ok(worker) => self.aux_workers.push(worker),

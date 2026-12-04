@@ -42,6 +42,37 @@ pub enum ColorTheme {
     Aubergine,
 }
 
+/// Visible optional columns, custom order/widths, and inline folder sizing for List view.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(default)]
+pub struct ListColumnSettings {
+    pub size: bool,
+    pub modified: bool,
+    pub kind: bool,
+    pub permissions: bool,
+    pub owner: bool,
+    pub symlink_target: bool,
+    pub inline_folder_sizes: bool,
+    pub order: Vec<String>,
+    pub widths: BTreeMap<String, i32>,
+}
+
+impl Default for ListColumnSettings {
+    fn default() -> Self {
+        Self {
+            size: true,
+            modified: true,
+            kind: false,
+            permissions: false,
+            owner: false,
+            symlink_target: false,
+            inline_folder_sizes: false,
+            order: Vec::new(),
+            widths: BTreeMap::new(),
+        }
+    }
+}
+
 /// Persisted presentation mode for a file pane.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -203,6 +234,8 @@ pub struct SessionState {
     pub collapsed_sidebar_groups: BTreeSet<String>,
     #[serde(default = "default_preview_visible")]
     pub preview_visible: bool,
+    #[serde(default = "default_preview_floating")]
+    pub preview_floating: bool,
     #[serde(default = "default_preview_width")]
     pub preview_width: i32,
     #[serde(default)]
@@ -236,6 +269,8 @@ pub struct SessionState {
     pub custom_tools: Vec<CustomToolSession>,
     #[serde(default)]
     pub tags: BTreeMap<String, String>,
+    #[serde(default)]
+    pub list_columns: ListColumnSettings,
 }
 
 impl Default for SessionState {
@@ -251,6 +286,7 @@ impl Default for SessionState {
             sidebar_visible: true,
             collapsed_sidebar_groups: BTreeSet::new(),
             preview_visible: true,
+            preview_floating: default_preview_floating(),
             preview_width: default_preview_width(),
             bookmarks: Vec::new(),
             bookmark_labels: BTreeMap::new(),
@@ -267,6 +303,7 @@ impl Default for SessionState {
             parallel_transfers: default_parallel_transfers(),
             custom_tools: Vec::new(),
             tags: BTreeMap::new(),
+            list_columns: ListColumnSettings::default(),
         }
     }
 }
@@ -284,6 +321,10 @@ const fn default_sidebar_visible() -> bool {
 }
 
 const fn default_preview_visible() -> bool {
+    true
+}
+
+const fn default_preview_floating() -> bool {
     true
 }
 
@@ -436,15 +477,25 @@ fn session_loop(
     initial_sender: mpsc::SyncSender<StartupState>,
 ) {
     let path = session_path();
-    let (history, history_warning) = crate::history_store::path()
+    let history_read_path = crate::history_store::path()
+        .filter(|path| path.exists())
+        .or_else(|| legacy_state_directory().map(|directory| directory.join("history.json")));
+    let (history, history_warning) = history_read_path
         .as_deref()
         .map(crate::history_store::load)
         .unwrap_or_default();
+    let session_read_path = path
+        .clone()
+        .filter(|path| path.exists())
+        .or_else(legacy_session_path);
+    let keymap_read_path = keymap_path()
+        .filter(|path| path.exists())
+        .or_else(legacy_keymap_path);
     let initial = StartupState {
         history,
         history_warning,
-        session: path.as_deref().and_then(load_session),
-        keymap_overrides: keymap_path()
+        session: session_read_path.as_deref().and_then(load_session),
+        keymap_overrides: keymap_read_path
             .as_deref()
             .and_then(load_keymap_overrides)
             .unwrap_or_default(),
@@ -488,6 +539,16 @@ fn session_loop(
 }
 
 pub(crate) fn state_directory() -> Option<PathBuf> {
+    let project = ProjectDirs::from("com", "agentejo", "Commander")?;
+    Some(
+        project
+            .state_dir()
+            .unwrap_or_else(|| project.data_local_dir())
+            .to_owned(),
+    )
+}
+
+fn legacy_state_directory() -> Option<PathBuf> {
     let project = ProjectDirs::from("org", "example", "Dualpane")?;
     Some(
         project
@@ -498,14 +559,19 @@ pub(crate) fn state_directory() -> Option<PathBuf> {
 }
 
 fn session_path() -> Option<PathBuf> {
-    let project = ProjectDirs::from("org", "example", "Dualpane")?;
-    let state = project
-        .state_dir()
-        .unwrap_or_else(|| project.data_local_dir());
-    Some(state.join("session.toml"))
+    Some(state_directory()?.join("session.toml"))
+}
+
+fn legacy_session_path() -> Option<PathBuf> {
+    Some(legacy_state_directory()?.join("session.toml"))
 }
 
 fn keymap_path() -> Option<PathBuf> {
+    let project = ProjectDirs::from("com", "agentejo", "Commander")?;
+    Some(project.config_dir().join("keymaps.toml"))
+}
+
+fn legacy_keymap_path() -> Option<PathBuf> {
     let project = ProjectDirs::from("org", "example", "Dualpane")?;
     Some(project.config_dir().join("keymaps.toml"))
 }
@@ -579,6 +645,7 @@ mod tests {
                 "favorite:Projects".to_owned(),
             ]),
             preview_visible: true,
+            preview_floating: false,
             preview_width: 412,
             bookmarks: vec!["/home".to_owned()],
             bookmark_labels: BTreeMap::from([("/home".to_owned(), "Personal".to_owned())]),
@@ -632,6 +699,17 @@ mod tests {
                 enabled: true,
             }],
             tags: BTreeMap::from([("/tmp".to_owned(), "blue".to_owned())]),
+            list_columns: super::ListColumnSettings {
+                permissions: true,
+                owner: true,
+                order: vec![
+                    "name".to_owned(),
+                    "permissions".to_owned(),
+                    "size".to_owned(),
+                ],
+                widths: BTreeMap::from([("size".to_owned(), 110), ("owner".to_owned(), 96)]),
+                ..super::ListColumnSettings::default()
+            },
         };
 
         let encoded = toml_edit::ser::to_string_pretty(&state).expect("encode");

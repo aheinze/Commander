@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <gresources>
-  <gresource prefix="/org/example/Dualpane/icons">
-    <file compressed="true" alias="scalable/apps/org.example.Dualpane.svg">branding/commander.svg</file>
+  <gresource prefix="/com/agentejo/Commander/icons">
+    <file compressed="true" alias="scalable/apps/com.agentejo.Commander.svg">branding/commander.svg</file>
     <file compressed="true" alias="scalable/actions/commander-app-window-symbolic.svg">icons/app-window.svg</file>
     <file compressed="true" alias="scalable/actions/commander-archive-symbolic.svg">icons/archive.svg</file>
     <file compressed="true" alias="scalable/actions/commander-arrow-down-a-z-symbolic.svg">icons/arrow-down-a-z.svg</file>
@@ -72,6 +72,7 @@
     <file compressed="true" alias="scalable/actions/commander-refresh-cw-symbolic.svg">icons/refresh-cw.svg</file>
     <file compressed="true" alias="scalable/actions/commander-rotate-ccw-clock-symbolic.svg">icons/rotate-ccw-clock.svg</file>
     <file compressed="true" alias="scalable/actions/commander-rotate-cw-symbolic.svg">icons/rotate-cw.svg</file>
+    <file compressed="true" alias="scalable/actions/commander-rows-2-symbolic.svg">icons/rows-2.svg</file>
     <file compressed="true" alias="scalable/actions/commander-scan-symbolic.svg">icons/scan.svg</file>
     <file compressed="true" alias="scalable/actions/commander-search-symbolic.svg">icons/search.svg</file>
     <file compressed="true" alias="scalable/actions/commander-server-symbolic.svg">icons/server.svg</file>

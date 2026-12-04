@@ -13,7 +13,7 @@ impl SimpleComponent for AppModel {
         adw::ApplicationWindow::builder()
             .application(&relm4::main_adw_application())
             .title(crate::APP_NAME)
-            .icon_name("org.example.Dualpane")
+            .icon_name(crate::APP_ID)
             .default_width(1_520)
             .default_height(900)
             .build()
@@ -95,7 +95,8 @@ impl SimpleComponent for AppModel {
             keymap: Keymap::new(saved.keymap_profile, init.keymap_overrides),
             sidebar_visible: saved.sidebar_visible,
             collapsed_sidebar_groups: saved.collapsed_sidebar_groups.clone(),
-            preview_visible: saved.preview_visible && !compact_layout,
+            preview_visible: saved.preview_visible && (saved.preview_floating || !compact_layout),
+            preview_floating: saved.preview_floating,
             preview_width: saved
                 .preview_width
                 .clamp(PREVIEW_MIN_WIDTH, PREVIEW_MAX_WIDTH),
@@ -154,9 +155,14 @@ impl SimpleComponent for AppModel {
             custom_tools_revision: 0,
             tags: saved.tags.clone(),
             tags_revision: 0,
+            list_columns: saved.list_columns,
+            folder_sizes: HashMap::new(),
+            folder_sizes_revision: 0,
+            folder_sizes_cancel: None,
             palette_open: false,
             palette_query: String::new(),
             palette_selection: 0,
+            recent_palette_commands: Vec::new(),
             focus_location_epoch: 0,
             focus_sidebar_epoch: 0,
             focus_inspector_epoch: 0,
@@ -217,9 +223,26 @@ impl SimpleComponent for AppModel {
             thumbnail_revision: 0,
             thumbnail_event: None,
             aux_workers: Vec::new(),
+            _file_manager_dbus: if cfg!(test) || init.options.benchmark_mode {
+                None
+            } else {
+                let input = sender.input_sender().clone();
+                crate::file_manager_dbus::FileManagerDbus::register(move |request| {
+                    let _ = input.send(AppMsg::ExternalRequest(request));
+                })
+            },
+            present_window_epoch: 0,
             live_updates: model_watch::LiveUpdates::default(),
             shutdown,
         };
+        if let Some(reveal) = init.options.reveal_left.clone() {
+            model.panes[PaneId::Left.index()].pending_reveal = Some(reveal);
+        }
+        for folder in &init.options.extra_folders {
+            model.panes[PaneId::Left.index()]
+                .tabs
+                .push(TabState::new(folder.clone()));
+        }
         for pane in &mut model.panes {
             pane.sort.directories_first = model.workflow.directories_first;
         }
@@ -266,6 +289,7 @@ impl SimpleComponent for AppModel {
         let palette_dialog = adw::Dialog::builder()
             .content_width(560)
             .content_height(430)
+            .presentation_mode(adw::DialogPresentationMode::Floating)
             .build();
         palette_dialog.add_css_class("command-palette-dialog");
         let palette_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -300,6 +324,12 @@ impl SimpleComponent for AppModel {
         ] {
             palette_footer.append(&palette_hint(keys, text));
         }
+        let palette_footer_spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        palette_footer_spacer.set_hexpand(true);
+        let palette_count = gtk::Label::new(None);
+        palette_count.add_css_class("dialog-hint");
+        palette_footer.append(&palette_footer_spacer);
+        palette_footer.append(&palette_count);
         palette_box.append(&palette_footer);
         palette_dialog.set_child(Some(&palette_box));
         {
@@ -314,21 +344,31 @@ impl SimpleComponent for AppModel {
                 let _ = input.send(AppMsg::ActivatePaletteSelection);
             });
         }
+        let palette_presented = Rc::new(Cell::new(false));
+        let palette_input_active = Rc::new(Cell::new(false));
+        let palette_pending_open = Rc::new(Cell::new(false));
         let palette_keys = gtk::EventControllerKey::new();
         palette_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
             let input = sender.input_sender().clone();
             let entry = palette_entry.clone();
+            let palette_input_active = Rc::clone(&palette_input_active);
             palette_keys.connect_key_pressed(move |_, key, _, modifiers| {
                 if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) {
                     let _ = input.send(AppMsg::SetPaletteQuery(entry.text().to_string()));
                     let _ = input.send(AppMsg::ActivatePaletteSelection);
                     return glib::Propagation::Stop;
                 }
+                let entry_focused = entry.has_focus()
+                    || entry
+                        .root()
+                        .and_then(|r| r.focus())
+                        .is_some_and(|w| w.is_ancestor(&entry));
+                let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
                 let message = match key {
-                    gdk::Key::Escape => Some(AppMsg::ClosePalette),
-                    gdk::Key::BackSpace => {
-                        Some(AppMsg::SetPaletteQuery(palette_delete_backward(&entry)))
+                    gdk::Key::Escape => {
+                        palette_input_active.set(false);
+                        Some(AppMsg::ClosePalette)
                     }
                     gdk::Key::Up | gdk::Key::KP_Up => Some(AppMsg::MovePaletteSelection(-1)),
                     gdk::Key::Down | gdk::Key::KP_Down => Some(AppMsg::MovePaletteSelection(1)),
@@ -338,21 +378,27 @@ impl SimpleComponent for AppModel {
                     gdk::Key::Page_Down | gdk::Key::KP_Page_Down => {
                         Some(AppMsg::MovePaletteSelection(7))
                     }
-                    gdk::Key::Home | gdk::Key::KP_Home => {
+                    gdk::Key::Home | gdk::Key::KP_Home if ctrl || !entry_focused => {
                         Some(AppMsg::MovePaletteSelectionToEnd(false))
                     }
-                    gdk::Key::End | gdk::Key::KP_End => {
+                    gdk::Key::End | gdk::Key::KP_End if ctrl || !entry_focused => {
                         Some(AppMsg::MovePaletteSelectionToEnd(true))
                     }
-                    _ if !modifiers.intersects(
-                        gdk::ModifierType::CONTROL_MASK
-                            | gdk::ModifierType::ALT_MASK
-                            | gdk::ModifierType::SUPER_MASK
-                            | gdk::ModifierType::META_MASK,
-                    ) =>
+                    gdk::Key::BackSpace if !entry_focused && !ctrl => {
+                        entry.grab_focus();
+                        Some(AppMsg::SetPaletteQuery(palette_delete_backward(&entry)))
+                    }
+                    _ if !entry_focused
+                        && !modifiers.intersects(
+                            gdk::ModifierType::CONTROL_MASK
+                                | gdk::ModifierType::ALT_MASK
+                                | gdk::ModifierType::SUPER_MASK
+                                | gdk::ModifierType::META_MASK,
+                        ) =>
                     {
                         key.to_unicode().and_then(|character| {
                             (!character.is_control()).then(|| {
+                                entry.grab_focus();
                                 AppMsg::SetPaletteQuery(palette_insert_character(&entry, character))
                             })
                         })
@@ -368,9 +414,6 @@ impl SimpleComponent for AppModel {
             });
         }
         palette_dialog.add_controller(palette_keys);
-        let palette_presented = Rc::new(Cell::new(false));
-        let palette_input_active = Rc::new(Cell::new(false));
-        let palette_pending_open = Rc::new(Cell::new(false));
         {
             let input = sender.input_sender().clone();
             let palette_presented = Rc::clone(&palette_presented);
@@ -452,10 +495,118 @@ impl SimpleComponent for AppModel {
         workspace_paned.set_shrink_start_child(false);
         workspace_paned.set_shrink_end_child(true);
         workspace_paned.set_start_child(Some(&paned));
-        workspace_paned.set_end_child(Some(&preview.root));
         workspace_paned.set_hexpand(true);
         workspace_paned.set_vexpand(true);
-        let terminal = TerminalWidgets::new(&sender, &workspace_paned);
+
+        let floating_inspector_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        floating_inspector_slot.set_halign(gtk::Align::End);
+        floating_inspector_slot.set_valign(gtk::Align::Fill);
+        floating_inspector_slot.set_margin_top(10);
+        floating_inspector_slot.set_margin_bottom(10);
+        floating_inspector_slot.set_margin_end(10);
+        floating_inspector_slot.set_visible(false);
+
+        let resize_handle = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        resize_handle.add_css_class("floating-inspector-resize-handle");
+        resize_handle.set_cursor(gdk::Cursor::from_name("ew-resize", None).as_ref());
+        resize_handle.set_vexpand(true);
+        {
+            let drag = gtk::GestureDrag::new();
+            let panel = preview.panel.clone();
+            let workspace_ref = workspace_paned.clone();
+            let handle_ref = resize_handle.clone();
+            let start_width = Rc::new(Cell::new(model.preview_width));
+            let start_workspace_x = Rc::new(Cell::new(0.0_f64));
+            let current_width = Rc::new(Cell::new(model.preview_width));
+            {
+                let panel = panel.clone();
+                let workspace_ref = workspace_ref.clone();
+                let handle_ref = handle_ref.clone();
+                let start_width = Rc::clone(&start_width);
+                let start_workspace_x = Rc::clone(&start_workspace_x);
+                let current_width = Rc::clone(&current_width);
+                drag.connect_drag_begin(move |_, x, y| {
+                    let w = panel.width().max(PREVIEW_MIN_WIDTH);
+                    start_width.set(w);
+                    current_width.set(w);
+                    let pt = handle_ref
+                        .compute_point(
+                            &workspace_ref,
+                            &gtk::graphene::Point::new(x as f32, y as f32),
+                        )
+                        .map(|p| f64::from(p.x()))
+                        .unwrap_or(x);
+                    start_workspace_x.set(pt);
+                });
+            }
+            {
+                let panel = panel.clone();
+                let workspace_ref = workspace_ref.clone();
+                let handle_ref = handle_ref.clone();
+                let start_width = Rc::clone(&start_width);
+                let start_workspace_x = Rc::clone(&start_workspace_x);
+                let current_width = Rc::clone(&current_width);
+                drag.connect_drag_update(move |gesture, dx, dy| {
+                    let (sx, sy) = gesture.start_point().unwrap_or((0.0, 0.0));
+                    let current_x = handle_ref
+                        .compute_point(
+                            &workspace_ref,
+                            &gtk::graphene::Point::new((sx + dx) as f32, (sy + dy) as f32),
+                        )
+                        .map(|p| f64::from(p.x()))
+                        .unwrap_or(start_workspace_x.get() + dx);
+                    let total_dx = current_x - start_workspace_x.get();
+                    let max_allowed =
+                        (workspace_ref.width() * 3 / 5).clamp(PREVIEW_MIN_WIDTH, PREVIEW_MAX_WIDTH);
+                    let next = (start_width.get() - total_dx.round() as i32)
+                        .clamp(PREVIEW_MIN_WIDTH, max_allowed);
+                    current_width.set(next);
+                    panel.set_width_request(next);
+                });
+            }
+            {
+                let input = sender.input_sender().clone();
+                let current_width = Rc::clone(&current_width);
+                drag.connect_drag_end(move |_, _, _| {
+                    let _ = input.send(AppMsg::PreviewWidth(current_width.get()));
+                });
+            }
+            resize_handle.add_controller(drag);
+
+            let dbl_click = gtk::GestureClick::new();
+            dbl_click.set_button(gdk::BUTTON_PRIMARY);
+            let input = sender.input_sender().clone();
+            dbl_click.connect_pressed(move |_, presses, _, _| {
+                if presses == 2 {
+                    let _ = input.send(AppMsg::ResetPreviewWidth);
+                }
+            });
+            resize_handle.add_controller(dbl_click);
+        }
+        let floating_content_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        floating_content_slot.set_vexpand(true);
+        floating_inspector_slot.append(&resize_handle);
+        floating_inspector_slot.append(&floating_content_slot);
+
+        if model.preview_floating {
+            preview.panel.add_css_class("preview-floating");
+            preview.panel.set_width_request(model.preview_width);
+            preview
+                .root
+                .set_transition_type(gtk::RevealerTransitionType::SlideLeft);
+            floating_content_slot.append(&preview.root);
+            floating_inspector_slot.set_visible(model.preview_visible);
+        } else {
+            workspace_paned.set_end_child(Some(&preview.root));
+        }
+
+        let workspace_overlay = gtk::Overlay::new();
+        workspace_overlay.set_hexpand(true);
+        workspace_overlay.set_vexpand(true);
+        workspace_overlay.set_child(Some(&workspace_paned));
+        workspace_overlay.add_overlay(&floating_inspector_slot);
+
+        let terminal = TerminalWidgets::new(&sender, &workspace_overlay);
         main_box.append(&terminal.root);
         let jobs = job_view::JobActivityWidgets::new(sender.input_sender());
         main_box.append(&jobs.root);
@@ -464,20 +615,20 @@ impl SimpleComponent for AppModel {
         window.set_content(Some(&notifications::wrap(&app_shell)));
 
         let inner_panes = paned.clone();
-        let initial_preview_visible = model.preview_visible;
+        let initial_preview_docked = model.preview_visible && !model.preview_floating;
         let initial_preview_width = model.preview_width;
         workspace_paned.connect_map(move |workspace| {
             let workspace = workspace.clone();
             let inner_panes = inner_panes.clone();
             glib::idle_add_local_once(move || {
-                if initial_preview_visible && workspace.width() > 700 {
+                if initial_preview_docked && workspace.width() > 700 {
                     workspace.set_position(workspace.width().saturating_sub(initial_preview_width));
                 } else {
                     workspace.set_position(workspace.width());
                 }
                 glib::timeout_add_local_once(Duration::from_millis(240), move || {
                     let extent = if inner_panes.orientation() == gtk::Orientation::Horizontal {
-                        if initial_preview_visible {
+                        if initial_preview_docked {
                             workspace.position()
                         } else {
                             workspace.width()
@@ -514,18 +665,17 @@ impl SimpleComponent for AppModel {
             });
         }
         {
-            let reset_click = gtk::GestureClick::new();
-            reset_click.set_button(gdk::BUTTON_PRIMARY);
-            let workspace = workspace_paned.clone();
             let input = sender.input_sender().clone();
-            reset_click.connect_pressed(move |_, presses, x, _| {
-                if presses == 2 && (x - f64::from(workspace.position())).abs() <= 10.0 {
-                    let _ = input.send(AppMsg::ResetPreviewWidth);
-                }
+            layout::install_divider_double_click(&workspace_overlay, &workspace_paned, move |_| {
+                let _ = input.send(AppMsg::ResetPreviewWidth);
             });
-            workspace_paned.add_controller(reset_click);
         }
         layout::install_pane_constraints(&paned);
+        layout::install_divider_double_click(&workspace_overlay, &paned, |paned| {
+            if let Some(target) = layout::equal_split_position(paned) {
+                paned.set_position(target);
+            }
+        });
 
         {
             let input = sender.input_sender().clone();
@@ -601,6 +751,8 @@ impl SimpleComponent for AppModel {
             shutdown_status,
             paned,
             workspace_paned,
+            floating_inspector_slot,
+            floating_content_slot,
             sidebar_revealer,
             sidebar_focus_target,
             sidebar_groups,
@@ -619,6 +771,7 @@ impl SimpleComponent for AppModel {
             rendered_focus_sidebar_epoch: 0,
             rendered_focus_inspector_epoch: 0,
             rendered_preview_visible: !model.preview_visible,
+            rendered_preview_floating: Some(model.preview_floating),
             rendered_preview_width: model.preview_width,
             rendered_bookmarks: None,
             rendered_recent: vec!["\0".to_owned()],
@@ -631,6 +784,7 @@ impl SimpleComponent for AppModel {
             palette_entry,
             palette_scroll,
             palette_commands,
+            palette_count,
             palette_presented,
             palette_input_active,
             palette_pending_open,
@@ -641,6 +795,7 @@ impl SimpleComponent for AppModel {
             rendered_dual_pane: !model.dual_pane,
             rendered_focus_filter_epoch: 0,
             rendered_focus_location_epoch: 0,
+            rendered_present_window_epoch: 0,
             jobs,
             preview,
             quick_look,
@@ -853,10 +1008,17 @@ impl SimpleComponent for AppModel {
             AppMsg::ToggleSortDirection(pane) => self.on_toggle_sort_direction(pane, &sender),
             AppMsg::ToggleHiddenActive => self.on_toggle_hidden_active(&sender),
             AppMsg::TogglePreview => self.on_toggle_preview(&sender),
+            AppMsg::ToggleInspectorFloat => {
+                self.preview_floating = !self.preview_floating;
+                self.refresh_grid_column_estimates();
+                self.persist_session();
+            }
             AppMsg::ToggleQuickLook => {
                 self.quick_look_open = !self.quick_look_open;
                 if self.quick_look_open {
                     self.start_preview(&sender);
+                } else {
+                    self.focus_active_files();
                 }
             }
             AppMsg::OpenSearch(content) => {
@@ -1084,6 +1246,9 @@ impl SimpleComponent for AppModel {
                     let last = self.pane(pane).miller_columns.len() - 1;
                     self.pane_mut(pane).focus_miller_column(last);
                     self.move_miller_left(pane, &sender);
+                    if pane == self.active_pane {
+                        self.start_preview(&sender);
+                    }
                 } else if let Some(parent) =
                     self.archive_mounts.parent(&self.pane(pane).active().path)
                 {
@@ -1091,9 +1256,10 @@ impl SimpleComponent for AppModel {
                 }
             }
             AppMsg::Refresh(pane) => {
-                let path = self.pane(pane).current_directory();
-                if self.archive_mounts.contains(path) {
-                    let target = self.archive_mounts.display(path);
+                let current = self.pane(pane).current_directory().clone();
+                self.invalidate_inline_folder_sizes(Some(&current));
+                if self.archive_mounts.contains(&current) {
+                    let target = self.archive_mounts.display(&current);
                     self.start_archive_location(pane, target, true, &sender);
                 } else {
                     self.start_listing(pane, &sender);
@@ -1101,7 +1267,7 @@ impl SimpleComponent for AppModel {
             }
             AppMsg::OpenRow(pane, row) => self.open_row(pane, row, &sender),
             AppMsg::MillerOpen(pane, column, row) => {
-                self.open_miller_row(pane, column, row, &sender);
+                self.open_miller_row(pane, column, row, false, &sender);
             }
             AppMsg::MillerFocusColumn(pane, path) => {
                 let state = self.pane_mut(pane);
@@ -1189,7 +1355,7 @@ impl SimpleComponent for AppModel {
                     } else if let Some(row) =
                         self.pane(pane).miller_columns[column - 1].selected_row
                     {
-                        self.open_miller_row(pane, column - 1, row, &sender);
+                        self.open_miller_row(pane, column - 1, row, false, &sender);
                     }
                 }
             }
@@ -1213,6 +1379,7 @@ impl SimpleComponent for AppModel {
             AppMsg::SplitPosition(position) => {
                 if position > 0 && position != self.split_position {
                     self.split_position = position;
+                    self.refresh_grid_column_estimates();
                     self.persist_session();
                 }
             }
@@ -1220,6 +1387,7 @@ impl SimpleComponent for AppModel {
             AppMsg::ResetPreviewWidth => {
                 if self.preview_width != PREVIEW_DEFAULT_WIDTH {
                     self.preview_width = PREVIEW_DEFAULT_WIDTH;
+                    self.refresh_grid_column_estimates();
                     self.persist_session();
                 }
             }
@@ -1486,6 +1654,149 @@ impl SimpleComponent for AppModel {
                 direction,
                 result,
             } => self.on_history_finished(entry, direction, result, &sender),
+            AppMsg::ExternalRequest(request) => self.on_external_request(request, &sender),
+            AppMsg::OpenTrash => self.on_open_trash(&sender),
+            AppMsg::RestoreFromTrash(pane) => self.on_restore_from_trash(pane, &sender),
+            AppMsg::ConfirmEmptyTrash => dialogs::show_empty_trash_dialog(&sender),
+            AppMsg::EmptyTrash => self.on_empty_trash(&sender),
+            AppMsg::TrashActionFinished(result) => {
+                match result {
+                    Ok(message) => {
+                        self.push_operation_log(message.clone());
+                        notifications::show(notifications::Kind::Success, &message);
+                    }
+                    Err(error) => {
+                        self.pane_mut(self.active_pane).error = Some(error);
+                    }
+                }
+                self.start_listing(PaneId::Left, &sender);
+                self.start_listing(PaneId::Right, &sender);
+            }
+            AppMsg::CreateFromTemplate {
+                pane,
+                template,
+                name,
+            } => self.on_create_from_template(pane, template, name, &sender),
+            AppMsg::TemplateCreated { pane, result } => match result {
+                Ok(path) => self.reveal_path(pane, path, &sender),
+                Err(error) => self.pane_mut(pane).error = Some(error),
+            },
+            AppMsg::CreateLink {
+                pane,
+                target,
+                destination,
+                name,
+                symbolic,
+            } => self.on_create_link(pane, target, destination, name, symbolic, &sender),
+            AppMsg::RetargetSymlink {
+                pane,
+                link,
+                new_target,
+            } => self.on_retarget_symlink(pane, link, new_target, &sender),
+            AppMsg::LinkActionFinished {
+                pane,
+                reveal,
+                result,
+            } => {
+                match result {
+                    Ok(message) => {
+                        self.push_operation_log(message.clone());
+                        notifications::show(notifications::Kind::Success, &message);
+                        if let Some(path) = reveal {
+                            self.reveal_path(pane, path, &sender);
+                        }
+                    }
+                    Err(error) => self.pane_mut(pane).error = Some(error),
+                }
+                self.start_listing(PaneId::Left, &sender);
+                self.start_listing(PaneId::Right, &sender);
+            }
+            AppMsg::UpdateListColumns(columns) => {
+                let enable_inline =
+                    columns.inline_folder_sizes && !self.list_columns.inline_folder_sizes;
+                let disable_inline =
+                    !columns.inline_folder_sizes && self.list_columns.inline_folder_sizes;
+                self.list_columns = columns;
+                self.persist_session();
+                if disable_inline {
+                    if let Some(cancel) = self.folder_sizes_cancel.take() {
+                        cancel.cancel();
+                    }
+                    self.folder_sizes.clear();
+                    self.folder_sizes_revision = self.folder_sizes_revision.wrapping_add(1);
+                } else if enable_inline {
+                    self.schedule_inline_folder_sizes(PaneId::Left, &sender);
+                    self.schedule_inline_folder_sizes(PaneId::Right, &sender);
+                }
+            }
+            AppMsg::UpdateListColumnsLayout { order, widths } => {
+                if self.list_columns.order != order || self.list_columns.widths != widths {
+                    self.list_columns.order = order;
+                    self.list_columns.widths = widths;
+                    self.persist_session();
+                }
+            }
+            AppMsg::ToggleExpandFolder(pane, path) => {
+                self.on_toggle_expand_folder(pane, path, &sender);
+            }
+            AppMsg::FolderExpanded {
+                pane,
+                path,
+                generation,
+                result,
+            } => {
+                let state = self.pane_mut(pane);
+                if state.generation == generation && state.view_mode == PaneViewMode::List {
+                    let root_dir = state.active().path.clone();
+                    let previous_cursor_key = (!state.selection.is_empty())
+                        .then(|| state.display_row_info(state.cursor_row).map(|row| row.key))
+                        .flatten();
+                    match result {
+                        Ok(nodes) => {
+                            if state.tree_expansion.set_expanded_if_valid(
+                                &root_dir,
+                                path.clone(),
+                                nodes,
+                            ) {
+                                if let Some(new_row) = previous_cursor_key
+                                    .as_ref()
+                                    .and_then(|key| state.find_display_row_by_key(key))
+                                    .or_else(|| {
+                                        state.find_display_row_by_path(&path).map(|(row, _)| row)
+                                    })
+                                {
+                                    state.cursor_row = new_row;
+                                }
+                                state.tree_revision = state.tree_revision.wrapping_add(1);
+                            }
+                        }
+                        Err(error) => state.error = Some(error),
+                    }
+                }
+            }
+            AppMsg::InlineFolderSizeReady { path, bytes } => {
+                if self.list_columns.inline_folder_sizes {
+                    self.folder_sizes.insert(path, bytes);
+                    self.folder_sizes_revision = self.folder_sizes_revision.wrapping_add(1);
+                }
+            }
+            AppMsg::BrowseTag(color) => self.browse_tag(color, &sender),
+            AppMsg::UnlockPdfPreview { path, password } => {
+                self.unlock_pdf_preview(path, password, &sender);
+            }
+            AppMsg::ChecksumManifestFinished(result) => {
+                match result {
+                    Ok(summary) => {
+                        self.push_operation_log(summary.clone());
+                        notifications::show(notifications::Kind::Success, &summary);
+                    }
+                    Err(error) => {
+                        self.pane_mut(self.active_pane).error = Some(error);
+                    }
+                }
+                self.start_listing(PaneId::Left, &sender);
+                self.start_listing(PaneId::Right, &sender);
+            }
         }
         if self.shutdown.started.is_some() {
             return;
@@ -1536,7 +1847,7 @@ impl SimpleComponent for AppModel {
             );
         }
         let reserved_width = i32::from(self.sidebar_visible) * SIDEBAR_WIDTH
-            + i32::from(self.preview_visible) * self.preview_width;
+            + i32::from(self.preview_visible && !self.preview_floating) * self.preview_width;
         let available_pane_width = self.window_width.saturating_sub(reserved_width);
         let responsive_vertical = available_pane_width < 840;
         let orientation = if self.vertical_split || responsive_vertical {
@@ -1603,11 +1914,54 @@ impl SimpleComponent for AppModel {
                 }
             });
         }
-        if widgets.rendered_preview_visible != self.preview_visible {
+        let mode_changed = widgets.rendered_preview_floating != Some(self.preview_floating);
+        if mode_changed {
+            widgets.rendered_preview_floating = Some(self.preview_floating);
+            if widgets.workspace_paned.end_child().is_some() {
+                widgets.workspace_paned.set_end_child(gtk::Widget::NONE);
+            }
+            if widgets.preview.root.parent().as_ref()
+                == Some(widgets.floating_content_slot.upcast_ref::<gtk::Widget>())
+            {
+                widgets.floating_content_slot.remove(&widgets.preview.root);
+            }
+            if self.preview_floating {
+                widgets.preview.panel.add_css_class("preview-floating");
+                widgets.preview.panel.set_width_request(self.preview_width);
+                widgets
+                    .preview
+                    .root
+                    .set_transition_type(gtk::RevealerTransitionType::SlideLeft);
+                widgets.floating_content_slot.append(&widgets.preview.root);
+                widgets
+                    .floating_inspector_slot
+                    .set_visible(self.preview_visible);
+                widgets
+                    .workspace_paned
+                    .set_position(widgets.workspace_paned.width());
+            } else {
+                widgets.floating_inspector_slot.set_visible(false);
+                widgets.preview.panel.remove_css_class("preview-floating");
+                widgets.preview.panel.set_width_request(PREVIEW_MIN_WIDTH);
+                widgets
+                    .preview
+                    .root
+                    .set_transition_type(gtk::RevealerTransitionType::Crossfade);
+                widgets
+                    .workspace_paned
+                    .set_end_child(Some(&widgets.preview.root));
+            }
+        }
+        if widgets.rendered_preview_visible != self.preview_visible || mode_changed {
             widgets.rendered_preview_visible = self.preview_visible;
             widgets.preview.root.set_visible(self.preview_visible);
             widgets.preview.root.set_reveal_child(self.preview_visible);
-            if self.preview_visible {
+            if self.preview_floating {
+                widgets
+                    .floating_inspector_slot
+                    .set_visible(self.preview_visible);
+                widgets.preview.panel.set_width_request(self.preview_width);
+            } else if self.preview_visible {
                 let workspace = widgets.workspace_paned.clone();
                 let panes = widgets.paned.clone();
                 let preview_width = self.preview_width;
@@ -1649,9 +2003,13 @@ impl SimpleComponent for AppModel {
         }
         if self.preview_visible && widgets.rendered_preview_width != self.preview_width {
             widgets.rendered_preview_width = self.preview_width;
-            let workspace = &widgets.workspace_paned;
-            if workspace.width() > 700 {
-                workspace.set_position(workspace.width().saturating_sub(self.preview_width));
+            if self.preview_floating {
+                widgets.preview.panel.set_width_request(self.preview_width);
+            } else {
+                let workspace = &widgets.workspace_paned;
+                if workspace.width() > 700 {
+                    workspace.set_position(workspace.width().saturating_sub(self.preview_width));
+                }
             }
         }
         widgets.render_sidebar_bookmarks(
@@ -1703,6 +2061,10 @@ impl SimpleComponent for AppModel {
             widgets.rendered_focus_location_epoch = self.focus_location_epoch;
             widgets.panes[self.active_pane.index()].focus_location();
         }
+        if widgets.rendered_present_window_epoch != self.present_window_epoch {
+            widgets.rendered_present_window_epoch = self.present_window_epoch;
+            widgets.palette_parent.present();
+        }
         if widgets.rendered_tags_revision != self.tags_revision {
             widgets.rendered_tags_revision = self.tags_revision;
             widgets.tag_store.borrow_mut().clone_from(&self.tags);
@@ -1731,6 +2093,9 @@ impl SimpleComponent for AppModel {
             self.active_pane == PaneId::Left,
             self.started,
             self.tags_revision,
+            &self.list_columns,
+            &self.folder_sizes,
+            self.folder_sizes_revision,
             &self.archive_mounts,
             &sender,
         );
@@ -1739,6 +2104,9 @@ impl SimpleComponent for AppModel {
             self.active_pane == PaneId::Right,
             self.started,
             self.tags_revision,
+            &self.list_columns,
+            &self.folder_sizes,
+            self.folder_sizes_revision,
             &self.archive_mounts,
             &sender,
         );

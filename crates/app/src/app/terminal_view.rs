@@ -797,6 +797,7 @@ impl TerminalWidgets {
         surface.add_controller(drag);
 
         let (context_menu, context_actions) = context_menu::context_action_menu();
+        context_menu.add_css_class("compact-context-menu");
         context_menu.set_parent(&surface);
         let copy =
             context_menu_item_button("Copy", "commander-copy-symbolic", Some("Ctrl+Shift+C"));
@@ -814,6 +815,61 @@ impl TerminalWidgets {
         separator.add_css_class("context-menu-separator");
         context_actions.append(&separator);
         context_actions.append(&clear);
+        {
+            let menu_buttons = vec![
+                copy.clone(),
+                paste.clone(),
+                select_all.clone(),
+                clear.clone(),
+            ];
+            let map_buttons = menu_buttons.clone();
+            context_menu.connect_map(move |_| {
+                if let Some(first) = map_buttons.iter().find(|b| b.is_sensitive()) {
+                    first.grab_focus();
+                }
+            });
+            let menu_keys = gtk::EventControllerKey::new();
+            menu_keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let weak_menu = context_menu.downgrade();
+            menu_keys.connect_key_pressed(move |_, key, _, _| {
+                let Some(menu) = weak_menu.upgrade() else {
+                    return glib::Propagation::Proceed;
+                };
+                if key == gdk::Key::Escape {
+                    menu.popdown();
+                    return glib::Propagation::Stop;
+                }
+                let sensitive: Vec<_> = menu_buttons
+                    .iter()
+                    .filter(|b| b.is_sensitive() && b.is_visible())
+                    .cloned()
+                    .collect();
+                if sensitive.is_empty() {
+                    return glib::Propagation::Proceed;
+                }
+                let focus = menu.root().and_then(|root| root.focus());
+                let current = sensitive
+                    .iter()
+                    .position(|b| {
+                        focus
+                            .as_ref()
+                            .is_some_and(|f| f == b.upcast_ref::<gtk::Widget>() || f.is_ancestor(b))
+                    })
+                    .unwrap_or(0);
+                let next = match key {
+                    gdk::Key::Down | gdk::Key::KP_Down => (current + 1) % sensitive.len(),
+                    gdk::Key::Up | gdk::Key::KP_Up => {
+                        (current + sensitive.len() - 1) % sensitive.len()
+                    }
+                    gdk::Key::Home => 0,
+                    gdk::Key::End => sensitive.len() - 1,
+                    _ => return glib::Propagation::Proceed,
+                };
+                sensitive[next].grab_focus();
+                glib::Propagation::Stop
+            });
+            context_menu.add_controller(menu_keys);
+        }
         {
             let active_screen = Rc::clone(&active_screen);
             let context_menu = context_menu.clone();
@@ -872,9 +928,21 @@ impl TerminalWidgets {
         context_click.set_button(3);
         {
             let surface = surface.clone();
+            let active_screen = Rc::clone(&active_screen);
+            let copy = copy.clone();
             context_click.connect_pressed(move |gesture, _, x, y| {
                 gesture.set_state(gtk::EventSequenceState::Claimed);
                 surface.grab_focus();
+                let has_selection = active_screen
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|screen| screen.borrow().selection.is_some());
+                copy.set_sensitive(has_selection);
+                copy.set_tooltip_text(Some(if has_selection {
+                    "Copy · Ctrl+Shift+C"
+                } else {
+                    "Select terminal text to copy"
+                }));
                 context_menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 context_menu.popup();
             });

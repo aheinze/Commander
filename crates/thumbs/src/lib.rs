@@ -2,6 +2,7 @@
 
 //! Cancellable native thumbnail and preview loading.
 
+mod cache;
 pub mod markdown;
 pub mod pdf;
 mod svg;
@@ -216,13 +217,18 @@ fn thumbnail_worker(
     }
 }
 
-/// Returns whether the built-in decoder supports a path's image extension.
+const MAX_PDF_THUMBNAIL_BYTES: u64 = 32 * 1_024 * 1_024;
+
+/// Returns whether the built-in decoder supports thumbnails for this path
+/// (raster images, SVG, PDF first page, and TrueType/OpenType fonts).
 #[must_use]
 pub fn supports_thumbnail(path: &VPath) -> bool {
-    is_image(path.as_path().extension())
+    let ext = path.as_path().extension();
+    is_image(ext) || svg::is_svg(path.as_path()) || is_pdf(ext) || svg::is_font(path.as_path())
 }
 
-/// Loads one size-bounded, orientation-correct thumbnail.
+/// Loads one size-bounded, orientation-correct thumbnail, using the
+/// Freedesktop `~/.cache/thumbnails` cache for local files.
 ///
 /// This function is synchronous and must only be called from a worker thread.
 pub fn load_thumbnail(
@@ -240,29 +246,52 @@ pub fn load_thumbnail(
         return Err(ThumbnailError::Unsupported);
     }
     let fingerprint = ThumbnailFingerprint::from_metadata(&metadata);
-    let reader = BufReader::new(vfs.open_read(path)?);
-    let mut reader = image::ImageReader::new(reader).with_guessed_format()?;
-    let mut limits = image::Limits::default();
-    limits.max_image_width = Some(MAX_THUMBNAIL_SOURCE_EDGE);
-    limits.max_image_height = Some(MAX_THUMBNAIL_SOURCE_EDGE);
-    limits.max_alloc = Some(MAX_THUMBNAIL_DECODE_BYTES);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder()?;
-    let orientation = decoder.orientation()?;
-    let mut image = DynamicImage::from_decoder(decoder)?;
-    cancel.check().map_err(|_| ThumbnailError::Cancelled)?;
-    image.apply_orientation(orientation);
     let max_edge = max_edge.clamp(32, 512);
-    let image = if image.width() > max_edge || image.height() > max_edge {
-        image.resize(max_edge, max_edge, FilterType::Triangle)
+    if let Some(local) = vfs.local_file(path)
+        && let Some(cached) = cache::load_cached(&local, max_edge, fingerprint)
+    {
+        return Ok(cached);
+    }
+
+    let (rgba_vec, width, height) = if svg::is_svg(path.as_path()) {
+        svg::render_svg_thumbnail(vfs, path, max_edge, cancel)?
+    } else if svg::is_font(path.as_path()) {
+        svg::render_font_thumbnail(vfs, path, max_edge, cancel)?
+    } else if is_pdf(path.as_path().extension()) {
+        let mut bytes = Vec::new();
+        vfs.open_read(path)?
+            .take(MAX_PDF_THUMBNAIL_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX_PDF_THUMBNAIL_BYTES {
+            return Err(ThumbnailError::Unsupported);
+        }
+        let raster = pdf::render_first_page_thumbnail(bytes, max_edge, cancel)
+            .map_err(|_| ThumbnailError::Unsupported)?;
+        (raster.rgba, raster.width, raster.height)
     } else {
-        image
+        let reader = BufReader::with_capacity(256 * 1_024, vfs.open_read(path)?);
+        let mut reader = image::ImageReader::new(reader).with_guessed_format()?;
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_THUMBNAIL_SOURCE_EDGE);
+        limits.max_image_height = Some(MAX_THUMBNAIL_SOURCE_EDGE);
+        limits.max_alloc = Some(MAX_THUMBNAIL_DECODE_BYTES);
+        reader.limits(limits);
+        let mut decoder = reader.into_decoder()?;
+        let orientation = decoder.orientation()?;
+        let image = DynamicImage::from_decoder(decoder)?;
+        cancel.check().map_err(|_| ThumbnailError::Cancelled)?;
+        let mut image = fast_downscale(image, max_edge);
+        image.apply_orientation(orientation);
+        let rgba = image.into_rgba8();
+        let (width, height) = rgba.dimensions();
+        (rgba.into_raw(), width, height)
     };
-    let rgba = image.into_rgba8();
-    let (width, height) = rgba.dimensions();
     cancel.check().map_err(|_| ThumbnailError::Cancelled)?;
+    if let Some(local) = vfs.local_file(path) {
+        cache::store_cached(&local, max_edge, &rgba_vec, width, height);
+    }
     Ok(Thumbnail {
-        rgba: Arc::from(rgba.into_raw()),
+        rgba: Arc::from(rgba_vec),
         width,
         height,
         fingerprint,
@@ -279,7 +308,7 @@ pub enum PreviewPayload {
         truncated: bool,
     },
     Image {
-        rgba: Vec<u8>,
+        rgba: Arc<[u8]>,
         width: u32,
         height: u32,
     },
@@ -460,25 +489,43 @@ fn read_capped(
     }
 }
 
+fn fast_downscale(image: DynamicImage, max_edge: u32) -> DynamicImage {
+    let longest = image.width().max(image.height());
+    if longest <= max_edge {
+        return image;
+    }
+    // `thumbnail` uses fast integer box-area averaging when shrinking >= 2×,
+    // which is dramatically faster than full floating-point Triangle resampling
+    // on high-megapixel photos while staying crisp and alias-free.
+    if longest >= max_edge.saturating_mul(2) {
+        image.thumbnail(max_edge, max_edge)
+    } else {
+        image.resize(max_edge, max_edge, FilterType::Triangle)
+    }
+}
+
 fn load_image(
     vfs: &dyn Vfs,
     path: &VPath,
     cancel: &CancelToken,
 ) -> Result<PreviewPayload, PreviewError> {
-    let reader = BufReader::new(vfs.open_read(path)?);
-    let image = image::ImageReader::new(reader)
-        .with_guessed_format()?
-        .decode()?;
+    let reader = BufReader::with_capacity(256 * 1_024, vfs.open_read(path)?);
+    let mut reader = image::ImageReader::new(reader).with_guessed_format()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_THUMBNAIL_SOURCE_EDGE);
+    limits.max_image_height = Some(MAX_THUMBNAIL_SOURCE_EDGE);
+    limits.max_alloc = Some(MAX_THUMBNAIL_DECODE_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder()?;
+    let orientation = decoder.orientation()?;
+    let image = DynamicImage::from_decoder(decoder)?;
     cancel.check().map_err(|_| PreviewError::Cancelled)?;
-    let image = if image.width() > MAX_IMAGE_EDGE || image.height() > MAX_IMAGE_EDGE {
-        image.resize(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE, FilterType::Triangle)
-    } else {
-        image
-    };
+    let mut image = fast_downscale(image, MAX_IMAGE_EDGE);
+    image.apply_orientation(orientation);
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     Ok(PreviewPayload::Image {
-        rgba: rgba.into_raw(),
+        rgba: Arc::from(rgba.into_raw()),
         width,
         height,
     })

@@ -18,7 +18,7 @@ import tomllib
 
 
 ROOT = Path(__file__).resolve().parent
-APP_ID = "org.example.Dualpane"
+APP_ID = "com.agentejo.Commander"
 FORMATS = ("deb", "rpm", "arch", "appimage")
 ARCHITECTURES = {
     "x86_64": ("amd64", "x86_64-unknown-linux-gnu", 62),

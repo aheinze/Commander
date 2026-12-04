@@ -2,23 +2,28 @@
 
 use super::*;
 
+pub(super) fn window_icon(primary: &str, fallback: &str) -> gtk::Image {
+    let icon = gio::ThemedIcon::from_names(&[primary, fallback]);
+    gtk::Image::from_gicon(&icon)
+}
+
 pub(super) fn close_button() -> gtk::Button {
-    let button = gtk::Button::from_icon_name("commander-x-symbolic");
+    let button = gtk::Button::new();
+    button.set_child(Some(&window_icon(
+        "window-close-symbolic",
+        "commander-x-symbolic",
+    )));
     button.add_css_class("window-action");
     button.add_css_class("window-close");
     button.set_tooltip_text(Some("Close"));
     button.update_property(&[gtk::accessible::Property::Label("Close")]);
-    button.set_size_request(24, 24);
+    button.set_size_request(28, 28);
     button.set_valign(gtk::Align::Center);
     button
 }
 
 pub(super) fn dialog_close_button(dialog: &adw::Dialog) -> gtk::Button {
     let button = close_button();
-    dialog
-        .bind_property("can-close", &button, "sensitive")
-        .sync_create()
-        .build();
     let dialog = dialog.downgrade();
     button.connect_clicked(move |_| {
         if let Some(dialog) = dialog.upgrade() {

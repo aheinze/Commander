@@ -59,11 +59,21 @@ impl AppModel {
             return;
         };
         let count = paths.len();
-        let body = format!(
-            "Remove {count} selected {} from the archive? Removing a folder includes its contents. A recovery copy of the original archive will be kept.",
-            if count == 1 { "item" } else { "items" }
-        );
+        let archive_name = mount
+            .source
+            .file_name()
+            .map_or_else(|| mount.source.to_string(), display_name);
+        let body = if count == 1 {
+            format!(
+                "Remove this item from “{archive_name}”? Removing a folder includes its contents. A recovery copy of the original archive will be kept."
+            )
+        } else {
+            format!(
+                "Remove {count} selected items from “{archive_name}”? Removing a folder includes its contents. A recovery copy of the original archive will be kept."
+            )
+        };
         let dialog = AlertSheet::new(Some("Remove from Archive?"), Some(&body));
+        dialog.set_extra_child(Some(&dialogs::build_item_list_card(&paths, 6)));
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("remove", "Remove");
         dialog.set_default_response(Some("cancel"));

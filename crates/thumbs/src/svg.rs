@@ -9,12 +9,112 @@ use resvg::{tiny_skia, usvg};
 use super::{CancelToken, MAX_IMAGE_EDGE, PreviewError, PreviewPayload, VPath, Vfs};
 
 const MAX_SVG_BYTES: usize = 8 * 1024 * 1024;
+const MAX_FONT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_EMBEDDED_PIXELS: u64 = 16 * 1024 * 1024;
 
 pub(super) fn is_svg(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
+}
+
+pub(super) fn is_font(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            extension.eq_ignore_ascii_case("ttf") || extension.eq_ignore_ascii_case("otf")
+        })
+}
+
+pub(super) fn render_svg_thumbnail(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    max_edge: u32,
+    cancel: &CancelToken,
+) -> Result<(Vec<u8>, u32, u32), crate::ThumbnailError> {
+    let mut bytes = Vec::new();
+    vfs.open_read(path)?
+        .take((MAX_SVG_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    cancel
+        .check()
+        .map_err(|_| crate::ThumbnailError::Cancelled)?;
+    if bytes.len() > MAX_SVG_BYTES {
+        return Err(crate::ThumbnailError::Unsupported);
+    }
+    let source = std::str::from_utf8(&bytes).map_err(|_| crate::ThumbnailError::Unsupported)?;
+    match render(source, max_edge, cancel) {
+        Ok(PreviewPayload::Image {
+            rgba,
+            width,
+            height,
+        }) => Ok((rgba.to_vec(), width, height)),
+        Err(PreviewError::Cancelled) => Err(crate::ThumbnailError::Cancelled),
+        _ => Err(crate::ThumbnailError::Unsupported),
+    }
+}
+
+pub(super) fn render_font_thumbnail(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    max_edge: u32,
+    cancel: &CancelToken,
+) -> Result<(Vec<u8>, u32, u32), crate::ThumbnailError> {
+    let mut bytes = Vec::new();
+    vfs.open_read(path)?
+        .take((MAX_FONT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)?;
+    cancel
+        .check()
+        .map_err(|_| crate::ThumbnailError::Cancelled)?;
+    if bytes.is_empty() || bytes.len() > MAX_FONT_BYTES {
+        return Err(crate::ThumbnailError::Unsupported);
+    }
+    let mut db = usvg::fontdb::Database::new();
+    db.load_font_data(bytes);
+    let family = db
+        .faces()
+        .next()
+        .and_then(|face| face.families.first())
+        .map(|(name, _)| name.clone())
+        .ok_or(crate::ThumbnailError::Unsupported)?;
+    let escaped_family = family
+        .replace('&', "&amp;")
+        .replace('"', "&quot;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;");
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+            <rect width="128" height="128" rx="14" fill="#f7f7f9"/>
+            <text x="64" y="62" text-anchor="middle" font-family="{escaped_family}" font-size="44" fill="#1b1c20">Aa</text>
+            <text x="64" y="102" text-anchor="middle" font-family="{escaped_family}" font-size="22" fill="#525560">Bb 123</text>
+        </svg>"##
+    );
+    let options = usvg::Options {
+        font_family: family,
+        fontdb: Arc::new(db),
+        ..usvg::Options::default()
+    };
+    let tree =
+        usvg::Tree::from_str(&svg, &options).map_err(|_| crate::ThumbnailError::Unsupported)?;
+    let edge = max_edge.clamp(32, 512);
+    let scale = edge as f32 / 128.0;
+    let mut pixmap =
+        tiny_skia::Pixmap::new(edge, edge).ok_or(crate::ThumbnailError::Unsupported)?;
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(scale, scale),
+        &mut pixmap.as_mut(),
+    );
+    cancel
+        .check()
+        .map_err(|_| crate::ThumbnailError::Cancelled)?;
+    let mut rgba = Vec::with_capacity(edge as usize * edge as usize * 4);
+    for pixel in pixmap.pixels() {
+        let color = pixel.demultiply();
+        rgba.extend_from_slice(&[color.red(), color.green(), color.blue(), color.alpha()]);
+    }
+    Ok((rgba, edge, edge))
 }
 
 pub(super) fn load(
@@ -106,7 +206,7 @@ fn render(
     }
     cancel.check().map_err(|_| PreviewError::Cancelled)?;
     Ok(PreviewPayload::Image {
-        rgba,
+        rgba: std::sync::Arc::from(rgba),
         width,
         height,
     })

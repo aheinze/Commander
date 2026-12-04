@@ -44,7 +44,7 @@ pub(super) fn wait(mut check: impl FnMut() -> bool) {
 pub(super) fn button(widget: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> {
     let widget = widget.as_ref();
     if let Some(button) = widget.downcast_ref::<gtk::Button>()
-        && button.label().as_deref() == Some(label)
+        && (button.label().as_deref() == Some(label) || button.widget_name().as_str() == label)
     {
         return Some(button.clone());
     }

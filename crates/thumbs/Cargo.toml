@@ -15,6 +15,7 @@ dualpane-core.workspace = true
 dualpane-vfs.workspace = true
 image.workspace = true
 hayro.workspace = true
+lopdf.workspace = true
 pulldown-cmark.workspace = true
 percent-encoding.workspace = true
 resvg.workspace = true
@@ -24,7 +25,6 @@ thiserror.workspace = true
 zip.workspace = true
 
 [dev-dependencies]
-lopdf.workspace = true
 tempfile.workspace = true
 
 [lints]

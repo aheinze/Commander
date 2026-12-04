@@ -69,39 +69,92 @@ impl AppModel {
 }
 
 fn show_password_dialog(source: VPath, request: Request) {
-    let Some(window) = relm4::main_application().active_window() else {
+    let Some(window) = relm4::main_application()
+        .active_window()
+        .or_else(|| relm4::main_application().windows().first().cloned())
+    else {
         return;
     };
     let (dialog, view) =
-        dialogs::utility_dialog("Unlock Archive", 440, 0, "archive-password-dialog");
+        dialogs::utility_dialog("Unlock Archive", 460, 0, "archive-password-dialog");
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     body.add_css_class("dialog-body");
-    let description = gtk::Label::new(Some(&format!("Enter the password for {source}.")));
-    description.set_xalign(0.0);
-    description.set_wrap(true);
-    description.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    body.append(&description);
+
+    let archive_card = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    archive_card.add_css_class("dialog-card");
+    let icon = gtk::Image::from_icon_name("commander-file-archive-symbolic");
+    icon.set_pixel_size(22);
+    icon.set_valign(gtk::Align::Center);
+    let archive_labels = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    archive_labels.set_hexpand(true);
+    let archive_name = source
+        .file_name()
+        .map_or_else(|| source.to_string(), display_name);
+    let title = gtk::Label::new(Some(&archive_name));
+    title.set_xalign(0.0);
+    title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    title.add_css_class("compare-endpoint-path");
+    let parent_text = source
+        .parent()
+        .map_or_else(|| source.to_string(), |p| p.to_string());
+    let subtitle = gtk::Label::new(Some(&parent_text));
+    subtitle.set_xalign(0.0);
+    subtitle.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+    subtitle.set_tooltip_text(Some(&source.to_string()));
+    subtitle.add_css_class("dialog-hint");
+    archive_labels.append(&title);
+    archive_labels.append(&subtitle);
+    archive_card.append(&icon);
+    archive_card.append(&archive_labels);
+    body.append(&archive_card);
+
     if request.incorrect {
-        let error = gtk::Label::new(Some(
+        body.append(&dialogs::dialog_banner(
+            "commander-triangle-alert-symbolic",
             "The password was not accepted, or the archive is damaged. Try again.",
+            "dialog-banner-error",
         ));
-        error.set_xalign(0.0);
-        error.set_wrap(true);
-        error.add_css_class("error");
-        body.append(&error);
     }
+
     let password = gtk::PasswordEntry::new();
     password.set_show_peek_icon(true);
     password.set_activates_default(true);
     password.set_tooltip_text(Some("Archive password"));
+    if request.incorrect {
+        password.add_css_class("error");
+    }
     body.append(&dialogs::form_row("Password", &password));
+
+    let caps_banner = dialogs::dialog_banner(
+        "commander-triangle-alert-symbolic",
+        "Caps Lock is on.",
+        "dialog-banner-warning",
+    );
+    let caps_locked = || {
+        gdk::Display::default()
+            .and_then(|d| d.default_seat())
+            .and_then(|s| s.keyboard())
+            .is_some_and(|kb| kb.is_caps_locked())
+    };
+    caps_banner.set_visible(caps_locked());
+    body.append(&caps_banner);
+    {
+        let caps_banner = caps_banner.clone();
+        let key_ctrl = gtk::EventControllerKey::new();
+        key_ctrl.connect_key_released(move |_, _, _, _| {
+            caps_banner.set_visible(caps_locked());
+        });
+        password.add_controller(key_ctrl);
+    }
+
     let hint = gtk::Label::new(Some(
-        "Kept in memory for this session. Never saved to settings.",
+        "Kept in memory for this session only. Never saved to settings.",
     ));
     hint.add_css_class("dialog-hint");
     hint.set_xalign(0.0);
     hint.set_wrap(true);
+    hint.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     body.append(&hint);
     root.append(&body);
     let actions = dialogs::dialog_actions();
@@ -114,7 +167,10 @@ fn show_password_dialog(source: VPath, request: Request) {
     password.connect_changed(glib::clone!(
         #[weak]
         unlock,
-        move |password| unlock.set_sensitive(!password.text().is_empty())
+        move |password| {
+            password.remove_css_class("error");
+            unlock.set_sensitive(!password.text().is_empty());
+        }
     ));
     actions.append(&cancel);
     actions.append(&unlock);

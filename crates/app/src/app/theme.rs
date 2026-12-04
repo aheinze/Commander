@@ -102,12 +102,103 @@ const LIGHT_TOKENS: &str = r#"
 @define-color carelo_menu_icon rgba(28, 31, 36, 0.60);
 "#;
 
-/// Semantic status colours retain contrast in the built-in light appearance.
+/// Semantic status colours and soft light-mode elevation cues.
 const LIGHT_FIXES: &str = r#"
-dialog-host > dimming { background: rgba(20, 22, 26, 0.24); }
+dialog-host > dimming { background: rgba(15, 23, 42, 0.24); }
+dialog.floating > sheet {
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: #f4f6f9;
+  box-shadow: 0 22px 54px rgba(15, 23, 42, 0.18), 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+.settings-navigation {
+  background: #eef1f5;
+  border-right: 1px solid rgba(15, 23, 42, 0.06);
+}
+.utility-dialog headerbar {
+  box-shadow: inset 0 -1px 0 rgba(15, 23, 42, 0.06);
+}
+.utility-dialog .dialog-actions {
+  background: rgba(15, 23, 42, 0.03);
+  box-shadow: inset 0 1px 0 rgba(15, 23, 42, 0.06);
+}
+.dialog-card,
+.dialog-card-list,
+.settings-card,
+.search-filters-card,
+.batch-rename-card,
+.compare-route-card,
+.disk-usage-chart-card,
+.power-tools-table-card,
+.tools-dialog .tool-list {
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.045);
+}
+dialog entry,
+dialog passwordentry,
+dialog spinbutton,
+.dialog-form entry,
+.dialog-form passwordentry {
+  background: #f1f3f7;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.07);
+}
+dialog entry:hover,
+dialog passwordentry:hover,
+dialog spinbutton:hover,
+.dialog-form entry:hover,
+.dialog-form passwordentry:hover {
+  background: #ebeff5;
+}
+dialog entry:focus-within,
+dialog passwordentry:focus-within,
+dialog spinbutton:focus-within,
+.dialog-form entry:focus-within,
+.dialog-form passwordentry:focus-within {
+  background: #ffffff;
+  box-shadow: inset 0 0 0 1.5px @carelo_accent, 0 0 0 3px alpha(@carelo_accent, 0.16);
+}
+dialog dropdown > button,
+.dialog-actions button:not(.context-menu-item):not(.suggested-action):not(.destructive-action),
+.utility-dialog .dialog-button:not(.suggested-action):not(.destructive-action),
+.tools-dialog .tool-button:not(.suggested-action):not(.destructive-action),
+.settings-row-action:not(.suggested-action):not(.destructive-action),
+.settings-secondary-button:not(.suggested-action):not(.destructive-action) {
+  background: linear-gradient(to bottom, #ffffff, #f5f7fa);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07), inset 0 0 0 1px rgba(15, 23, 42, 0.08);
+}
+dialog dropdown > button:hover,
+.dialog-actions button:not(.context-menu-item):not(.suggested-action):not(.destructive-action):hover:not(:disabled),
+.utility-dialog .dialog-button:not(.suggested-action):not(.destructive-action):hover:not(:disabled),
+.tools-dialog .tool-button:not(.suggested-action):not(.destructive-action):hover:not(:disabled),
+.settings-row-action:not(.suggested-action):not(.destructive-action):hover,
+.settings-secondary-button:not(.suggested-action):not(.destructive-action):hover {
+  background: linear-gradient(to bottom, #ffffff, #edf0f5);
+}
+.segmented-control {
+  background: rgba(15, 23, 42, 0.06);
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.07);
+}
+.segmented-button:checked {
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.10);
+}
+.shortcut-recorder {
+  background: #ffffff;
+  box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.06), 0 0 0 1px rgba(15, 23, 42, 0.06);
+}
+.remote-empty,
+.remote-error-address {
+  background: rgba(15, 23, 42, 0.045);
+  box-shadow: none;
+}
 .git-pill-modified { color: #995300; }
 .git-pill-untracked { color: #1f7546; }
 .git-pill-conflict { color: #bc3030; }
+.compare-pill-replace, .quick-edit-modified-pill, .dialog-pill-warning { color: #995300; }
+.compare-pill-trash, .power-tools-conflict, .dialog-pill-differ { color: #bc3030; }
+.dialog-pill-match { color: #1f7546; }
+.diff-cell-added { color: #165c37; }
+.diff-cell-removed { color: #9e2626; }
+.diff-cell-changed { color: #8c4d00; }
 "#;
 
 pub(super) fn apply_color_theme(theme: ColorTheme, appearance: AppearanceMode) {

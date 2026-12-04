@@ -38,39 +38,52 @@ pub(super) fn install_shortcuts(
                 let _ = input.send(AppMsg::ExecuteCommand(CommandId::CommandPalette));
                 return glib::Propagation::Stop;
             }
+            let entry_focused = palette_entry.has_focus()
+                || palette_entry
+                    .root()
+                    .and_then(|r| r.focus())
+                    .is_some_and(|w| w.is_ancestor(&palette_entry));
+            let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
             let message = match key {
                 gdk::Key::Escape => {
                     palette_input_active.set(false);
                     Some(AppMsg::ClosePalette)
                 }
-                gdk::Key::BackSpace => Some(AppMsg::SetPaletteQuery(palette_delete_backward(
-                    &palette_entry,
-                ))),
                 gdk::Key::Up | gdk::Key::KP_Up => Some(AppMsg::MovePaletteSelection(-1)),
                 gdk::Key::Down | gdk::Key::KP_Down => Some(AppMsg::MovePaletteSelection(1)),
                 gdk::Key::Page_Up | gdk::Key::KP_Page_Up => Some(AppMsg::MovePaletteSelection(-7)),
                 gdk::Key::Page_Down | gdk::Key::KP_Page_Down => {
                     Some(AppMsg::MovePaletteSelection(7))
                 }
-                gdk::Key::Home | gdk::Key::KP_Home => {
+                gdk::Key::Home | gdk::Key::KP_Home if ctrl || !entry_focused => {
                     Some(AppMsg::MovePaletteSelectionToEnd(false))
                 }
-                gdk::Key::End | gdk::Key::KP_End => Some(AppMsg::MovePaletteSelectionToEnd(true)),
+                gdk::Key::End | gdk::Key::KP_End if ctrl || !entry_focused => {
+                    Some(AppMsg::MovePaletteSelectionToEnd(true))
+                }
                 gdk::Key::Return | gdk::Key::KP_Enter => {
                     let _ = input.send(AppMsg::SetPaletteQuery(palette_entry.text().to_string()));
                     Some(AppMsg::ActivatePaletteSelection)
                 }
-                _ if !modifiers.intersects(
-                    gdk::ModifierType::CONTROL_MASK
-                        | gdk::ModifierType::ALT_MASK
-                        | gdk::ModifierType::SUPER_MASK
-                        | gdk::ModifierType::META_MASK,
-                ) =>
+                gdk::Key::BackSpace if !entry_focused && !ctrl => {
+                    palette_entry.grab_focus();
+                    Some(AppMsg::SetPaletteQuery(palette_delete_backward(
+                        &palette_entry,
+                    )))
+                }
+                _ if !entry_focused
+                    && !modifiers.intersects(
+                        gdk::ModifierType::CONTROL_MASK
+                            | gdk::ModifierType::ALT_MASK
+                            | gdk::ModifierType::SUPER_MASK
+                            | gdk::ModifierType::META_MASK,
+                    ) =>
                 {
                     key.to_unicode().and_then(|character| {
                         if character.is_control() {
                             return None;
                         }
+                        palette_entry.grab_focus();
                         Some(AppMsg::SetPaletteQuery(palette_insert_character(
                             &palette_entry,
                             character,

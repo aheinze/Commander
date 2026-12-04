@@ -5,6 +5,7 @@ mod archive;
 mod cli;
 mod commands;
 mod features;
+mod file_manager_dbus;
 mod gvfs_fs;
 mod history_store;
 mod icons;
@@ -27,6 +28,7 @@ use cli::ParseOutcome;
 use session::SessionWorker;
 
 pub(crate) const APP_NAME: &str = "Commander";
+pub(crate) const APP_ID: &str = "com.agentejo.Commander";
 
 fn main() {
     if let Err(error) = run() {
@@ -49,6 +51,28 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         ParseOutcome::Run(options) => options,
     };
+    if !options.new_window
+        && !options.benchmark_mode
+        && !options.quit_after_first_paint
+        && !options.profile_startup
+    {
+        let mut folders = Vec::new();
+        if let Some(left) = &options.left
+            && options.reveal_left.is_none()
+        {
+            folders.push(left.clone());
+        }
+        if let Some(right) = &options.right {
+            folders.push(right.clone());
+        }
+        folders.extend(options.extra_folders.iter().cloned());
+        if file_manager_dbus::try_forward_to_running_instance(
+            &folders,
+            options.reveal_left.as_ref(),
+        ) {
+            return Ok(());
+        }
+    }
     setup_tracing(options.profile_startup)?;
     let (session_worker, startup) = SessionWorker::start()?;
     tracing::info!(
@@ -61,7 +85,13 @@ fn run() -> Result<(), Box<dyn Error>> {
             .next()
             .unwrap_or_else(|| "commander".to_owned()),
     ];
-    RelmApp::new("org.example.Dualpane")
+    let flags = if options.new_window {
+        relm4::gtk::gio::ApplicationFlags::NON_UNIQUE
+    } else {
+        relm4::gtk::gio::ApplicationFlags::empty()
+    };
+    let application = relm4::adw::Application::new(Some(APP_ID), flags);
+    RelmApp::from_app(application)
         .with_args(gtk_args)
         .run::<AppModel>(AppInit {
             options,

@@ -1,27 +1,154 @@
-//! Command-palette matching.
+//! Command-palette matching and relevance ranking.
 
 use super::*;
 
 pub(super) fn matching_commands(query: &str) -> Vec<&'static CommandDefinition> {
-    COMMANDS
+    let mut scored: Vec<(i32, usize, &'static CommandDefinition)> = COMMANDS
         .iter()
-        .filter(|definition| {
-            definition.available
-                && palette_query_matches(query, &[definition.label, definition.id.as_str()])
+        .enumerate()
+        .filter_map(|(index, definition)| {
+            if !definition.available {
+                return None;
+            }
+            let score = palette_match_score(query, &[definition.label, definition.id.as_str()])?;
+            Some((score, index, definition))
         })
-        .collect()
+        .collect();
+    if !query.trim().is_empty() {
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    }
+    scored.into_iter().map(|(_, _, def)| def).collect()
 }
 
 pub(super) fn palette_query_matches(query: &str, candidates: &[&str]) -> bool {
-    let candidates = candidates
-        .iter()
-        .map(|candidate| candidate.to_lowercase())
-        .collect::<Vec<_>>();
-    query
-        .trim()
+    palette_match_score(query, candidates).is_some()
+}
+
+/// Scores how well `query` matches `candidates`, returning `None` if any query
+/// token fails to match. Higher scores rank exact, prefix, word-boundary,
+/// substring, and acronym/fuzzy matches in that order.
+pub(super) fn palette_match_score(query: &str, candidates: &[&str]) -> Option<i32> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Some(0);
+    }
+    let lowered: Vec<String> = candidates.iter().map(|c| c.to_lowercase()).collect();
+    let terms: Vec<String> = trimmed
         .to_lowercase()
         .split_whitespace()
-        .all(|term| candidates.iter().any(|candidate| candidate.contains(term)))
+        .map(str::to_owned)
+        .collect();
+    let mut total = 0_i32;
+    for term in &terms {
+        let mut best: Option<i32> = None;
+        for (cand_idx, candidate) in lowered.iter().enumerate() {
+            if let Some(mut score) = score_term(term, candidate, terms.len() == 1) {
+                // Favor primary label matches (index 0) over secondary keywords/IDs.
+                if cand_idx == 0 {
+                    score += 80;
+                }
+                best = Some(best.map_or(score, |prev| prev.max(score)));
+            }
+        }
+        total += best?;
+    }
+    // Bonus when the full query matches a candidate directly as a prefix/substring.
+    let full = trimmed.to_lowercase();
+    if let Some(primary) = lowered.first() {
+        if *primary == full {
+            total += 400;
+        } else if primary.starts_with(&full) {
+            total += 220;
+        } else if primary.contains(&full) {
+            total += 90;
+        }
+        // Gentle tie-breaker favoring concise labels.
+        total -= (primary.chars().count().min(60) as i32) / 2;
+    }
+    Some(total)
+}
+
+fn is_word_boundary(prev: Option<char>) -> bool {
+    matches!(prev, None | Some(' ' | '-' | '_' | '/' | '·' | ':' | '.'))
+}
+
+fn score_term(term: &str, candidate: &str, allow_fuzzy: bool) -> Option<i32> {
+    if candidate == term {
+        return Some(1000);
+    }
+    if candidate.starts_with(term) {
+        return Some(750);
+    }
+    if let Some(pos) = candidate.find(term) {
+        let prev = candidate[..pos].chars().next_back();
+        if is_word_boundary(prev) {
+            return Some(560 - (pos.min(80) as i32));
+        }
+        return Some(340 - (pos.min(80) as i32));
+    }
+    if !allow_fuzzy || term.chars().count() < 2 {
+        return None;
+    }
+    score_acronym_or_fuzzy(term, candidate)
+}
+
+/// Matches either word-initial acronyms (e.g. `"br"` -> `"batch rename"`) or
+/// tight ordered character subsequences.
+fn score_acronym_or_fuzzy(term: &str, candidate: &str) -> Option<i32> {
+    let term_chars: Vec<char> = term.chars().collect();
+    let cand_chars: Vec<char> = candidate.chars().collect();
+
+    // First try pure word-initial acronym matching.
+    let initials: Vec<char> = cand_chars
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &ch)| {
+            let prev = i.checked_sub(1).map(|p| cand_chars[p]);
+            is_word_boundary(prev).then_some(ch)
+        })
+        .collect();
+    if initials.len() >= term_chars.len() {
+        let mut t = 0;
+        for &init in &initials {
+            if init == term_chars[t] {
+                t += 1;
+                if t == term_chars.len() {
+                    return Some(280);
+                }
+            }
+        }
+    }
+
+    // Fallback: tight ordered subsequence where matched span is compact.
+    let mut t = 0;
+    let mut first_idx = None;
+    let mut boundary_hits = 0_i32;
+    let mut consecutive_hits = 0_i32;
+    let mut prev_match: Option<usize> = None;
+    for (i, &ch) in cand_chars.iter().enumerate() {
+        if ch == term_chars[t] {
+            if first_idx.is_none() {
+                first_idx = Some(i);
+            }
+            let prev = i.checked_sub(1).map(|p| cand_chars[p]);
+            if is_word_boundary(prev) {
+                boundary_hits += 1;
+            }
+            if prev_match.is_some_and(|p| p + 1 == i) {
+                consecutive_hits += 1;
+            }
+            prev_match = Some(i);
+            t += 1;
+            if t == term_chars.len() {
+                let span = i - first_idx.unwrap() + 1;
+                if span <= term_chars.len().saturating_mul(2) + 2 {
+                    return Some(160 + boundary_hits * 20 + consecutive_hits * 15 - (span as i32));
+                }
+                return None;
+            }
+        }
+    }
+    None
 }
 
 #[cfg(test)]
@@ -39,6 +166,18 @@ mod tests {
             commands
                 .iter()
                 .any(|command| command.id == CommandId::FocusFiles)
+        );
+    }
+
+    #[test]
+    fn command_palette_ranks_prefix_and_supports_acronym_fuzzy_matches() {
+        let commands = matching_commands("ren");
+        assert_eq!(commands.first().map(|c| c.id), Some(CommandId::Rename));
+
+        let fuzzy = matching_commands("br");
+        assert!(
+            fuzzy.iter().any(|c| c.id == CommandId::BatchRename),
+            "Acronym 'br' should match Batch Rename"
         );
     }
 }

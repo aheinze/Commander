@@ -476,24 +476,28 @@ continues automatically when enough space is available. Failed or unsupported
 checks keep the job paused with an explanation. **Resume anyway** overrides the
 estimate; **Cancel** stops the job without starting the pending copy.
 
-Undo uses the actual transfer outputs, including Keep Both, overwrites, and directory
-merges. Original overwritten items are retained beside their destinations under hidden
-`.commander-undo-…` names. Undo checks identity, size, and modification times and refuses
-outputs with unexpected edits or new children. Copy redo restores the copied data from
-Trash, even if its source changed. On remote storage (GVfs, including SFTP), which has
-no Trash, undoing a copy deletes its verified, unchanged copies instead and puts any
-replaced originals back; redo is then unavailable, also for operations undone before
-it. The copies are first renamed aside and deleted entry by entry only after the
-originals are back, so files that appear in them meanwhile are kept. Remote checks
-compare type, size and modification time, because GVfs assigns new inode numbers when
-it remounts. Retained backups are deleted once their entry leaves the history (after
-100 newer operations, or when a transfer without undo clears it), and right away for
-completed transfers that have no undo entry. A transfer that skipped everything leaves
-the history as it was. A backup is only deleted while it is unchanged and its original
-path is occupied; one left as the only copy by an interrupted undo stays. Undo/redo history is saved across restarts; emptying
-Trash or removing retained backups can make a history entry unavailable. Archive
-updates also participate in this history; archive undo/redo verifies whole-file
-SHA-256 digests and retains both versions instead of using Trash.
+Undo uses the actual transfer outputs, including Keep Both, local overwrites, and directory
+merges. On local storage, original overwritten items are retained beside their destinations
+under hidden `.commander-undo-…` names. Undo checks identity, size, and modification times
+and refuses outputs with unexpected edits or new children. Copy redo restores the copied
+data from Trash, even if its source changed. On remote storage (GVfs, including SFTP),
+which has no Trash, undoing a non-overwriting copy or folder merge deletes its verified,
+unchanged copies instead; redo is then unavailable, also for operations undone before it.
+The copies are first renamed aside and deleted entry by entry, so files that appear in them
+meanwhile are kept. Overwriting files on remote storage still uses temporary
+`.commander-undo-…` backups during the transfer so failed or interrupted jobs remain
+recoverable in Recovery, but removes those remote backups immediately once the transfer
+succeeds and does not retain the overwrite in Undo history, avoiding lingering hidden files
+on servers. Remote checks compare type, size and modification time, because GVfs assigns
+new inode numbers when it remounts. Retained local backups are deleted once their entry
+leaves the history (after 100 newer operations, or when a transfer without undo clears it),
+and right away for completed transfers that have no undo entry. A transfer that skipped
+everything leaves the history as it was. A backup is only deleted while it is unchanged and
+its original path is occupied; one left as the only copy by an interrupted undo stays.
+Undo/redo history is saved across restarts; emptying Trash or removing retained backups can
+make a history entry unavailable. Archive updates also participate in this history; archive
+undo/redo verifies whole-file SHA-256 digests and retains both versions instead of using
+Trash.
 
 **Secure delete…** in the file context menu's **More actions** performs a best-effort
 overwrite of selected regular local files on Linux. It is also in the command palette

@@ -128,6 +128,42 @@ pub(super) fn build_sidebar(
         place_group.content.append(&button);
     }
 
+    if let Some(trash_dir) = crate::features::trash::trash_files_dir() {
+        let trash_button = sidebar_button("Trash", "commander-trash-symbolic");
+        trash_button.set_tooltip_text(Some("Browse, restore, or empty trashed files"));
+        {
+            let input = sender.input_sender().clone();
+            trash_button.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::OpenTrash);
+            });
+        }
+        {
+            let (menu, actions) = menus::new(&trash_button, "Trash");
+            let input = sender.input_sender();
+            menus::message(
+                &menu,
+                &actions,
+                "Open Trash",
+                "commander-trash-symbolic",
+                input,
+                || AppMsg::OpenTrash,
+            );
+            menus::separator(&actions);
+            let empty = menus::message(
+                &menu,
+                &actions,
+                "Empty Trash…",
+                "commander-x-symbolic",
+                input,
+                || AppMsg::ConfirmEmptyTrash,
+            );
+            empty.add_css_class("destructive-action");
+            menus::install(&trash_button, &menu);
+        }
+        places.push((trash_dir, trash_button.clone()));
+        place_group.content.append(&trash_button);
+    }
+
     let focus_target = place_group.toggle.clone().upcast();
     groups.push(place_group);
     let favorite_group = sidebar_section(
@@ -201,6 +237,62 @@ pub(super) fn build_sidebar(
     let workspaces = workspace_group.content.clone();
     workspace_group.append_to(&body);
     groups.push(workspace_group);
+
+    let tags_group = sidebar_section("tags", "Tags", None, collapsed, sender);
+    for (color, label) in [
+        ("red", "Red"),
+        ("orange", "Orange"),
+        ("yellow", "Yellow"),
+        ("green", "Green"),
+        ("blue", "Blue"),
+        ("purple", "Purple"),
+    ] {
+        let button = gtk::Button::new();
+        button.add_css_class("flat");
+        button.add_css_class("sidebar-row");
+        button.set_halign(gtk::Align::Fill);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 9);
+        let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        dot.add_css_class("sidebar-tag-dot");
+        dot.add_css_class(&format!("tag-swatch-{color}"));
+        dot.set_size_request(14, 14);
+        dot.set_halign(gtk::Align::Center);
+        dot.set_valign(gtk::Align::Center);
+        let text = gtk::Label::new(Some(label));
+        text.set_xalign(0.0);
+        text.set_hexpand(true);
+        text.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.set_max_width_chars(SIDEBAR_LABEL_WIDTH_CHARS);
+        text.set_single_line_mode(true);
+        row.append(&dot);
+        row.append(&text);
+        button.set_child(Some(&row));
+        button.update_property(&[gtk::accessible::Property::Label(label)]);
+        button.set_tooltip_text(Some(&format!("Show all {label}-tagged items")));
+        {
+            let input = sender.input_sender().clone();
+            let color_click = color.to_owned();
+            button.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::BrowseTag(color_click.clone()));
+            });
+        }
+        {
+            let (menu, actions) = menus::new(&button, label);
+            let color_menu = color.to_owned();
+            menus::message(
+                &menu,
+                &actions,
+                &format!("Show {label}-tagged items"),
+                "commander-search-symbolic",
+                sender.input_sender(),
+                move || AppMsg::BrowseTag(color_menu.clone()),
+            );
+            menus::install(&button, &menu);
+        }
+        tags_group.content.append(&button);
+    }
+    tags_group.append_to(&body);
+    groups.push(tags_group);
 
     let recent_group = sidebar_section("recent", "Recent", None, collapsed, sender);
     let recent = recent_group.content.clone();
@@ -301,46 +393,15 @@ pub(super) fn sidebar_button(label: &str, icon: &str) -> gtk::Button {
     button
 }
 
-/// The close, minimize, and maximize controls. The sidebar hosts one set; the
-/// top bar shows another whenever the sidebar is hidden, so the window can
-/// always be managed from the same corner.
-pub(super) fn window_controls(window: &adw::ApplicationWindow) -> gtk::Box {
-    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+/// Native GTK window controls (close, minimize, maximize). Using
+/// `gtk::WindowControls` ensures system themes and extensions (such as
+/// Adwaita, Papirus, Breeze, or Kiwi traffic-light CSS) style the buttons
+/// natively. The sidebar hosts one set; the top bar shows another whenever the
+/// sidebar is hidden.
+pub(super) fn window_controls(_window: &adw::ApplicationWindow) -> gtk::WindowControls {
+    let controls = gtk::WindowControls::new(gtk::PackType::Start);
+    controls.set_decoration_layout(Some("close,minimize,maximize:"));
     controls.add_css_class("window-controls");
     controls.set_valign(gtk::Align::Center);
-    let close = chrome::close_button();
-    controls.append(&close);
-    let minimize = gtk::Button::from_icon_name("commander-minus-symbolic");
-    let maximize = gtk::Button::from_icon_name("commander-square-symbolic");
-    for (button, class, tooltip) in [
-        (&minimize, "window-minimize", "Minimize"),
-        (&maximize, "window-maximize", "Maximize"),
-    ] {
-        button.add_css_class("window-action");
-        button.add_css_class(class);
-        button.set_tooltip_text(Some(tooltip));
-        button.update_property(&[gtk::accessible::Property::Label(tooltip)]);
-        button.set_size_request(24, 24);
-        button.set_valign(gtk::Align::Center);
-        controls.append(button);
-    }
-    {
-        let window = window.clone();
-        close.connect_clicked(move |_| window.close());
-    }
-    {
-        let window = window.clone();
-        minimize.connect_clicked(move |_| window.minimize());
-    }
-    {
-        let window = window.clone();
-        maximize.connect_clicked(move |_| {
-            if window.is_maximized() {
-                window.unmaximize();
-            } else {
-                window.maximize();
-            }
-        });
-    }
     controls
 }

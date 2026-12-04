@@ -846,6 +846,89 @@ fn transfers_that_changed_nothing_keep_history() {
 }
 
 #[test]
+fn remote_overwrites_are_not_recorded_for_undo() {
+    let fixture = tempdir().unwrap();
+    let local_file = fixture.path().join("file.txt");
+    fs::write(&local_file, b"data").unwrap();
+    let metadata = LocalFs.stat(&path(&local_file), false).unwrap();
+
+    let remote_dir = gtk::glib::user_runtime_dir().join("gvfs/sftp:host=example/project");
+    let remote_original = path(remote_dir.join("file.txt"));
+    let remote_backup = path(remote_dir.join(".commander-undo-1-0"));
+    let remote_record = TransferRecord {
+        source: path(&local_file),
+        destination: remote_original.clone(),
+        metadata: metadata.clone(),
+        created: false,
+        source_removed: false,
+        fingerprint: None,
+    };
+    let backup = dualpane_engine::journal::BackupRecord {
+        original: remote_original,
+        backup: remote_backup,
+        metadata: metadata.clone(),
+    };
+
+    // Overwriting on remote storage invalidates history rather than leaving
+    // `.commander-undo-…` backups on the server.
+    assert!(matches!(
+        classify_transfer(
+            JobKind::Copy,
+            vec![remote_record.clone()],
+            vec![backup.clone()]
+        ),
+        TransferHistory::Invalidate
+    ));
+    let mut moved_record = remote_record;
+    moved_record.source_removed = true;
+    assert!(matches!(
+        classify_transfer(JobKind::Move, vec![moved_record], vec![backup]),
+        TransferHistory::Invalidate
+    ));
+
+    // Merging new files into an existing remote folder (no overwrites) stays undoable.
+    let mut remote_dir_meta = metadata.clone();
+    remote_dir_meta.kind = EntryKind::Directory;
+    let new_remote_file = path(remote_dir.join("fresh.txt"));
+    assert!(matches!(
+        classify_transfer(
+            JobKind::Copy,
+            vec![
+                TransferRecord {
+                    source: path(fixture.path()),
+                    destination: path(&remote_dir),
+                    metadata: remote_dir_meta,
+                    created: false,
+                    source_removed: false,
+                    fingerprint: None,
+                },
+                TransferRecord {
+                    source: path(&local_file),
+                    destination: new_remote_file,
+                    metadata,
+                    created: true,
+                    source_removed: false,
+                    fingerprint: None,
+                },
+            ],
+            Vec::new(),
+        ),
+        TransferHistory::Record(_)
+    ));
+
+    // Local backups are unaffected by `discard_remote_backups`.
+    let local_backup = path(fixture.path().join(".commander-undo-1-0"));
+    fs::write(local_backup.as_path(), b"old").unwrap();
+    let local_record = dualpane_engine::journal::BackupRecord {
+        original: path(&local_file),
+        backup: local_backup.clone(),
+        metadata: LocalFs.stat(&local_backup, false).unwrap(),
+    };
+    assert!(!discard_remote_backups(&LocalFs, &[local_record]));
+    assert!(local_backup.as_path().exists());
+}
+
+#[test]
 fn discarding_backups_removes_only_unchanged_commander_backups() {
     let fixture = tempdir().unwrap();
     let source = fixture.path().join("source");

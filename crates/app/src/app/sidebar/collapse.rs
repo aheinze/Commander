@@ -101,7 +101,7 @@ impl CollapsibleGroup {
     pub fn append_to(&self, parent: &gtk::Box) {
         if matches!(
             self.key.as_str(),
-            "favorites" | "devices" | "remotes" | "workspaces" | "recent"
+            "favorites" | "devices" | "remotes" | "workspaces" | "tags" | "recent"
         ) {
             let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
             card.add_css_class("sidebar-section-card");

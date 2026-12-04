@@ -181,24 +181,7 @@ impl AppModel {
                     return;
                 };
                 let paths = operation_paths(hits);
-                let names = paths
-                    .iter()
-                    .take(5)
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                let body = format!(
-                    "Permanently delete {} selected {}? This action cannot be undone.\n\n{names}{}",
-                    paths.len(),
-                    if paths.len() == 1 { "item" } else { "items" },
-                    if paths.len() > 5 { "\n…" } else { "" },
-                );
-                let dialog = AlertSheet::new(Some("Delete Permanently?"), Some(&body));
-                dialog.add_response("cancel", "Cancel");
-                dialog.add_response("delete", "Delete");
-                dialog.set_close_response("cancel");
-                dialog.set_default_response(Some("cancel"));
-                dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+                let dialog = dialogs::build_permanent_delete_sheet(&paths, false);
                 let input = sender.input_sender().clone();
                 dialog.connect_response(Some("delete"), move |_, _| {
                     let _ = input.send(AppMsg::SearchDeleteConfirmed(request.clone()));

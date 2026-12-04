@@ -35,6 +35,11 @@ pub(super) fn sections(
                         "commander-file-plus-symbolic",
                         CommandId::NewFile,
                     ),
+                    action(
+                        "New from template…",
+                        "commander-files-symbolic",
+                        CommandId::NewFromTemplate,
+                    ),
                 ],
             ),
             (
@@ -59,14 +64,51 @@ pub(super) fn sections(
                         CommandId::CopyDirectoryPath,
                     ),
                     action(
+                        "Open in terminal",
+                        "commander-terminal-symbolic",
+                        CommandId::ToggleTerminal,
+                    ),
+                    action(
                         "Refresh folder",
                         "commander-refresh-cw-symbolic",
                         CommandId::Refresh,
                     ),
                 ],
             ),
+            (
+                false,
+                vec![
+                    action(
+                        "Select all",
+                        "commander-check-symbolic",
+                        CommandId::SelectAll,
+                    ),
+                    action(
+                        "Toggle hidden files",
+                        "commander-eye-symbolic",
+                        CommandId::ToggleHidden,
+                    ),
+                ],
+            ),
         ];
     };
+    if crate::features::trash::is_in_trash(path) {
+        groups.push((
+            false,
+            vec![
+                action(
+                    "Restore from Trash",
+                    "commander-undo-2-symbolic",
+                    CommandId::RestoreFromTrash,
+                ),
+                action(
+                    "Empty Trash…",
+                    "commander-trash-symbolic",
+                    CommandId::EmptyTrash,
+                ),
+            ],
+        ));
+    }
     if selected == 1 {
         let archive = !kind.is_directory() && is_archive_path(path);
         let mut open = vec![action(
@@ -154,7 +196,7 @@ pub(super) fn sections(
         )],
     ));
 
-    let mut location = vec![action(
+    let mut contextual = vec![action(
         if selected > 1 {
             "Copy paths"
         } else {
@@ -163,6 +205,30 @@ pub(super) fn sections(
         "commander-copy-symbolic",
         CommandId::CopyPath,
     )];
+    if selected == 1 && *kind == EntryKind::File && is_archive_path(path) {
+        contextual.push(action(
+            "Extract archive",
+            "commander-archive-symbolic",
+            CommandId::ExtractArchive,
+        ));
+    }
+    if selected == 1 && *kind == EntryKind::Symlink {
+        contextual.push(action(
+            "Edit symlink target…",
+            "commander-file-pen-line-symbolic",
+            CommandId::EditSymlinkTarget,
+        ));
+    }
+    if selected == 1 && kind.is_directory() {
+        contextual.push(action(
+            "Open in terminal",
+            "commander-terminal-symbolic",
+            CommandId::ToggleTerminal,
+        ));
+    }
+    groups.push((false, contextual));
+
+    let mut location = Vec::new();
     if selected == 1 {
         location.push(action(
             "Open in other pane",
@@ -181,6 +247,11 @@ pub(super) fn sections(
                 CommandId::QuickLook,
             ));
         }
+        location.push(action(
+            "Inspector",
+            "commander-info-symbolic",
+            CommandId::TogglePreview,
+        ));
     }
     groups.push((true, location));
     let mut tools = Vec::new();
@@ -190,6 +261,11 @@ pub(super) fn sections(
                 "Edit file",
                 "commander-file-pen-line-symbolic",
                 CommandId::EditFile,
+            ));
+            tools.push(action(
+                "Quick edit…",
+                "commander-pencil-symbolic",
+                CommandId::QuickEdit,
             ));
             tools.push(action(
                 "Verify checksum…",
@@ -217,6 +293,25 @@ pub(super) fn sections(
             }
         }
         tools.push(action(
+            "Create symbolic link…",
+            "commander-file-symlink-symbolic",
+            CommandId::CreateSymlink,
+        ));
+        if *kind == EntryKind::File {
+            tools.push(action(
+                "Create hard link…",
+                "commander-file-symlink-symbolic",
+                CommandId::CreateHardlink,
+            ));
+        }
+        if kind.is_directory() {
+            tools.push(action(
+                "Analyze disk usage…",
+                "commander-file-chart-pie-symbolic",
+                CommandId::AnalyzeDiskUsage,
+            ));
+        }
+        tools.push(action(
             "Permissions…",
             "commander-key-round-symbolic",
             CommandId::Permissions,
@@ -240,18 +335,11 @@ pub(super) fn sections(
         ));
     }
     groups.push((true, tools));
-    let mut archives = vec![action(
+    let archives = vec![action(
         "Create archive…",
         "commander-archive-symbolic",
         CommandId::CreateArchive,
     )];
-    if selected == 1 && *kind == EntryKind::File && is_archive_path(path) {
-        archives.push(action(
-            "Extract archive",
-            "commander-archive-symbolic",
-            CommandId::ExtractArchive,
-        ));
-    }
     groups.push((true, archives));
     let mut destructive = vec![action(
         "Delete permanently…",
@@ -308,11 +396,49 @@ fn action_sections(
     groups
 }
 
+fn is_quick_strip_command(command: CommandId) -> bool {
+    matches!(
+        command,
+        CommandId::Cut
+            | CommandId::CopyClipboard
+            | CommandId::Paste
+            | CommandId::Rename
+            | CommandId::BatchRename
+            | CommandId::Trash
+    )
+}
+
+fn quick_short_label(command: CommandId) -> &'static str {
+    match command {
+        CommandId::Cut => "Cut",
+        CommandId::CopyClipboard => "Copy",
+        CommandId::Paste => "Paste",
+        CommandId::Rename | CommandId::BatchRename => "Rename",
+        CommandId::Trash => "Trash",
+        _ => "",
+    }
+}
+
+fn secondary_heading_for(actions: &[Action]) -> Option<&'static str> {
+    let first = actions.first()?;
+    match first.command {
+        CommandId::OpenOtherPane
+        | CommandId::Reveal
+        | CommandId::QuickLook
+        | CommandId::TogglePreview => Some("Location"),
+        CommandId::CreateArchive | CommandId::ExtractArchive => Some("Archives"),
+        CommandId::DeletePermanent | CommandId::SecureDelete => Some("Danger"),
+        _ => Some("Tools"),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn build_menu(
     parent: &gtk::Widget,
     context: Context,
     target: Option<&(VPath, EntryKind)>,
     selected: usize,
+    active_tag: Option<&str>,
     keymap: &Keymap,
     tools: &[CustomToolSession],
     input: &relm4::Sender<AppMsg>,
@@ -324,8 +450,19 @@ pub(super) fn build_menu(
     popover.set_has_arrow(false);
     popover.set_parent(parent);
     let shell = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let title = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let title = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     title.add_css_class("context-menu-title");
+    let header_icon = gtk::Image::new();
+    header_icon.set_pixel_size(16);
+    header_icon.add_css_class("context-menu-header-icon");
+    if selected > 1 {
+        header_icon.set_icon_name(Some("commander-files-symbolic"));
+    } else if let Some((path, kind)) = target {
+        crate::icons::set_file_icon(&header_icon, *kind, path.file_name().unwrap_or_default());
+    } else {
+        header_icon.set_icon_name(Some("commander-folder-symbolic"));
+    }
+    title.append(&header_icon);
     let text = if selected > 1 {
         format!("{selected} items selected")
     } else {
@@ -338,21 +475,33 @@ pub(super) fn build_menu(
     title_label.set_xalign(0.0);
     title_label.set_hexpand(true);
     title_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-    title_label.set_max_width_chars(28);
+    title_label.set_max_width_chars(24);
     title_label.set_tooltip_text(Some(&text));
     title.append(&title_label);
-    let kind = gtk::Label::new(Some(if selected > 1 {
-        "Selection"
-    } else if target.is_none_or(|(_, kind)| kind.is_directory()) {
-        "Folder"
+    let badge_text = if selected > 1 {
+        format!("{selected} items")
+    } else if let Some((path, kind)) = target {
+        match *kind {
+            EntryKind::Directory => "Folder".to_owned(),
+            EntryKind::Symlink => "Symlink".to_owned(),
+            EntryKind::File if is_archive_path(path) => "Archive".to_owned(),
+            EntryKind::File => path
+                .as_path()
+                .extension()
+                .and_then(OsStr::to_str)
+                .filter(|ext| !ext.is_empty() && ext.len() <= 6)
+                .map_or_else(|| "File".to_owned(), str::to_uppercase),
+            _ => "Item".to_owned(),
+        }
     } else {
-        "File"
-    }));
-    kind.add_css_class("dim-label");
+        "Folder".to_owned()
+    };
+    let kind = gtk::Label::new(Some(&badge_text));
+    kind.add_css_class("context-menu-badge");
     title.append(&kind);
     shell.append(&title);
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search all actions…"));
+    search.set_placeholder_text(Some("Search actions…"));
     search.update_property(&[gtk::accessible::Property::Label(
         "Search all context menu actions",
     )]);
@@ -372,31 +521,48 @@ pub(super) fn build_menu(
     let mut secondary = Vec::new();
     let clipboard = parent.clipboard();
     let mut paste_buttons = Vec::new();
+    let mut quick_rows: Vec<(gtk::Button, String)> = Vec::new();
     let sections = sections(target, selected);
     let policy = action_policy::Context {
         items: selected,
         ..context.actions
     };
     let sections = action_sections(sections, policy);
+
+    let quick_strip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    quick_strip.add_css_class("context-quick-actions");
+    quick_strip.set_homogeneous(true);
+    let quick_separator = gtk::Separator::new(gtk::Orientation::Horizontal);
+    quick_separator.add_css_class("context-menu-separator");
+    actions.append(&quick_strip);
+    actions.append(&quick_separator);
+
     for (more, section) in sections {
         if section.is_empty() {
             continue;
         }
-        let rows = section
-            .into_iter()
-            .map(|spec| {
-                let decision = policy.action(spec.command);
-                let bindings = keymap.binding_label(spec.command);
-                let shortcut = bindings.split(" / ").next().unwrap_or_default();
-                let row = if spec.command == CommandId::Paste
+        let heading = more.then(|| secondary_heading_for(&section)).flatten();
+        let mut rows = Vec::new();
+        for spec in section {
+            let decision = policy.action(spec.command);
+            let bindings = keymap.binding_label(spec.command);
+            let shortcut = bindings.split(" / ").next().unwrap_or_default();
+            let destructive = matches!(
+                spec.command,
+                CommandId::DeletePermanent | CommandId::SecureDelete | CommandId::Trash
+            );
+            let use_quick_strip = target.is_some() && !more && is_quick_strip_command(spec.command);
+            let row = if use_quick_strip {
+                let button = context_menu_quick_button(
+                    spec.label,
+                    quick_short_label(spec.command),
+                    spec.icon,
+                    destructive,
+                );
+                if spec.command == CommandId::Paste
                     && let Some((destination, _)) = target
                 {
                     let destination = destination.clone();
-                    let button = context_menu_item_button(
-                        spec.label,
-                        spec.icon,
-                        (!shortcut.is_empty()).then_some(shortcut),
-                    );
                     let input = input.clone();
                     let weak = popover.downgrade();
                     button.connect_clicked(move |_| {
@@ -407,35 +573,71 @@ pub(super) fn build_menu(
                     });
                     (button, format!("{} paste", spec.label).to_lowercase())
                 } else {
-                    context_menu_command_row(
-                        spec.label,
-                        spec.icon,
-                        shortcut,
-                        spec.command,
-                        matches!(
-                            spec.command,
-                            CommandId::DeletePermanent | CommandId::SecureDelete | CommandId::Trash
-                        ),
-                        input,
-                        &popover,
+                    let input = input.clone();
+                    let weak = popover.downgrade();
+                    let command = spec.command;
+                    button.connect_clicked(move |_| {
+                        let _ = input.send(AppMsg::ExecuteCommand(command));
+                        if let Some(popover) = weak.upgrade() {
+                            popover.popdown();
+                        }
+                    });
+                    (
+                        button,
+                        format!("{} {shortcut} {}", spec.label, spec.command.as_str())
+                            .to_lowercase(),
                     )
-                };
-                row.0.set_sensitive(decision.enabled());
-                if let Some(reason) = decision.reason {
-                    row.0.set_tooltip_text(Some(reason));
                 }
-                if spec.command == CommandId::Paste && decision.enabled() {
-                    paste_buttons.push(row.0.clone());
-                }
-                if !bindings.is_empty() {
-                    row.0
-                        .set_tooltip_text(Some(&format!("{} · {bindings}", spec.label)));
-                }
-                row
-            })
-            .collect();
-        append_context_menu_group(&actions, &mut groups, rows);
-        secondary.push(more);
+            } else if spec.command == CommandId::Paste
+                && let Some((destination, _)) = target
+            {
+                let destination = destination.clone();
+                let button = context_menu_item_button(
+                    spec.label,
+                    spec.icon,
+                    (!shortcut.is_empty()).then_some(shortcut),
+                );
+                let input = input.clone();
+                let weak = popover.downgrade();
+                button.connect_clicked(move |_| {
+                    let _ = input.send(AppMsg::PasteInto(pane, destination.clone()));
+                    if let Some(popover) = weak.upgrade() {
+                        popover.popdown();
+                    }
+                });
+                (button, format!("{} paste", spec.label).to_lowercase())
+            } else {
+                context_menu_command_row(
+                    spec.label,
+                    spec.icon,
+                    shortcut,
+                    spec.command,
+                    destructive,
+                    input,
+                    &popover,
+                )
+            };
+            row.0.set_sensitive(decision.enabled());
+            if let Some(reason) = decision.reason {
+                row.0.set_tooltip_text(Some(reason));
+            } else if !bindings.is_empty() {
+                row.0
+                    .set_tooltip_text(Some(&format!("{} · {bindings}", spec.label)));
+            }
+            if spec.command == CommandId::Paste && decision.enabled() {
+                paste_buttons.push(row.0.clone());
+            }
+            if use_quick_strip {
+                quick_strip.append(&row.0);
+                quick_rows.push(row);
+            } else {
+                rows.push(row);
+            }
+        }
+        if !rows.is_empty() {
+            append_context_menu_group(&actions, &mut groups, heading, rows);
+            secondary.push(more);
+        }
     }
     if policy.custom_tool_reason().is_none()
         && let Some((path, kind)) = target
@@ -447,11 +649,11 @@ pub(super) fn build_menu(
             .map(|(index, tool)| context_menu_tool_row(&tool.name, index, input, &popover))
             .collect();
         if !rows.is_empty() {
-            append_context_menu_group(&actions, &mut groups, rows);
+            append_context_menu_group(&actions, &mut groups, Some("Custom tools"), rows);
             secondary.push(true);
         }
     }
-    let tags = target.map(|_| context_menu_tag_row(input, &popover));
+    let tags = target.map(|_| context_menu_tag_row(active_tag, input, &popover));
     if let Some(tags) = &tags {
         actions.append(tags);
     }
@@ -474,7 +676,7 @@ pub(super) fn build_menu(
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .overlay_scrolling(false)
         .propagate_natural_height(true)
-        .max_content_height((height - 150).clamp(140, 460))
+        .max_content_height((height - 150).clamp(160, 500))
         .child(&actions)
         .build();
     shell.append(&scroll);
@@ -483,6 +685,9 @@ pub(super) fn build_menu(
         popover: popover.downgrade(),
         search,
         back,
+        quick_strip,
+        quick_separator,
+        quick_rows,
         groups,
         secondary,
         more: Cell::new(false),
@@ -581,6 +786,9 @@ struct MenuContent {
     popover: glib::WeakRef<gtk::Popover>,
     search: gtk::SearchEntry,
     back: gtk::Button,
+    quick_strip: gtk::Box,
+    quick_separator: gtk::Separator,
+    quick_rows: Vec<(gtk::Button, String)>,
     groups: Vec<ContextMenuFilterGroup>,
     secondary: Vec<bool>,
     more: Cell<bool>,
@@ -593,16 +801,35 @@ struct MenuContent {
 impl MenuContent {
     fn filter(&self) {
         let query = self.search.text();
-        let searching = !query.trim().is_empty();
+        let trimmed = query.trim().to_lowercase();
+        let searching = !trimmed.is_empty();
+        let mut quick_visible = false;
+        for (button, searchable) in &self.quick_rows {
+            let matches = !self.more.get()
+                && (!searching
+                    || trimmed
+                        .split_whitespace()
+                        .all(|term| searchable.contains(term)));
+            button.set_visible(matches);
+            quick_visible |= matches;
+        }
+        self.quick_strip.set_visible(quick_visible);
+
         filter_context_menu(&query, &self.groups);
-        let mut found = false;
+        let mut found_group = false;
         for (group, secondary) in self.groups.iter().zip(&self.secondary) {
             let visible =
                 group.container.get_visible() && (searching || *secondary == self.more.get());
             group.container.set_visible(visible);
-            group.separator.set_visible(visible && found);
-            found |= visible;
+            if let Some(heading) = &group.heading {
+                heading.set_visible(visible);
+            }
+            group.separator.set_visible(visible && found_group);
+            found_group |= visible;
         }
+        self.quick_separator
+            .set_visible(quick_visible && found_group);
+        let mut found = quick_visible || found_group;
         if let Some(tags) = &self.tags {
             let mut visible = false;
             let mut child = tags.first_child();
@@ -616,7 +843,7 @@ impl MenuContent {
                                 &[button.tooltip_text().as_deref().unwrap_or_default()],
                             )
                     } else {
-                        self.more.get()
+                        !self.more.get()
                     };
                     button.set_visible(matches);
                     visible |= matches;
@@ -659,6 +886,14 @@ impl MenuContent {
                         .map(|(button, _)| button.clone()),
                 );
             }
+        }
+        if self.quick_strip.is_visible() {
+            buttons.extend(
+                self.quick_rows
+                    .iter()
+                    .filter(|(button, _)| button.is_visible() && button.is_sensitive())
+                    .map(|(button, _)| button.clone()),
+            );
         }
         if let Some(tags) = &self.tags
             && tags.is_visible()

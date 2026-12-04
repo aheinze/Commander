@@ -95,6 +95,7 @@ fn gtk_layout_restores_two_panels_with_inspector_and_constrains_resizes() {
                 split_position: 905,
                 sidebar_visible: true,
                 preview_visible: true,
+                preview_floating: false,
                 preview_width: 560,
                 window_width: 1767,
                 window_height: 988,
@@ -122,6 +123,40 @@ fn gtk_layout_restores_two_panels_with_inspector_and_constrains_resizes() {
     paned.set_position(chosen);
     settle();
     assert_eq!(paned.position(), chosen);
+    // Double-clicking the middle divider equalizes both file panels even when
+    // GtkPaned's drag gesture cancels the first click and resets n_press to 1.
+    let host = app.widgets().workspace_paned.parent().unwrap();
+    let divider_in_host = paned
+        .compute_point(
+            &host,
+            &gtk::graphene::Point::new(paned.position() as f32, (paned.height() / 2) as f32),
+        )
+        .unwrap();
+    let controllers = host.observe_controllers();
+    let click_controllers: Vec<_> = (0..controllers.n_items())
+        .filter_map(|index| controllers.item(index).and_downcast::<gtk::GestureClick>())
+        .collect();
+    assert!(!click_controllers.is_empty());
+    for _ in 0..2 {
+        for controller in &click_controllers {
+            controller.emit_by_name::<()>(
+                "pressed",
+                &[
+                    &1_i32,
+                    &f64::from(divider_in_host.x()),
+                    &f64::from(divider_in_host.y()),
+                ],
+            );
+        }
+    }
+    settle();
+    let left_w = app.widgets().panes[0].root.width();
+    let right_w = app.widgets().panes[1].root.width();
+    assert!(
+        (left_w - right_w).abs() <= 1,
+        "Double-clicking the divider must equalize pane widths (left={left_w}, right={right_w}, pos={})",
+        paned.position()
+    );
     app.widget().set_default_size(1280, 860);
     settle();
     assert_two_panels(&app);

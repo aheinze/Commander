@@ -1,5 +1,6 @@
 //! Bounded recursive search. Recoverable filesystem errors retain useful results.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 
 use dualpane_core::{CancelToken, EntryKind, VPath};
@@ -27,6 +28,8 @@ pub struct SearchOptions {
     /// Include link entries; directory links are never followed.
     pub include_symlinks: bool,
     pub include_ignored: bool,
+    pub tag: Option<String>,
+    pub tag_map: BTreeMap<String, String>,
 }
 
 impl Default for SearchOptions {
@@ -46,6 +49,8 @@ impl Default for SearchOptions {
             modified_after: None,
             include_symlinks: true,
             include_ignored: false,
+            tag: None,
+            tag_map: BTreeMap::new(),
         }
     }
 }
@@ -99,7 +104,7 @@ pub fn recursive_search(
     cancel: &CancelToken,
 ) -> Result<SearchResults, String> {
     check_cancelled(cancel)?;
-    if options.query.trim().is_empty() {
+    if options.query.trim().is_empty() && options.tag.is_none() {
         return Err("Enter a name, path, or content query".to_owned());
     }
     if options
@@ -173,6 +178,15 @@ pub fn recursive_search(
                 pending.push((path.clone(), depth + 1));
             }
             if options.kind.is_some_and(|kind| kind != entry.kind()) {
+                continue;
+            }
+            if let Some(expected_tag) = options.tag.as_deref()
+                && options
+                    .tag_map
+                    .get(&path.to_storage_string())
+                    .map(String::as_str)
+                    != Some(expected_tag)
+            {
                 continue;
             }
             if options.extension.as_ref().is_some_and(|expected| {
@@ -255,6 +269,34 @@ pub fn recursive_search(
         .hits
         .sort_by(|left, right| left.path.cmp(&right.path));
     Ok(results)
+}
+
+/// Lists all existing items across the filesystem that carry `tag_color`.
+pub fn search_tagged_files(
+    vfs: &dyn Vfs,
+    tags: &BTreeMap<String, String>,
+    tag_color: &str,
+) -> SearchResults {
+    let mut results = SearchResults::default();
+    for (stored_path, color) in tags {
+        if color != tag_color {
+            continue;
+        }
+        let path = VPath::from_storage_string(stored_path);
+        match vfs.stat(&path, false) {
+            Ok(metadata) => results.hits.push(SearchHit {
+                path,
+                kind: metadata.kind,
+                size: metadata.size,
+                content_match: false,
+            }),
+            Err(error) => results.skip(error),
+        }
+    }
+    results
+        .hits
+        .sort_by(|left, right| left.path.cmp(&right.path));
+    results
 }
 
 fn check_cancelled(cancel: &CancelToken) -> Result<(), String> {

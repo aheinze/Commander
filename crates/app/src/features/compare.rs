@@ -669,6 +669,7 @@ fn await_sync_job(
             |error| error.message.clone(),
         ));
     }
+    crate::app::fileops::discard_remote_backups(vfs, &summary.outcome.backups);
     Ok(())
 }
 

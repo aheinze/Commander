@@ -38,6 +38,7 @@ pub struct Bookmark {
 pub struct PdfDocument {
     pub pages: Arc<[PageSize]>,
     pub bookmarks: Arc<[Bookmark]>,
+    pub page_texts: Arc<[String]>,
     requests: Sender<Request>,
 }
 
@@ -73,6 +74,27 @@ pub enum RequestError {
 mod tests;
 
 impl PdfDocument {
+    /// Decrypts a password-protected PDF in memory using pure-Rust `lopdf` and
+    /// opens it for previewing and text search.
+    pub fn load_with_password(
+        bytes: Vec<u8>,
+        password: &str,
+        cancel: &CancelToken,
+    ) -> Result<Self, PreviewError> {
+        cancel.check().map_err(|_| PreviewError::Cancelled)?;
+        let mut doc = lopdf::Document::load_mem(&bytes)
+            .map_err(|error| PreviewError::Pdf(format!("Could not read encrypted PDF: {error}")))?;
+        if doc.is_encrypted() {
+            doc.decrypt(password)
+                .map_err(|error| PreviewError::Pdf(format!("Incorrect PDF password: {error}")))?;
+        }
+        let mut decrypted = Vec::new();
+        doc.save_to(&mut decrypted).map_err(|error| {
+            PreviewError::Pdf(format!("Could not prepare unlocked PDF: {error}"))
+        })?;
+        Self::load(decrypted, cancel)
+    }
+
     pub fn load(bytes: Vec<u8>, cancel: &CancelToken) -> Result<Self, PreviewError> {
         cancel.check().map_err(|_| PreviewError::Cancelled)?;
         let (requests, queue) = bounded::<Request>(4);
@@ -81,6 +103,7 @@ impl PdfDocument {
         std::thread::Builder::new()
             .name("commander-pdf".to_owned())
             .spawn(move || {
+                let texts = extract_page_texts(&bytes);
                 let parsed = Pdf::new(bytes).map_err(|error| format!("{error:?}"));
                 let pdf = match parsed {
                     Ok(pdf) => pdf,
@@ -101,7 +124,12 @@ impl PdfDocument {
                     }
                 };
                 let bookmarks = bookmarks(&pdf);
-                if ready.send(Ok((sizes.clone(), bookmarks))).is_err() {
+                let mut page_texts = texts;
+                page_texts.resize(sizes.len(), String::new());
+                if ready
+                    .send(Ok((sizes.clone(), bookmarks, page_texts)))
+                    .is_err()
+                {
                     return;
                 }
                 // This cache borrows the document and must stay on its worker.
@@ -133,10 +161,11 @@ impl PdfDocument {
         loop {
             cancel.check().map_err(|_| PreviewError::Cancelled)?;
             match metadata.recv_timeout(Duration::from_millis(50)) {
-                Ok(Ok((pages, bookmarks))) => {
+                Ok(Ok((pages, bookmarks, page_texts))) => {
                     return Ok(Self {
                         pages: pages.into(),
                         bookmarks: bookmarks.into(),
+                        page_texts: page_texts.into(),
                         requests,
                     });
                 }
@@ -147,6 +176,26 @@ impl PdfDocument {
                 }
             }
         }
+    }
+
+    /// Returns the extracted plain text of a 0-based page, if available.
+    #[must_use]
+    pub fn page_text(&self, index: usize) -> &str {
+        self.page_texts.get(index).map_or("", String::as_str)
+    }
+
+    /// Searches extracted text case-insensitively and returns matching 0-based page indices.
+    #[must_use]
+    pub fn search_pages(&self, query: &str) -> Vec<usize> {
+        let needle = query.trim().to_lowercase();
+        if needle.is_empty() {
+            return Vec::new();
+        }
+        self.page_texts
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, text)| text.to_lowercase().contains(&needle).then_some(idx))
+            .collect()
     }
 
     /// Non-blocking submission. A full queue can be retried on the next UI frame.
@@ -173,6 +222,37 @@ impl PdfDocument {
                 }
             })
     }
+}
+
+fn extract_page_texts(bytes: &[u8]) -> Vec<String> {
+    let Ok(doc) = lopdf::Document::load_mem(bytes) else {
+        return Vec::new();
+    };
+    let pages = doc.get_pages();
+    let count = pages.len().min(MAX_PAGES);
+    let mut texts = Vec::with_capacity(count);
+    for page_num in 1..=u32::try_from(count).unwrap_or(0) {
+        let text = doc.extract_text(&[page_num]).unwrap_or_default();
+        texts.push(text);
+    }
+    texts
+}
+
+/// Renders page 0 of a PDF into a bounded RGBA thumbnail on the calling worker thread.
+pub fn render_first_page_thumbnail(
+    bytes: Vec<u8>,
+    max_edge: u32,
+    cancel: &CancelToken,
+) -> Result<Raster, String> {
+    cancel.check().map_err(|_| "Cancelled".to_owned())?;
+    let pdf = Pdf::new(bytes).map_err(|error| format!("{error:?}"))?;
+    cancel.check().map_err(|_| "Cancelled".to_owned())?;
+    let sizes = page_sizes(&pdf)?;
+    let first = *sizes.first().ok_or("PDF has no pages")?;
+    let target = max_edge.clamp(32, 512) as f32;
+    let scale = (target / first.width.max(first.height)).clamp(MIN_SCALE, MAX_SCALE);
+    let cache = hayro::RenderCache::new();
+    render(&pdf, &cache, &sizes, 0, scale)
 }
 
 fn page_sizes(pdf: &Pdf) -> Result<Vec<PageSize>, String> {

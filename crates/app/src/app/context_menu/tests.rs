@@ -764,7 +764,9 @@ fn visible_button(popover: &gtk::Popover, label: &str) -> Option<gtk::Button> {
             return None;
         }
         if let Some(button) = widget.downcast_ref::<gtk::Button>()
-            && button_label(button).as_deref() == Some(label)
+            && (button_label(button).as_deref() == Some(label)
+                || (button.has_css_class("context-quick-action")
+                    && button.widget_name().as_str() == label))
         {
             return Some(button.clone());
         }

@@ -385,10 +385,27 @@ fn search_key(app: &relm4::Controller<AppModel>, key: gdk::Key, modifiers: gdk::
 }
 
 fn search_button(widget: &impl IsA<gtk::Widget>, label: &str) -> gtk::Button {
+    fn has_label(widget: &gtk::Widget, target: &str) -> bool {
+        if widget
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|text| text.text() == target)
+        {
+            return true;
+        }
+        let mut child = widget.first_child();
+        while let Some(current) = child {
+            if has_label(&current, target) {
+                return true;
+            }
+            child = current.next_sibling();
+        }
+        false
+    }
     fn find(widget: &gtk::Widget, label: &str) -> Option<gtk::Button> {
         if let Some(button) = widget.downcast_ref::<gtk::Button>()
             && (button.label().as_deref() == Some(label)
-                || button.tooltip_text().as_deref() == Some(label))
+                || button.tooltip_text().as_deref() == Some(label)
+                || button.child().is_some_and(|child| has_label(&child, label)))
         {
             return Some(button.clone());
         }
@@ -494,6 +511,58 @@ fn gtk_search_actionable_results_keep_targets_and_refresh_after_changes() {
         [alpha.clone(), beta.clone()].into_iter().collect()
     );
     snapshot_search(&app, "search-actions-selected-dark");
+    {
+        fn find_widget(
+            widget: &gtk::Widget,
+            predicate: &impl Fn(&gtk::Widget) -> bool,
+        ) -> Option<gtk::Widget> {
+            if predicate(widget) {
+                return Some(widget.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(current) = child {
+                if let Some(found) = find_widget(&current, predicate) {
+                    return Some(found);
+                }
+                child = current.next_sibling();
+            }
+            None
+        }
+        let dialog_root: gtk::Widget = app.widgets().search.dialog.clone().upcast();
+        let filters_chip = find_widget(&dialog_root, &|w| w.has_css_class("search-chip-filters"))
+            .unwrap()
+            .downcast::<gtk::ToggleButton>()
+            .unwrap();
+        let reset_button = find_widget(&dialog_root, &|w| w.has_css_class("search-filters-reset"))
+            .unwrap()
+            .downcast::<gtk::Button>()
+            .unwrap();
+        let ext_entry = find_widget(&dialog_root, &|w| {
+            w.downcast_ref::<gtk::Entry>()
+                .is_some_and(|e| e.placeholder_text().as_deref() == Some("e.g. rs, pdf"))
+        })
+        .unwrap()
+        .downcast::<gtk::Entry>()
+        .unwrap();
+        filters_chip.set_active(true);
+        assert!(!reset_button.is_sensitive());
+        ext_entry.set_text("rs");
+        assert!(filters_chip.has_css_class("has-active-filters"));
+        assert!(reset_button.is_sensitive());
+        wait_until(|| {
+            let revealer = find_widget(&dialog_root, &|w| w.is::<gtk::Revealer>())
+                .unwrap()
+                .downcast::<gtk::Revealer>()
+                .unwrap();
+            revealer.is_child_revealed()
+        });
+        snapshot_search(&app, "search-filters-open-dark");
+        reset_button.emit_clicked();
+        assert!(!filters_chip.has_css_class("has-active-filters"));
+        assert!(!reset_button.is_sensitive());
+        assert!(ext_entry.text().is_empty());
+        filters_chip.set_active(false);
+    }
 
     // The desktop clipboard contains both paths, even across different parents.
     search_key(&app, gdk::Key::c, gdk::ModifierType::CONTROL_MASK);

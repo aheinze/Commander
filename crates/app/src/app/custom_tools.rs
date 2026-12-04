@@ -29,14 +29,18 @@ pub(super) fn show(
 ) {
     let (dialog, manager) = build(tools, input);
     dialog.present(Some(parent));
-    manager.add_empty.grab_focus();
+    if manager.tools.borrow().is_empty() {
+        manager.add_empty.grab_focus();
+    } else {
+        manager.add.grab_focus();
+    }
 }
 
 struct Field {
     root: gtk::Box,
     content: gtk::Box,
     entry: gtk::Entry,
-    error: notifications::Feedback,
+    error: gtk::Label,
 }
 
 impl Field {
@@ -47,8 +51,10 @@ impl Field {
         entry.set_width_chars(1);
         entry.set_placeholder_text(Some(placeholder));
         entry.update_property(&[gtk::accessible::Property::Label(title)]);
-        let error = notifications::Feedback::default();
+        let error = text("", "tool-field-error");
+        error.set_visible(false);
         content.append(&entry);
+        content.append(&error);
         let root = form_row(title, &content);
         root.add_css_class("tool-form-row");
         if let Some(label) = root.first_child() {
@@ -65,29 +71,33 @@ impl Field {
 
     fn set_error(&self, error: Option<&str>) {
         if let Some(error) = error {
-            self.error.error(error);
-        } else {
-            self.error.clear();
-        }
-        if error.is_some() {
+            self.error.set_label(error);
+            self.error.set_visible(true);
             self.entry.add_css_class("error");
+            self.entry.set_tooltip_text(Some(error));
         } else {
+            self.error.set_label("");
+            self.error.set_visible(false);
             self.entry.remove_css_class("error");
+            self.entry.set_tooltip_text(None);
         }
     }
 }
 
 struct Manager {
     dialog: glib::WeakRef<adw::Dialog>,
+    back: gtk::Button,
     stack: gtk::Stack,
     list: gtk::ListBox,
     empty: gtk::Box,
     toolbar: gtk::Box,
     count: gtk::Label,
+    add: gtk::Button,
     add_empty: gtk::Button,
+    done: gtk::Button,
     undo_notice: RefCell<Option<adw::Toast>>,
     tools: RefCell<Vec<CustomToolSession>>,
-    removed: RefCell<Option<(usize, CustomToolSession)>>,
+    removed: RefCell<Vec<(usize, CustomToolSession)>>,
     editing: Cell<Option<usize>>,
     original: RefCell<Option<CustomToolSession>>,
     attempted: Cell<bool>,
@@ -107,7 +117,23 @@ fn build(
     tools: Vec<CustomToolSession>,
     input: relm4::Sender<AppMsg>,
 ) -> (adw::Dialog, Rc<Manager>) {
-    let (dialog, view) = utility_dialog("Context Menu Tools", 600, 540, "tools-dialog");
+    let dialog = adw::Dialog::builder()
+        .title("Context Menu Tools")
+        .content_width(600)
+        .content_height(560)
+        .presentation_mode(adw::DialogPresentationMode::Floating)
+        .build();
+    dialog.add_css_class("utility-dialog");
+    dialog.add_css_class("tools-dialog");
+    let view = adw::ToolbarView::new();
+    let header = chrome::dialog_header(&dialog);
+    let back = icon_button("commander-chevron-left-symbolic", "Back to actions");
+    back.add_css_class("flat");
+    back.set_visible(false);
+    header.pack_start(&back);
+    view.add_top_bar(&header);
+    dialog.set_child(Some(&notifications::wrap(&view)));
+
     let stack = gtk::Stack::new();
     stack.set_hhomogeneous(false);
     stack.set_vhomogeneous(false);
@@ -116,7 +142,7 @@ fn build(
     view.set_content(Some(&stack));
 
     let page = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
     body.add_css_class("dialog-body");
     body.set_vexpand(true);
     body.append(&text(
@@ -124,7 +150,7 @@ fn build(
         "dialog-hint",
     ));
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    toolbar.set_margin_top(4);
+    toolbar.set_margin_top(2);
     let count = text("", "tool-caption");
     count.set_hexpand(true);
     let add = gtk::Button::with_label("Add action");
@@ -140,7 +166,6 @@ fn build(
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .overlay_scrolling(false)
         .vexpand(true)
         .child(&list)
         .build();
@@ -187,11 +212,17 @@ fn build(
     let editor = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let form = gtk::Box::new(gtk::Orientation::Vertical, 12);
     form.add_css_class("dialog-body");
+
+    let details_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    details_card.add_css_class("dialog-card");
+    let details_eyebrow = text("Action Details", "dialog-eyebrow");
+    details_eyebrow.set_margin_top(0);
+    details_card.append(&details_eyebrow);
     let name = Field::new("Name", "e.g. Open in image editor");
-    form.append(&name.root);
+    details_card.append(&name.root);
     let command = Field::new("Command", "e.g. gimp %paths%");
     command.entry.add_css_class("monospace");
-    form.append(&command.root);
+    details_card.append(&command.root);
     let insert = gtk::MenuButton::builder()
         .label("Insert placeholder")
         .build();
@@ -225,20 +256,28 @@ fn build(
         .child(&example)
         .build();
     command.content.append(&preview);
+    form.append(&details_card);
 
+    let scope_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    scope_card.add_css_class("dialog-card");
+    let scope_eyebrow = text("Availability", "dialog-eyebrow");
+    scope_eyebrow.set_margin_top(0);
+    scope_card.append(&scope_eyebrow);
     let target = gtk::DropDown::from_strings(&TARGETS);
     target.update_property(&[gtk::accessible::Property::Label("Show for")]);
     let target_row = form_row("Show for", &target);
     target_row.add_css_class("tool-form-row");
-    form.append(&target_row);
+    scope_card.append(&target_row);
     let extensions = Field::new("File types", "All file types");
     extensions.content.append(&text(
         "Optional. Separate extensions with commas, e.g. png, jpg.",
         "tool-caption",
     ));
-    form.append(&extensions.root);
+    scope_card.append(&extensions.root);
     let enabled = gtk::CheckButton::with_label("Show this action in the context menu");
-    form.append(&form_row("", &enabled));
+    scope_card.append(&enabled);
+    form.append(&scope_card);
+
     let tips = text(
         "Use an app name or executable path, followed by its arguments. Quote paths containing spaces. Commands run directly; use sh -c if you need shell features such as pipes or redirects.",
         "tool-caption",
@@ -247,11 +286,10 @@ fn build(
         .label("Command tips")
         .child(&tips)
         .build();
-    form.append(&form_row("", &help));
+    form.append(&help);
     let form_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .overlay_scrolling(false)
         .vexpand(true)
         .child(&form)
         .build();
@@ -267,15 +305,18 @@ fn build(
 
     let manager = Rc::new(Manager {
         dialog: dialog.downgrade(),
+        back,
         stack,
         list,
         empty,
         toolbar,
         count,
+        add,
         add_empty,
+        done,
         undo_notice: RefCell::new(None),
         tools: RefCell::new(tools),
-        removed: RefCell::new(None),
+        removed: RefCell::new(Vec::new()),
         editing: Cell::new(None),
         original: RefCell::new(None),
         attempted: Cell::new(false),
@@ -290,7 +331,7 @@ fn build(
         save,
         input,
     });
-    for button in [&add, &manager.add_empty] {
+    for button in [&manager.add, &manager.add_empty] {
         let weak = Rc::downgrade(&manager);
         button.connect_clicked(move |_| {
             if let Some(manager) = weak.upgrade() {
@@ -298,8 +339,16 @@ fn build(
             }
         });
     }
+    {
+        let weak = Rc::downgrade(&manager);
+        manager.back.connect_clicked(move |_| {
+            if let Some(manager) = weak.upgrade() {
+                manager.leave_editor(false);
+            }
+        });
+    }
     let weak = dialog.downgrade();
-    done.connect_clicked(move |_| {
+    manager.done.connect_clicked(move |_| {
         if let Some(dialog) = weak.upgrade() {
             dialog.close();
         }
@@ -387,30 +436,38 @@ impl Manager {
             },
             tools.iter().filter(|tool| tool.enabled).count()
         ));
+        let len = tools.len();
         for (index, tool) in tools.iter().enumerate() {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.add_css_class("tool-row");
+            if !tool.enabled {
+                row.add_css_class("tool-row-disabled");
+            }
             let details = gtk::Box::new(gtk::Orientation::Vertical, 3);
             details.set_hexpand(true);
+            let title_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let title = text(&tool.name, "tool-row-title");
             title.set_wrap(false);
             title.set_ellipsize(gtk::pango::EllipsizeMode::End);
             title.set_tooltip_text(Some(&tool.name));
-            details.append(&title);
             let scope = match tool.applies_to.as_str() {
                 "files" => "Files",
                 "folders" => "Folders",
-                _ => "Files and folders",
+                _ => "Files & folders",
             };
-            let scope = if tool.applies_to != "folders" && !tool.extensions.is_empty() {
+            let scope_text = if tool.applies_to != "folders" && !tool.extensions.is_empty() {
                 format!("{scope} · {}", tool.extensions)
             } else {
                 scope.to_owned()
             };
-            let subtitle = text(&scope, "tool-caption");
-            subtitle.set_wrap(false);
-            subtitle.set_ellipsize(gtk::pango::EllipsizeMode::End);
-            details.append(&subtitle);
+            let scope_pill = gtk::Label::new(Some(&scope_text));
+            scope_pill.add_css_class("dialog-pill");
+            scope_pill.add_css_class("dialog-pill-muted");
+            scope_pill.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            scope_pill.set_valign(gtk::Align::Center);
+            title_line.append(&title);
+            title_line.append(&scope_pill);
+            details.append(&title_line);
             let command = text(&tool.command, "tool-row-command");
             command.set_wrap(false);
             command.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -426,9 +483,16 @@ impl Manager {
             ))]);
             enabled.set_tooltip_text(Some("Show in context menu"));
             let weak = Rc::downgrade(self);
+            let row_for_switch = row.clone();
             enabled.connect_active_notify(move |enabled| {
                 if let Some(manager) = weak.upgrade() {
-                    manager.tools.borrow_mut()[index].enabled = enabled.is_active();
+                    let is_active = enabled.is_active();
+                    manager.tools.borrow_mut()[index].enabled = is_active;
+                    if is_active {
+                        row_for_switch.remove_css_class("tool-row-disabled");
+                    } else {
+                        row_for_switch.add_css_class("tool-row-disabled");
+                    }
                     manager.publish();
                     let tools = manager.tools.borrow();
                     manager.count.set_label(&format!(
@@ -444,6 +508,26 @@ impl Manager {
                 }
             });
             row.append(&enabled);
+            if len > 1 {
+                let up = icon_button(
+                    "commander-arrow-up-symbolic",
+                    &format!("Move {} up", tool.name),
+                );
+                up.add_css_class("flat");
+                up.set_valign(gtk::Align::Center);
+                up.set_sensitive(index > 0);
+                let weak = Rc::downgrade(self);
+                up.connect_clicked(move |_| {
+                    if let Some(manager) = weak.upgrade()
+                        && index > 0
+                    {
+                        manager.tools.borrow_mut().swap(index - 1, index);
+                        manager.publish();
+                        manager.render();
+                    }
+                });
+                row.append(&up);
+            }
             let edit = icon_button(
                 "commander-file-pen-line-symbolic",
                 &format!("Edit {}", tool.name),
@@ -468,7 +552,7 @@ impl Manager {
                     if let Some(previous) = manager.undo_notice.borrow_mut().take() {
                         previous.dismiss();
                     }
-                    *manager.removed.borrow_mut() = Some((index, tool));
+                    manager.removed.borrow_mut().push((index, tool));
                     manager.publish();
                     manager.render();
                     let weak = Rc::downgrade(&manager);
@@ -478,7 +562,7 @@ impl Manager {
                         "Undo",
                         move || {
                             if let Some(manager) = weak.upgrade() {
-                                let removed = manager.removed.borrow_mut().take();
+                                let removed = manager.removed.borrow_mut().pop();
                                 if let Some((index, tool)) = removed {
                                     let index = index.min(manager.tools.borrow().len());
                                     manager.tools.borrow_mut().insert(index, tool);
@@ -520,12 +604,14 @@ impl Manager {
             "Add action"
         });
         self.stack.set_visible_child_name("editor");
+        self.back.set_visible(true);
         if let Some(dialog) = self.dialog.upgrade() {
             dialog.set_title(if index.is_some() {
                 "Edit Custom Action"
             } else {
                 "Add Custom Action"
             });
+            dialog.set_default_widget(Some(&self.save));
             dialog.set_can_close(false);
         }
         self.name.entry.grab_focus();
@@ -611,12 +697,20 @@ impl Manager {
 
     fn show_list(&self) {
         self.stack.set_visible_child_name("list");
+        self.back.set_visible(false);
         if let Some(dialog) = self.dialog.upgrade() {
             dialog.set_can_close(true);
             dialog.set_title("Context Menu Tools");
+            dialog.set_default_widget(Some(&self.done));
         }
-        if let Some(row) = self.list.last_child() {
+        if let Some(index) = self.editing.get()
+            && let Some(row) = self.list.row_at_index(i32::try_from(index).unwrap_or(-1))
+        {
             row.child_focus(gtk::DirectionType::TabForward);
+        } else if let Some(row) = self.list.last_child() {
+            row.child_focus(gtk::DirectionType::TabForward);
+        } else {
+            self.add_empty.grab_focus();
         }
     }
 
@@ -642,6 +736,7 @@ impl Manager {
         confirm.add_response("discard", "Discard changes");
         confirm.set_close_response("keep");
         confirm.set_default_response(Some("keep"));
+        confirm.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
         let weak = Rc::downgrade(self);
         confirm.connect_response(Some("discard"), move |_, _| {
             if let Some(manager) = weak.upgrade() {

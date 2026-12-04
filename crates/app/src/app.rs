@@ -24,9 +24,11 @@ mod component;
 mod context_menu;
 mod devices;
 mod dialogs;
+mod disk_usage_view;
+mod editor_view;
 #[cfg(test)]
 mod favorites_tests;
-mod fileops;
+pub(crate) mod fileops;
 #[cfg(test)]
 mod history_tests;
 mod job_view;
@@ -57,6 +59,7 @@ mod power_tools;
 mod preview;
 mod recovery;
 mod remote;
+mod s3_view;
 mod search_actions;
 mod search_view;
 mod secure_delete;
@@ -151,7 +154,7 @@ use self::dialogs::{
     show_save_workspace_dialog, show_shortcut_reference, show_update_workspace_dialog,
 };
 use self::fileops::{apply_history, batch_rename, common_parent, set_mode_tree};
-use self::palette::{matching_commands, palette_query_matches};
+use self::palette::{matching_commands, palette_match_score, palette_query_matches};
 use self::pane_view::{PaneWidgets, ScrollMetrics, install_file_drop_target};
 use self::preview::{PreviewWidgets, QuickLookWidgets, git_info_for_path, measure_folder_paths};
 use self::remote::{forget_remote_password, show_remote_dialog};
@@ -439,6 +442,7 @@ struct PreviewState {
     content: Option<Preview>,
     error: Option<String>,
     loading: bool,
+    image_cache: VecDeque<Preview>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -597,6 +601,7 @@ impl PreviewState {
             content: None,
             error: None,
             loading: false,
+            image_cache: VecDeque::new(),
         }
     }
 
@@ -951,6 +956,8 @@ struct PaneState {
     revision: u64,
     metadata_revision: u64,
     selection_revision: u64,
+    tree_expansion: crate::features::list_tree::TreeExpansionState,
+    tree_revision: u64,
     selection_size: FolderMeasureState,
     selection_size_stamp: Option<[u64; 4]>,
     tabs_revision: u64,
@@ -985,6 +992,7 @@ struct PaneState {
     miller_columns: Vec<MillerColumnState>,
     miller_focus: Option<(VPath, EntryKind)>,
     miller_active_column: Option<VPath>,
+    miller_enter_pending: Option<VPath>,
     miller_generation: u64,
     miller_revision: u64,
     miller_cancel: Option<CancelToken>,
@@ -1041,6 +1049,8 @@ impl PaneState {
             revision: 0,
             metadata_revision: 0,
             selection_revision: 0,
+            tree_expansion: crate::features::list_tree::TreeExpansionState::default(),
+            tree_revision: 0,
             selection_size: FolderMeasureState::new(),
             selection_size_stamp: None,
             tabs_revision: 0,
@@ -1075,6 +1085,7 @@ impl PaneState {
             miller_columns: Vec::new(),
             miller_focus: None,
             miller_active_column: None,
+            miller_enter_pending: None,
             miller_generation: 0,
             miller_revision: 0,
             miller_cancel: None,
@@ -1143,6 +1154,149 @@ impl PaneState {
         self.workers = active;
     }
 
+    pub(super) fn uses_tree_rows(&self) -> bool {
+        self.view_mode == PaneViewMode::List && !self.tree_expansion.is_empty()
+    }
+
+    pub(super) fn clear_tree_expansion(&mut self) {
+        if !self.tree_expansion.is_empty() {
+            self.tree_expansion.clear();
+            self.tree_revision = self.tree_revision.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn display_row_count(&self) -> usize {
+        let Some(listing) = self.active().listing.as_ref() else {
+            return 0;
+        };
+        if !self.uses_tree_rows() {
+            return listing.len();
+        }
+        crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion).len()
+    }
+
+    pub(super) fn display_row_info(
+        &self,
+        row: u32,
+    ) -> Option<crate::features::list_tree::ResolvedRow> {
+        let listing = self.active().listing.as_ref()?;
+        if !self.uses_tree_rows() {
+            let source_index = listing.source_index_at_row(row as usize)?;
+            let entry = listing.entry(source_index)?;
+            return Some(crate::features::list_tree::ResolvedRow {
+                path: listing.parent().join_name(entry.name()),
+                name: entry.name().to_os_string(),
+                kind: entry.kind(),
+                key: SelectionKey::for_entry(listing.parent(), entry),
+                source_index: Some(source_index),
+                metadata: listing.metadata(source_index).cloned(),
+            });
+        }
+        let rows = crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion);
+        let item = rows.get(row as usize)?;
+        crate::features::list_tree::resolve_tree_row(listing, item)
+    }
+
+    pub(super) fn all_display_rows(&self) -> Vec<crate::features::list_tree::ResolvedRow> {
+        let Some(listing) = self.active().listing.as_ref() else {
+            return Vec::new();
+        };
+        if !self.uses_tree_rows() {
+            return (0..listing.len())
+                .filter_map(|pos| {
+                    let source_index = listing.source_index_at_row(pos)?;
+                    let entry = listing.entry(source_index)?;
+                    Some(crate::features::list_tree::ResolvedRow {
+                        path: listing.parent().join_name(entry.name()),
+                        name: entry.name().to_os_string(),
+                        kind: entry.kind(),
+                        key: SelectionKey::for_entry(listing.parent(), entry),
+                        source_index: Some(source_index),
+                        metadata: listing.metadata(source_index).cloned(),
+                    })
+                })
+                .collect();
+        }
+        let rows = crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion);
+        rows.iter()
+            .filter_map(|row| crate::features::list_tree::resolve_tree_row(listing, row))
+            .collect()
+    }
+
+    pub(super) fn find_display_row_by_path(&self, path: &VPath) -> Option<(u32, SelectionKey)> {
+        let listing = self.active().listing.as_ref()?;
+        if !self.uses_tree_rows() {
+            return listing.rows().enumerate().find_map(|(row, entry)| {
+                let entry_path = listing.parent().join_name(entry.name());
+                (entry_path == *path)
+                    .then(|| (row as u32, SelectionKey::for_entry(listing.parent(), entry)))
+            });
+        }
+        let rows = crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion);
+        rows.iter().enumerate().find_map(|(index, row)| {
+            let resolved = crate::features::list_tree::resolve_tree_row(listing, row)?;
+            (resolved.path == *path).then_some((index as u32, resolved.key))
+        })
+    }
+
+    pub(super) fn find_display_row_by_key(&self, key: &SelectionKey) -> Option<u32> {
+        let listing = self.active().listing.as_ref()?;
+        if !self.uses_tree_rows() {
+            return listing.rows().enumerate().find_map(|(row, entry)| {
+                (SelectionKey::for_entry(listing.parent(), entry) == *key).then_some(row as u32)
+            });
+        }
+        let rows = crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion);
+        rows.iter().enumerate().find_map(|(index, row)| {
+            let resolved = crate::features::list_tree::resolve_tree_row(listing, row)?;
+            (resolved.key == *key).then_some(index as u32)
+        })
+    }
+
+    pub(super) fn root_row_for_display_row(&self, display_row: u32) -> Option<u32> {
+        let listing = self.active().listing.as_ref()?;
+        if !self.uses_tree_rows() {
+            return (display_row as usize)
+                .lt(&listing.len())
+                .then_some(display_row);
+        }
+        let rows = crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion);
+        match rows.get(display_row as usize)? {
+            crate::features::list_tree::TreeRow::Root { source_index, .. } => (0..listing.len())
+                .position(|pos| listing.source_index_at_row(pos) == Some(*source_index))
+                .and_then(|pos| u32::try_from(pos).ok()),
+            crate::features::list_tree::TreeRow::Child { .. } => None,
+        }
+    }
+
+    pub(super) fn clamp_cursor_and_prune_selection(&mut self) {
+        let count = self.display_row_count();
+        self.cursor_row = if count == 0 {
+            0
+        } else {
+            self.cursor_row
+                .min(u32::try_from(count - 1).unwrap_or(u32::MAX))
+        };
+        if !self.selection.is_empty() {
+            let available: std::collections::BTreeSet<_> = self
+                .all_display_rows()
+                .into_iter()
+                .map(|row| row.key)
+                .filter(|key| self.selection.contains(key))
+                .collect();
+            let previous = self.selection.len();
+            self.selection.retain_available(&available);
+            if self.selection.len() != previous {
+                self.selection_revision = self.selection_revision.wrapping_add(1);
+            }
+        }
+        if let Some(anchor) = self.range_anchor
+            && (count == 0 || anchor as usize >= count)
+        {
+            self.range_anchor = None;
+        }
+    }
+
     fn reset_directory_view(&mut self) {
         self.pending_reveal = None;
         self.filter_generation = self.filter_generation.wrapping_add(1);
@@ -1157,9 +1311,11 @@ impl PaneState {
         self.typeahead_updated = None;
         self.glob_open = false;
         self.glob_query.clear();
+        self.clear_tree_expansion();
         self.miller_columns.clear();
         self.miller_focus = None;
         self.miller_active_column = None;
+        self.miller_enter_pending = None;
         self.miller_revision = self.miller_revision.wrapping_add(1);
         self.restore_navigation();
     }
@@ -1274,6 +1430,7 @@ pub struct AppModel {
     sidebar_visible: bool,
     collapsed_sidebar_groups: BTreeSet<String>,
     preview_visible: bool,
+    preview_floating: bool,
     preview_width: i32,
     quick_look_open: bool,
     inspector_page: InspectorPage,
@@ -1307,9 +1464,14 @@ pub struct AppModel {
     custom_tools_revision: u64,
     tags: BTreeMap<String, String>,
     tags_revision: u64,
+    list_columns: crate::session::ListColumnSettings,
+    folder_sizes: HashMap<VPath, u64>,
+    folder_sizes_revision: u64,
+    folder_sizes_cancel: Option<dualpane_engine::JobControl>,
     palette_open: bool,
     palette_query: String,
     palette_selection: usize,
+    recent_palette_commands: Vec<CommandId>,
     focus_location_epoch: u64,
     focus_sidebar_epoch: u64,
     focus_inspector_epoch: u64,
@@ -1370,6 +1532,8 @@ pub struct AppModel {
     thumbnail_revision: u64,
     thumbnail_event: Option<ThumbnailUiEvent>,
     aux_workers: Vec<JoinHandle<()>>,
+    _file_manager_dbus: Option<crate::file_manager_dbus::FileManagerDbus>,
+    present_window_epoch: u64,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1400,6 +1564,7 @@ struct PaletteItem {
 #[derive(Debug)]
 pub struct FinishedOperation {
     pub backups: Vec<dualpane_engine::journal::BackupRecord>,
+    pub remote_backups_discarded: bool,
     pub completed_items: u64,
     pub id: JobId,
     pub source_pane: PaneId,
@@ -1483,6 +1648,7 @@ pub enum AppMsg {
     ToggleSortDirection(PaneId),
     ToggleHiddenActive,
     TogglePreview,
+    ToggleInspectorFloat,
     ToggleQuickLook,
     OpenSearch(bool),
     CloseSearch,
@@ -1882,6 +2048,60 @@ pub enum AppMsg {
         direction: HistoryDirection,
         result: Result<fileops::Reversal, String>,
     },
+    ExternalRequest(crate::file_manager_dbus::ExternalRequest),
+    OpenTrash,
+    RestoreFromTrash(PaneId),
+    ConfirmEmptyTrash,
+    EmptyTrash,
+    TrashActionFinished(Result<String, String>),
+    CreateFromTemplate {
+        pane: PaneId,
+        template: VPath,
+        name: String,
+    },
+    TemplateCreated {
+        pane: PaneId,
+        result: Result<VPath, String>,
+    },
+    CreateLink {
+        pane: PaneId,
+        target: VPath,
+        destination: VPath,
+        name: String,
+        symbolic: bool,
+    },
+    RetargetSymlink {
+        pane: PaneId,
+        link: VPath,
+        new_target: VPath,
+    },
+    LinkActionFinished {
+        pane: PaneId,
+        reveal: Option<VPath>,
+        result: Result<String, String>,
+    },
+    UpdateListColumns(crate::session::ListColumnSettings),
+    UpdateListColumnsLayout {
+        order: Vec<String>,
+        widths: BTreeMap<String, i32>,
+    },
+    ToggleExpandFolder(PaneId, VPath),
+    FolderExpanded {
+        pane: PaneId,
+        path: VPath,
+        generation: u64,
+        result: Result<Vec<crate::features::list_tree::ExpandedNode>, String>,
+    },
+    InlineFolderSizeReady {
+        path: VPath,
+        bytes: u64,
+    },
+    BrowseTag(String),
+    UnlockPdfPreview {
+        path: VPath,
+        password: String,
+    },
+    ChecksumManifestFinished(Result<String, String>),
 }
 
 pub struct AppWidgets {
@@ -1889,6 +2109,8 @@ pub struct AppWidgets {
     remote_connecting: [remote::requests::StatusWidgets; 2],
     paned: gtk::Paned,
     workspace_paned: gtk::Paned,
+    floating_inspector_slot: gtk::Box,
+    floating_content_slot: gtk::Box,
     sidebar_revealer: gtk::Revealer,
     sidebar_focus_target: gtk::Button,
     sidebar_groups: Vec<sidebar::CollapsibleGroup>,
@@ -1907,6 +2129,7 @@ pub struct AppWidgets {
     rendered_focus_sidebar_epoch: u64,
     rendered_focus_inspector_epoch: u64,
     rendered_preview_visible: bool,
+    rendered_preview_floating: Option<bool>,
     rendered_preview_width: i32,
     rendered_bookmarks: Option<widgets::SidebarFavorites>,
     rendered_recent: Vec<String>,
@@ -1919,6 +2142,7 @@ pub struct AppWidgets {
     palette_entry: gtk::SearchEntry,
     palette_scroll: gtk::ScrolledWindow,
     palette_commands: gtk::Box,
+    palette_count: gtk::Label,
     palette_presented: Rc<Cell<bool>>,
     palette_input_active: Rc<Cell<bool>>,
     palette_pending_open: Rc<Cell<bool>>,
@@ -1929,6 +2153,7 @@ pub struct AppWidgets {
     rendered_dual_pane: bool,
     rendered_focus_filter_epoch: u64,
     rendered_focus_location_epoch: u64,
+    rendered_present_window_epoch: u64,
     jobs: job_view::JobActivityWidgets,
     preview: PreviewWidgets,
     quick_look: QuickLookWidgets,
@@ -2000,47 +2225,67 @@ impl AppModel {
 
     fn refresh_grid_column_estimates(&mut self) {
         let reserved_width = i32::from(self.sidebar_visible) * SIDEBAR_WIDTH
-            + i32::from(self.preview_visible) * self.preview_width;
+            + i32::from(self.preview_visible && !self.preview_floating) * self.preview_width;
         let available_width = self.window_width.saturating_sub(reserved_width).max(1);
         let responsive_vertical = available_width < 840;
-        let pane_width = if self.vertical_split || responsive_vertical {
-            available_width
+        if !self.dual_pane || self.vertical_split || responsive_vertical {
+            let columns = estimated_grid_columns(available_width);
+            for pane in &mut self.panes {
+                pane.grid_columns = columns;
+            }
         } else {
-            available_width / 2
-        };
-        let columns = estimated_grid_columns(pane_width);
-        for pane in &mut self.panes {
-            pane.grid_columns = columns;
+            let left_width = if self.split_position > 0 && self.split_position < available_width {
+                self.split_position
+            } else {
+                available_width / 2
+            };
+            let right_width = available_width.saturating_sub(left_width).max(1);
+            self.panes[PaneId::Left.index()].grid_columns = estimated_grid_columns(left_width);
+            self.panes[PaneId::Right.index()].grid_columns = estimated_grid_columns(right_width);
         }
     }
 
     fn palette_items(&self) -> Vec<PaletteItem> {
         let query = self.palette_query.as_str();
+        let query_empty = query.trim().is_empty();
         let context = self.action_context(self.active_pane);
-        let mut items = matching_commands("")
-            .into_iter()
-            .filter(|definition| {
-                let action = context.action(definition.id);
-                action.visible
-                    && palette_query_matches(
-                        query,
-                        &[
-                            action.label(definition.label),
-                            definition.label,
-                            definition.id.as_str(),
-                        ],
-                    )
-            })
-            .map(|definition| PaletteItem {
-                action: PaletteAction::Command(definition.id),
-                label: context
-                    .action(definition.id)
-                    .label(definition.label)
-                    .to_owned(),
-                binding: self.keymap.binding_label(definition.id),
-            })
-            .collect::<Vec<_>>();
-        items.extend(self.bookmarks.iter().filter_map(|path| {
+        let mut scored: Vec<(i32, usize, PaletteItem)> = Vec::new();
+        let mut seq = 0_usize;
+
+        for definition in matching_commands("") {
+            let action = context.action(definition.id);
+            if !action.visible {
+                continue;
+            }
+            let label = action.label(definition.label);
+            let Some(mut score) =
+                palette_match_score(query, &[label, definition.label, definition.id.as_str()])
+            else {
+                continue;
+            };
+            if let Some(pos) = self
+                .recent_palette_commands
+                .iter()
+                .position(|id| *id == definition.id)
+            {
+                let recency_boost = (8 - pos.min(7) as i32) * if query_empty { 100 } else { 25 };
+                score += recency_boost;
+            }
+            if !action.enabled() {
+                score -= 250;
+            }
+            scored.push((
+                score,
+                seq,
+                PaletteItem {
+                    action: PaletteAction::Command(definition.id),
+                    label: label.to_owned(),
+                    binding: self.keymap.binding_label(definition.id),
+                },
+            ));
+            seq += 1;
+        }
+        for path in &self.bookmarks {
             let label = self
                 .bookmark_labels
                 .get(&path.to_storage_string())
@@ -2048,77 +2293,130 @@ impl AppModel {
                     || format!("Open favorite · {path}"),
                     |name| format!("Open favorite · {name} · {path}"),
                 );
-            palette_query_matches(query, &[&label, "favorite bookmark open"]).then(|| PaletteItem {
-                action: PaletteAction::Navigate(path.clone()),
-                label,
-                binding: String::new(),
-            })
-        }));
+            if let Some(score) = palette_match_score(query, &[&label, "favorite bookmark open"]) {
+                scored.push((
+                    score,
+                    seq,
+                    PaletteItem {
+                        action: PaletteAction::Navigate(path.clone()),
+                        label,
+                        binding: String::new(),
+                    },
+                ));
+                seq += 1;
+            }
+        }
         for group in &self.favorite_groups {
-            items.extend(group.paths.iter().filter_map(|path| {
+            for path in &group.paths {
                 let display = VPath::from_storage_string(path);
                 let label = group.labels.get(path).map_or_else(
                     || format!("Open {} favorite · {display}", group.name),
                     |name| format!("Open {} favorite · {name} · {display}", group.name),
                 );
-                palette_query_matches(query, &[&label, "favorite group bookmark open"]).then(|| {
+                if let Some(score) =
+                    palette_match_score(query, &[&label, "favorite group bookmark open"])
+                {
+                    scored.push((
+                        score,
+                        seq,
+                        PaletteItem {
+                            action: PaletteAction::Navigate(VPath::from_storage_string(path)),
+                            label,
+                            binding: String::new(),
+                        },
+                    ));
+                    seq += 1;
+                }
+            }
+        }
+        for path in &self.recent {
+            let label = format!("Open recent · {path}");
+            if let Some(score) = palette_match_score(query, &[&label, "history recent open"]) {
+                scored.push((
+                    score,
+                    seq,
                     PaletteItem {
-                        action: PaletteAction::Navigate(VPath::from_storage_string(path)),
+                        action: PaletteAction::Navigate(path.clone()),
                         label,
                         binding: String::new(),
-                    }
-                })
-            }));
+                    },
+                ));
+                seq += 1;
+            }
         }
-        items.extend(self.recent.iter().filter_map(|path| {
-            let label = format!("Open recent · {path}");
-            palette_query_matches(query, &[&label, "history recent open"]).then(|| PaletteItem {
-                action: PaletteAction::Navigate(path.clone()),
-                label,
-                binding: String::new(),
-            })
-        }));
-        items.extend(
-            self.workspaces
-                .iter()
-                .enumerate()
-                .filter_map(|(index, workspace)| {
-                    let label = format!("Open workspace · {}", workspace.name);
-                    palette_query_matches(query, &[&label, "workspace open"]).then(|| PaletteItem {
+        for (index, workspace) in self.workspaces.iter().enumerate() {
+            let label = format!("Open workspace · {}", workspace.name);
+            if let Some(score) = palette_match_score(query, &[&label, "workspace open"]) {
+                scored.push((
+                    score,
+                    seq,
+                    PaletteItem {
                         action: PaletteAction::Workspace(index),
                         label,
                         binding: String::new(),
-                    })
-                }),
-        );
-        items.extend(self.remote_uris.iter().filter_map(|uri| {
+                    },
+                ));
+                seq += 1;
+            }
+        }
+        for uri in &self.remote_uris {
             let name = self.remote_names.get(uri).unwrap_or(uri);
             let label = format!("Connect remote · {name}");
-            palette_query_matches(query, &[&label, uri, "server remote connect"]).then(|| {
-                PaletteItem {
-                    action: PaletteAction::Remote(uri.clone()),
-                    label,
-                    binding: String::new(),
-                }
-            })
-        }));
-        items.extend(
-            self.custom_tools
-                .iter()
-                .enumerate()
-                .filter_map(|(index, tool)| {
-                    let label = format!("Run custom tool · {}", tool.name);
-                    (tool.enabled
-                        && context.custom_tool_reason().is_none()
-                        && palette_query_matches(query, &[&label, "custom tool run"]))
-                    .then(|| PaletteItem {
+            if let Some(score) = palette_match_score(query, &[&label, uri, "server remote connect"])
+            {
+                scored.push((
+                    score,
+                    seq,
+                    PaletteItem {
+                        action: PaletteAction::Remote(uri.clone()),
+                        label,
+                        binding: String::new(),
+                    },
+                ));
+                seq += 1;
+            }
+        }
+        for host in crate::features::ssh_config::discover_hosts() {
+            let uri = host.to_sftp_uri();
+            if self.remote_uris.contains(&uri) {
+                continue;
+            }
+            let label = format!("SSH config · {}", host.display_label());
+            if let Some(score) =
+                palette_match_score(query, &[&label, &uri, "ssh sftp remote connect"])
+            {
+                scored.push((
+                    score,
+                    seq,
+                    PaletteItem {
+                        action: PaletteAction::Remote(uri),
+                        label,
+                        binding: String::new(),
+                    },
+                ));
+                seq += 1;
+            }
+        }
+        for (index, tool) in self.custom_tools.iter().enumerate() {
+            let label = format!("Run custom tool · {}", tool.name);
+            if tool.enabled
+                && context.custom_tool_reason().is_none()
+                && let Some(score) = palette_match_score(query, &[&label, "custom tool run"])
+            {
+                scored.push((
+                    score,
+                    seq,
+                    PaletteItem {
                         action: PaletteAction::CustomTool(index),
                         label,
                         binding: String::new(),
-                    })
-                }),
-        );
-        items
+                    },
+                ));
+                seq += 1;
+            }
+        }
+        scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored.into_iter().map(|(_, _, item)| item).collect()
     }
 
     fn activate_palette_selection(&mut self, sender: &ComponentSender<Self>) {
@@ -2130,7 +2428,12 @@ impl AppModel {
             return;
         };
         match action {
-            PaletteAction::Command(command) => self.execute_command(command, sender),
+            PaletteAction::Command(command) => {
+                self.recent_palette_commands.retain(|id| *id != command);
+                self.recent_palette_commands.insert(0, command);
+                self.recent_palette_commands.truncate(8);
+                self.execute_command(command, sender);
+            }
             PaletteAction::Navigate(path) => self.navigate(self.active_pane, path, sender),
             PaletteAction::Workspace(index) => {
                 let _ = sender.input_sender().send(AppMsg::OpenWorkspace(index));

@@ -230,6 +230,7 @@ impl AppModel {
         }
         // An empty newly opened column has no row to focus: keep keyboard
         // navigation on its parent, where GTK still shows the focus outline.
+        let enter_pending = state.miller_enter_pending.take();
         if let Some(index) = state.active_miller_column()
             && opening_column == Some(index)
             && index > 0
@@ -239,6 +240,19 @@ impl AppModel {
                 .is_some_and(|listing| listing.is_empty())
         {
             state.miller_active_column = Some(state.miller_columns[index - 1].path.clone());
+        } else if let Some(entered_path) = enter_pending
+            && let Some(index) = state
+                .miller_columns
+                .iter()
+                .position(|column| column.path == entered_path)
+            && let Some(selected_row) = state.miller_columns[index].selected_row
+            && let Some(listing) = state.miller_columns[index].listing.as_ref()
+            && let Some(entry) = listing.row(selected_row as usize)
+        {
+            state.miller_active_column = Some(entered_path);
+            state
+                .selection
+                .replace([SelectionKey::for_entry(listing.parent(), entry)]);
         }
         state.reconcile_miller_focus();
         state.retain_miller_selection();

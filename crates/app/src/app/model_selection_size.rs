@@ -93,6 +93,16 @@ impl AppModel {
         } else {
             state.active().listing.iter().cloned().collect()
         };
+        let extra_tree_rows: Vec<(SelectionKey, VPath)> = if state.uses_tree_rows() {
+            state
+                .all_display_rows()
+                .into_iter()
+                .filter(|row| row.source_index.is_none() && selection.contains(&row.key))
+                .map(|row| (row.key, row.path))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let cancel = CancelToken::new();
         state.selection_size.cancel = Some(cancel.clone());
         let vfs = Arc::clone(&self.vfs);
@@ -100,7 +110,13 @@ impl AppModel {
         match thread::Builder::new()
             .name("dualpane-selection-size".to_owned())
             .spawn(move || {
-                let result = measure_selected_entries(vfs.as_ref(), listings, &selection, &cancel);
+                let result = measure_selected_entries_with_extra(
+                    vfs.as_ref(),
+                    listings,
+                    &extra_tree_rows,
+                    &selection,
+                    &cancel,
+                );
                 if !cancel.is_cancelled() {
                     let _ = input.send(AppMsg::SelectionSizeReady {
                         pane,
@@ -121,9 +137,20 @@ impl AppModel {
     }
 }
 
+#[cfg(test)]
 fn measure_selected_entries(
     vfs: &dyn Vfs,
     listings: Vec<Arc<Listing>>,
+    selection: &Selection,
+    cancel: &CancelToken,
+) -> Result<FolderMeasureResult, String> {
+    measure_selected_entries_with_extra(vfs, listings, &[], selection, cancel)
+}
+
+fn measure_selected_entries_with_extra(
+    vfs: &dyn Vfs,
+    listings: Vec<Arc<Listing>>,
+    extra_rows: &[(SelectionKey, VPath)],
     selection: &Selection,
     cancel: &CancelToken,
 ) -> Result<FolderMeasureResult, String> {
@@ -144,6 +171,12 @@ fn measure_selected_entries(
                 found.insert(key);
                 paths.insert(listing.parent().join_name(entry.name()));
             }
+        }
+    }
+    for (key, path) in extra_rows {
+        if selection.contains(key) {
+            found.insert(key.clone());
+            paths.insert(path.clone());
         }
     }
     let mut result = measure_folder_paths(vfs, &paths.into_iter().collect::<Vec<_>>(), cancel)?;

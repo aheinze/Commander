@@ -73,24 +73,52 @@ impl AppModel {
             }
         };
         let record = plan.record();
-        let mut body = format!(
-            "{} {} source(s) to:\n{}\n\nCommander will rescan these sources and verify {} saved completed item(s). Unchanged completed files are reused. Other existing destinations use the usual conflict choices.\n\n",
+        let src_noun = if record.sources.len() == 1 {
+            "source"
+        } else {
+            "sources"
+        };
+        let done_noun = if record.transfers.len() == 1 {
+            "item"
+        } else {
+            "items"
+        };
+        let summary = format!(
+            "{} {} {src_noun} and reuse {} verified completed {done_noun}. Connect any required remote locations before continuing.",
             job_kind_label(record.kind),
             record.sources.len(),
-            record.destination.as_ref().unwrap(),
             record.transfers.len()
         );
-        for source in record.sources.iter().take(12) {
-            body.push_str(&format!("Source: {source}\n"));
-        }
-        if record.sources.len() > 12 {
-            body.push_str(&format!(
-                "…and {} more sources.\n",
-                record.sources.len() - 12
-            ));
-        }
-        body.push_str(&format!("\nFull operation record: {}\n\nConnect any required remote locations before continuing. Retained originals remain in Recovery.", record.path.display()));
-        let dialog = AlertSheet::new(Some("Retry remaining items?"), Some(&body));
+        let dialog = AlertSheet::new(Some("Retry remaining items?"), Some(&summary));
+        let extra = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let dest_card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        dest_card.add_css_class("dialog-card");
+        let dest_eyebrow = gtk::Label::new(Some("Destination"));
+        dest_eyebrow.set_xalign(0.0);
+        dest_eyebrow.add_css_class("dialog-eyebrow");
+        dest_eyebrow.set_margin_top(0);
+        let dest_str = record.destination.as_ref().unwrap().to_string();
+        let dest_label = gtk::Label::new(Some(&dest_str));
+        dest_label.set_xalign(0.0);
+        dest_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        dest_label.set_tooltip_text(Some(&dest_str));
+        dest_label.add_css_class("compare-endpoint-path");
+        dest_card.append(&dest_eyebrow);
+        dest_card.append(&dest_label);
+        extra.append(&dest_card);
+
+        let sources: Vec<String> = record.sources.iter().map(ToString::to_string).collect();
+        extra.append(&dialogs::build_item_list_card(&sources, 8));
+
+        let note = gtk::Label::new(Some(
+            "Existing destinations use the usual conflict choices. Retained originals remain in Recovery.",
+        ));
+        note.set_xalign(0.0);
+        note.set_wrap(true);
+        note.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        note.add_css_class("dialog-hint");
+        extra.append(&note);
+        dialog.set_extra_child(Some(&extra));
         dialog.add_response("cancel", "Cancel");
         dialog.add_response("retry", "Retry remaining items");
         dialog.set_default_response(Some("cancel"));

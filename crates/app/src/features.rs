@@ -4,17 +4,28 @@ use dualpane_core::{CancelToken, EntryKind, VPath};
 use dualpane_vfs::Vfs;
 use sha2::{Digest, Sha256};
 
+pub mod checksums;
 mod compare;
+pub mod disk_usage;
 pub mod duplicates;
 pub mod file_compare;
+pub mod links;
+pub mod list_tree;
 pub mod rename_preview;
+pub mod s3;
+pub mod ssh_config;
+pub mod templates;
+pub mod trash;
 pub use compare::{
     CompareEntry, SyncAction, SyncActionKind, SyncDirection, SyncPlan, compare_directories,
     compare_with_contents, execute_sync_plan, plan_sync,
 };
 
 mod search;
-pub use search::{MAX_CONTENT_BYTES, SearchHit, SearchOptions, SearchResults, recursive_search};
+pub use search::{
+    MAX_CONTENT_BYTES, SearchHit, SearchOptions, SearchResults, recursive_search,
+    search_tagged_files,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ImageOutputFormat {

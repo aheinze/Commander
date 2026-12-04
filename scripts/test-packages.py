@@ -19,9 +19,9 @@ export GSETTINGS_BACKEND=memory GTK_A11Y=none GSK_RENDERER=cairo GIO_USE_VFS=loc
 export LIBGL_ALWAYS_SOFTWARE=1
 smoke() {
   commander --version
-  desktop-file-validate /usr/share/applications/org.example.Dualpane.desktop
-  test -s /usr/share/icons/hicolor/512x512/apps/org.example.Dualpane.png
-  test -s /usr/share/icons/hicolor/scalable/apps/org.example.Dualpane.svg
+  desktop-file-validate /usr/share/applications/com.agentejo.Commander.desktop
+  test -s /usr/share/icons/hicolor/512x512/apps/com.agentejo.Commander.png
+  test -s /usr/share/icons/hicolor/scalable/apps/com.agentejo.Commander.svg
   timeout 30s xvfb-run -a dbus-run-session -- commander --benchmark /tmp/commander-fixture --quit-after-first-paint > "/artifacts/$1.log" 2>&1
   cat "/artifacts/$1.log"
   if grep -E 'Theme parser error|CRITICAL|reported min (width|height) -|error while loading shared libraries|undefined symbol' "/artifacts/$1.log"; then
@@ -43,7 +43,7 @@ test "$initial_version" != "$upgraded_version"
 smoke upgraded
 apt-get remove -y commander
 test ! -e /usr/bin/commander
-test ! -e /usr/share/applications/org.example.Dualpane.desktop
+test ! -e /usr/share/applications/com.agentejo.Commander.desktop
 test "$(cat /tmp/commander-state/config/retention-proof)" = 'keep my preferences'
 '''
 FEDORA = r'''
@@ -57,7 +57,7 @@ test "$initial_version" != "$upgraded_version"
 smoke upgraded
 dnf remove -y commander
 test ! -e /usr/bin/commander
-test ! -e /usr/share/applications/org.example.Dualpane.desktop
+test ! -e /usr/share/applications/com.agentejo.Commander.desktop
 test "$(cat /tmp/commander-state/config/retention-proof)" = 'keep my preferences'
 '''
 

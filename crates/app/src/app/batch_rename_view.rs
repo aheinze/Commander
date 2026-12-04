@@ -6,11 +6,35 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
     let Some(parent) = relm4::main_application().active_window() else {
         return;
     };
-    let (dialog, view) = dialogs::utility_dialog("Batch Rename", 760, 620, "batch-rename-dialog");
+    let (dialog, view) = dialogs::utility_dialog("Batch Rename", 780, 640, "batch-rename-dialog");
     let (root, actions) = power_tools::layout(&view);
     let feedback = notifications::Feedback::default();
-    let method = gtk::DropDown::from_strings(&["Replace", "Add Text", "Number", "Change Case"]);
-    root.append(&power_tools::field("Method", &method));
+
+    let method_index = Rc::new(Cell::new(0_usize));
+    let tabs_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    tabs_bar.add_css_class("segmented-control");
+    tabs_bar.add_css_class("batch-rename-tabs");
+    tabs_bar.set_homogeneous(true);
+    let tab_labels = ["Replace", "Add Text", "Number", "Change Case"];
+    let mut tab_buttons: Vec<gtk::ToggleButton> = Vec::with_capacity(tab_labels.len());
+    for (index, label) in tab_labels.iter().enumerate() {
+        let btn = gtk::ToggleButton::with_label(label);
+        btn.add_css_class("segmented-button");
+        if index == 0 {
+            btn.set_active(true);
+        } else if let Some(first) = tab_buttons.first() {
+            btn.set_group(Some(first));
+        }
+        tab_buttons.push(btn);
+    }
+    for btn in &tab_buttons {
+        tabs_bar.append(btn);
+    }
+    root.append(&tabs_bar);
+
+    let config_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    config_card.add_css_class("batch-rename-card");
+
     let find = gtk::Entry::builder()
         .placeholder_text("Text to find")
         .build();
@@ -22,12 +46,17 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
     let replace_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
     replace_box.append(&power_tools::field("Find", &find));
     replace_box.append(&power_tools::field("Replace", &replacement));
-    let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 16);
+    toggles.add_css_class("batch-rename-toggles");
     toggles.append(&match_case);
     toggles.append(&regex);
     replace_box.append(&toggles);
-    let prefix = gtk::Entry::new();
-    let suffix = gtk::Entry::new();
+    let prefix = gtk::Entry::builder()
+        .placeholder_text("Text before filename")
+        .build();
+    let suffix = gtk::Entry::builder()
+        .placeholder_text("Text after filename")
+        .build();
     let add_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
     add_box.append(&power_tools::field("Prefix", &prefix));
     add_box.append(&power_tools::field("Suffix", &suffix));
@@ -40,21 +69,28 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
     padding.set_value(2.0);
     let number_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
     number_box.append(&power_tools::field("Template", &template));
-    let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 16);
     numbers.append(&power_tools::field("Start", &start));
     numbers.append(&power_tools::field("Digits", &padding));
     number_box.append(&numbers);
     let case_mode = gtk::DropDown::from_strings(&["lowercase", "UPPERCASE", "Title Case"]);
     let case_box = power_tools::field("Case", &case_mode);
     for section in [&replace_box, &add_box, &number_box, &case_box] {
-        root.append(section);
+        config_card.append(section);
     }
     let keep = gtk::CheckButton::with_label("Keep file extensions unchanged");
     keep.set_active(true);
-    root.append(&keep);
+    let footer_opts = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    footer_opts.add_css_class("batch-rename-options-footer");
+    footer_opts.append(&keep);
+    config_card.append(&footer_opts);
+    root.append(&config_card);
+
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
     let table = power_tools::text_table(&store, &["Current name", "New name", "Status"]);
-    root.append(&power_tools::table_scroll(&table, "Rename preview"));
+    let table_frame = power_tools::table_scroll(&table, "Rename preview");
+    table_frame.add_css_class("power-tools-table-card");
+    root.append(&table_frame);
     let status = power_tools::summary(None);
     status.set_xalign(0.0);
     status.set_wrap(true);
@@ -71,7 +107,7 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
     let refresh: Rc<dyn Fn()> = {
         let sources = sources.clone();
         let snapshot = snapshot.clone();
-        let method = method.clone();
+        let method_index = Rc::clone(&method_index);
         let find = find.clone();
         let replacement = replacement.clone();
         let prefix = prefix.clone();
@@ -86,17 +122,18 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
         let apply = apply.clone();
         let planned = planned.clone();
         Rc::new(move || {
+            let active_method = method_index.get();
             for (index, section) in [&replace_box, &add_box, &number_box, &case_box]
                 .iter()
                 .enumerate()
             {
-                section.set_visible(method.selected() as usize == index);
+                section.set_visible(active_method == index);
             }
             feedback.validate(None, &find);
             find.remove_css_class("error");
             store.remove_all();
             planned.borrow_mut().clear();
-            let expression = if method.selected() == 0 && regex.is_active() {
+            let expression = if active_method == 0 && regex.is_active() {
                 match regex::RegexBuilder::new(&find.text())
                     .case_insensitive(!match_case.is_active())
                     .build()
@@ -130,7 +167,7 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
                         .unwrap_or_default();
                     let (stem, extension) =
                         split_extension(original, keep.is_active() && !snapshot.is_dir(source));
-                    let next = match method.selected() {
+                    let next = match active_method {
                         0 => expression.as_ref().map_or_else(
                             || {
                                 replace_text(
@@ -188,12 +225,26 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
                 ]));
             }
             let problems = errors.iter().filter(|e| e.is_some()).count();
-            status.set_text(&format!("Items: {} · Changes: {changed} · Conflicts: {problems}. Review the new names before renaming.", items.len()));
+            status.set_text(&format!(
+                "Items: {} · Changes: {changed} · Conflicts: {problems}. Review the new names before renaming.",
+                items.len()
+            ));
             apply.set_sensitive(changed > 0 && problems == 0);
             *planned.borrow_mut() = items;
         })
     };
     let mut signals = Vec::new();
+    for (index, btn) in tab_buttons.iter().enumerate() {
+        let refresh = refresh.clone();
+        let method_index = Rc::clone(&method_index);
+        let id = btn.connect_toggled(move |button| {
+            if button.is_active() {
+                method_index.set(index);
+                refresh();
+            }
+        });
+        signals.push((btn.clone().upcast::<glib::Object>(), id));
+    }
     for entry in [&find, &replacement, &prefix, &suffix, &template] {
         let refresh = refresh.clone();
         let id = entry.connect_changed(move |_| refresh());
@@ -204,10 +255,10 @@ pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
         let id = toggle.connect_toggled(move |_| refresh());
         signals.push((toggle.clone().upcast::<glib::Object>(), id));
     }
-    for dropdown in [&method, &case_mode] {
+    {
         let refresh = refresh.clone();
-        let id = dropdown.connect_selected_notify(move |_| refresh());
-        signals.push((dropdown.clone().upcast::<glib::Object>(), id));
+        let id = case_mode.connect_selected_notify(move |_| refresh());
+        signals.push((case_mode.clone().upcast::<glib::Object>(), id));
     }
     for spin in [&start, &padding] {
         let refresh = refresh.clone();

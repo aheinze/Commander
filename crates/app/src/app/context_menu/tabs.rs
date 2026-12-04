@@ -63,6 +63,7 @@ pub(in crate::app) fn install_tab_context_menu(
             },
             Some(&folder),
             1,
+            None,
             &keymap,
             &tools.borrow(),
             &target.sender(input.clone()),

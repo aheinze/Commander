@@ -6,9 +6,12 @@ impl AppModel {
     pub(super) fn request_metadata(
         &mut self,
         pane: PaneId,
-        row_index: u32,
+        display_row_index: u32,
         sender: &ComponentSender<Self>,
     ) {
+        let Some(row_index) = self.pane(pane).root_row_for_display_row(display_row_index) else {
+            return;
+        };
         let state = self.pane_mut(pane);
         let Some(listing) = state.active().listing.as_ref() else {
             return;
@@ -243,6 +246,7 @@ impl AppModel {
             sidebar_visible: self.sidebar_visible,
             collapsed_sidebar_groups: self.collapsed_sidebar_groups.clone(),
             preview_visible: self.preview_visible,
+            preview_floating: self.preview_floating,
             preview_width: self.preview_width,
             bookmarks: self
                 .bookmarks
@@ -267,6 +271,7 @@ impl AppModel {
             parallel_transfers: self.parallel_transfers,
             custom_tools: self.custom_tools.clone(),
             tags: self.tags.clone(),
+            list_columns: self.list_columns.clone(),
         });
     }
 

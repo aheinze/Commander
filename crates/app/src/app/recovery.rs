@@ -122,93 +122,190 @@ impl AppModel {
     }
 
     pub(super) fn show_recovery(&self, sender: &ComponentSender<Self>) {
-        let heading = AlertSheet::new(
-            Some("Recovery and saved operations"),
-            Some(
-                "Review completed work, interrupted steps, and retained originals. Originals kept by interrupted operations stay until you choose what to restore; those kept only for undo are deleted once their operation leaves the undo history.",
-            ),
-        );
-        let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let Some(parent) = relm4::main_application()
+            .active_window()
+            .or_else(|| relm4::main_application().windows().first().cloned())
+        else {
+            return;
+        };
+        let (dialog, view) =
+            dialogs::utility_dialog("Recovery & Saved Operations", 640, 560, "recovery-dialog");
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
+        body.add_css_class("dialog-body");
+        body.set_vexpand(true);
+
+        let intro = gtk::Label::new(Some(
+            "Review completed work, interrupted steps, and retained originals. Originals from interrupted operations stay until you choose what to restore.",
+        ));
+        intro.set_xalign(0.0);
+        intro.set_wrap(true);
+        intro.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        intro.add_css_class("dialog-hint");
+        body.append(&intro);
+
         if self.recovery_records.is_empty() {
-            content.append(&gtk::Label::new(Some("No saved file operations yet.")));
-        }
-        for record in self.recovery_records.iter().rev().take(100) {
-            let state = record.state.map_or_else(
-                || "Interrupted".to_owned(),
-                |state| state_label(state).to_owned(),
-            );
-            let destination = record
-                .destination
-                .as_ref()
-                .or_else(|| record.sources.first())
-                .map_or_else(String::new, ToString::to_string);
-            let button = gtk::Button::with_label(&format!(
-                "{} · {state} · {} {}\n{destination}",
-                record_label(record),
-                record.completed_items,
-                if record.completed_items == 1 {
+            let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
+            empty.add_css_class("dialog-card");
+            empty.set_vexpand(true);
+            empty.set_valign(gtk::Align::Center);
+            let icon = gtk::Image::from_icon_name("commander-rotate-ccw-clock-symbolic");
+            icon.set_pixel_size(28);
+            icon.add_css_class("dim-label");
+            let label = gtk::Label::new(Some("No saved file operations yet."));
+            label.add_css_class("dim-label");
+            empty.append(&icon);
+            empty.append(&label);
+            body.append(&empty);
+        } else {
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            card.add_css_class("dialog-card-list");
+            for record in self.recovery_records.iter().rev().take(100) {
+                let (state_text, pill_class) = match record.state {
+                    None => ("Interrupted", "dialog-pill-warning"),
+                    Some(JobState::Done) => ("Completed", "dialog-pill-match"),
+                    Some(JobState::Failed) => ("Failed", "dialog-pill-differ"),
+                    Some(state) => (state_label(state), "dialog-pill-muted"),
+                };
+                let destination = record
+                    .destination
+                    .as_ref()
+                    .or_else(|| record.sources.first())
+                    .map_or_else(String::new, ToString::to_string);
+                let item_noun = if record.completed_items == 1 {
                     "item"
                 } else {
                     "items"
-                }
-            ));
-            if let Some(label) = button.child().and_downcast::<gtk::Label>() {
-                label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                label.set_max_width_chars(52);
-            }
-            button.set_tooltip_text(Some(&destination));
-            let record = record.clone();
-            let input = sender.input_sender().clone();
-            button.connect_clicked(move |button| {
-                let detail = AlertSheet::new(Some("Operation details"), Some(&report(&record)));
-                detail.add_response("close", "Close");
-                detail.set_default_response(Some("close"));
-                detail.set_close_response("close");
-                if dualpane_engine::recovery::can_retry(&record) {
-                    detail.add_response("retry", "Retry remaining items…");
-                }
-                if record.archive.is_some() {
-                    detail.add_response("archive", "Restore archive");
-                    detail.set_response_appearance("archive", adw::ResponseAppearance::Destructive);
-                }
-                if !record.backups.is_empty() {
-                    detail.add_response("restore", "Restore missing originals");
-                }
-                if !record.reviewed && record.state.is_none() {
-                    detail.add_response("reviewed", "Mark reviewed");
-                }
-                let path = record.path.clone();
-                let input = input.clone();
-                detail.connect_response(None, move |_, response| match response {
-                    "retry" => {
-                        let _ = input.send(AppMsg::PrepareRecoveryRetry(path.clone()));
+                };
+                let legacy_label = format!(
+                    "{} · {state_text} · {} {item_noun}\n{destination}",
+                    record_label(record),
+                    record.completed_items
+                );
+                let button = gtk::Button::new();
+                button.set_widget_name(&legacy_label);
+                button.add_css_class("flat");
+                button.add_css_class("open-with-row");
+                button.set_tooltip_text(Some(&destination));
+
+                let row_box = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                row_box.set_margin_top(4);
+                row_box.set_margin_bottom(4);
+                let text_col = gtk::Box::new(gtk::Orientation::Vertical, 2);
+                text_col.set_hexpand(true);
+                let top_line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                let kind_label = gtk::Label::new(Some(record_label(record)));
+                kind_label.set_xalign(0.0);
+                kind_label.add_css_class("open-with-name");
+                let pill = gtk::Label::new(Some(state_text));
+                pill.add_css_class("dialog-pill");
+                pill.add_css_class(pill_class);
+                let items_label =
+                    gtk::Label::new(Some(&format!("{} {item_noun}", record.completed_items)));
+                items_label.add_css_class("dialog-hint");
+                top_line.append(&kind_label);
+                top_line.append(&pill);
+                top_line.append(&items_label);
+
+                let dest_label = gtk::Label::new(Some(&destination));
+                dest_label.set_xalign(0.0);
+                dest_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+                dest_label.add_css_class("open-with-description");
+
+                text_col.append(&top_line);
+                text_col.append(&dest_label);
+                let chevron = gtk::Image::from_icon_name("commander-chevron-right-symbolic");
+                chevron.set_pixel_size(14);
+                chevron.add_css_class("dim-label");
+                row_box.append(&text_col);
+                row_box.append(&chevron);
+                button.set_child(Some(&row_box));
+
+                let record = record.clone();
+                let input = sender.input_sender().clone();
+                button.connect_clicked(move |button| {
+                    let detail = AlertSheet::new(Some("Operation Details"), Some(&report(&record)));
+                    detail.add_response("close", "Close");
+                    detail.set_close_response("close");
+                    let has_retry = dualpane_engine::recovery::can_retry(&record);
+                    if has_retry {
+                        detail.add_response("retry", "Retry remaining items…");
+                        detail.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
+                        detail.set_default_response(Some("retry"));
+                    } else {
+                        detail.set_default_response(Some("close"));
                     }
-                    "archive" => {
-                        let _ = input.send(AppMsg::RestoreArchive(path.clone()));
+                    if record.archive.is_some() {
+                        detail.add_response("archive", "Restore archive");
+                        detail.set_response_appearance(
+                            "archive",
+                            adw::ResponseAppearance::Destructive,
+                        );
                     }
-                    "restore" => {
-                        let _ = input.send(AppMsg::RestoreMissingOriginals(path.clone()));
+                    if !record.backups.is_empty() {
+                        detail.add_response("restore", "Restore missing originals");
                     }
-                    "reviewed" => {
-                        let _ = input.send(AppMsg::ReviewRecovery(path.clone()));
+                    if !record.reviewed && record.state.is_none() {
+                        detail.add_response("reviewed", "Mark reviewed");
                     }
-                    _ => {}
+                    let path = record.path.clone();
+                    let input = input.clone();
+                    detail.connect_response(None, move |_, response| match response {
+                        "retry" => {
+                            let _ = input.send(AppMsg::PrepareRecoveryRetry(path.clone()));
+                        }
+                        "archive" => {
+                            let _ = input.send(AppMsg::RestoreArchive(path.clone()));
+                        }
+                        "restore" => {
+                            let _ = input.send(AppMsg::RestoreMissingOriginals(path.clone()));
+                        }
+                        "reviewed" => {
+                            let _ = input.send(AppMsg::ReviewRecovery(path.clone()));
+                        }
+                        _ => {}
+                    });
+                    detail.present(Some(button));
                 });
-                detail.present(Some(button));
-            });
-            content.append(&button);
+                card.append(&button);
+            }
+            if self.recovery_records.len() > 100 {
+                let more = gtk::Label::new(Some(&format!(
+                    "Showing the 100 most recent of {} saved operations.",
+                    self.recovery_records.len()
+                )));
+                more.set_xalign(0.0);
+                more.set_margin_top(6);
+                more.set_margin_bottom(6);
+                more.set_margin_start(10);
+                more.add_css_class("dialog-hint");
+                card.append(&more);
+            }
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .vscrollbar_policy(gtk::PolicyType::Automatic)
+                .vexpand(true)
+                .child(&card)
+                .build();
+            body.append(&scroll);
         }
-        let scroll = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .vscrollbar_policy(gtk::PolicyType::Automatic)
-            .max_content_height(420)
-            .propagate_natural_height(true)
-            .child(&content)
-            .build();
-        heading.set_extra_child(Some(&scroll));
-        heading.add_response("close", "Close");
-        heading.set_close_response("close");
-        heading.present(relm4::main_application().active_window().as_ref());
+        outer.append(&body);
+
+        let actions = dialogs::dialog_actions();
+        let close = gtk::Button::with_label("Close");
+        close.add_css_class("dialog-button");
+        close.connect_clicked(glib::clone!(
+            #[weak]
+            dialog,
+            move |_| {
+                dialog.close();
+            }
+        ));
+        actions.append(&close);
+        outer.append(&actions);
+        view.set_content(Some(&outer));
+        dialog.set_default_widget(Some(&close));
+        dialog.present(Some(&parent));
         if !self.recovery_errors.is_empty() {
             notifications::error(&self.recovery_errors.join("\n"));
         }

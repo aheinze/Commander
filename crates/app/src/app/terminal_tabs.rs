@@ -154,8 +154,10 @@ impl TerminalTabs {
             .build();
         menu.add_css_class("terminal-menu");
         let (popover, menu_actions) = context_menu::context_action_menu();
+        popover.add_css_class("compact-context-menu");
         let close_all =
             context_menu_item_button("Close all terminals", "commander-x-symbolic", None);
+        close_all.add_css_class("destructive-action");
         menu_actions.append(&close_all);
         menu.set_popover(Some(&popover));
         for (button, create) in [(&new, true), (&hide, false)] {

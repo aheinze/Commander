@@ -29,6 +29,7 @@ pub(super) fn install_file_context_menu(
     keymap: Keymap,
     custom_tools: Rc<RefCell<Vec<CustomToolSession>>>,
     pane_state: Rc<RefCell<PaneDragState>>,
+    tag_store: Rc<RefCell<BTreeMap<String, String>>>,
 ) {
     let gesture = gtk::GestureClick::new();
     gesture.set_button(3);
@@ -48,6 +49,13 @@ pub(super) fn install_file_context_menu(
                 1
             }
         });
+        let active_tag = (selected == 1)
+            .then(|| {
+                target.as_ref().and_then(|(path, _)| {
+                    tag_store.borrow().get(&path.to_storage_string()).cloned()
+                })
+            })
+            .flatten();
         let _ = input.send(AppMsg::ContextTarget(pane, target.clone()));
         let mut child = widget.first_child();
         while let Some(current) = child {
@@ -66,6 +74,7 @@ pub(super) fn install_file_context_menu(
             },
             target.as_ref(),
             selected,
+            active_tag.as_deref(),
             &keymap,
             &custom_tools.borrow(),
             &input,
@@ -79,6 +88,7 @@ pub(super) fn install_file_context_menu(
 #[derive(Clone)]
 pub(super) struct ContextMenuFilterGroup {
     pub(super) separator: gtk::Separator,
+    pub(super) heading: Option<gtk::Label>,
     pub(super) container: gtk::Box,
     pub(super) rows: Vec<(gtk::Button, String)>,
 }
@@ -118,6 +128,7 @@ pub(super) fn context_target_at(
 pub(super) fn append_context_menu_group(
     parent: &gtk::Box,
     groups: &mut Vec<ContextMenuFilterGroup>,
+    heading_text: Option<&str>,
     rows: Vec<(gtk::Button, String)>,
 ) {
     if rows.is_empty() {
@@ -127,6 +138,13 @@ pub(super) fn append_context_menu_group(
     separator.add_css_class("context-menu-separator");
     separator.set_visible(!groups.is_empty());
     parent.append(&separator);
+    let heading = heading_text.map(|text| {
+        let label = gtk::Label::new(Some(text));
+        label.add_css_class("context-menu-heading");
+        label.set_xalign(0.0);
+        parent.append(&label);
+        label
+    });
     let container = gtk::Box::new(gtk::Orientation::Vertical, 1);
     for (button, _) in &rows {
         container.append(button);
@@ -134,6 +152,7 @@ pub(super) fn append_context_menu_group(
     parent.append(&container);
     groups.push(ContextMenuFilterGroup {
         separator,
+        heading,
         container,
         rows,
     });
@@ -153,6 +172,9 @@ pub(super) fn filter_context_menu(query: &str, groups: &[ContextMenuFilterGroup]
             group_visible |= visible;
         }
         group.container.set_visible(group_visible);
+        if let Some(heading) = &group.heading {
+            heading.set_visible(group_visible);
+        }
         group
             .separator
             .set_visible(group_visible && has_visible_group);
@@ -257,13 +279,44 @@ pub(super) fn context_menu_item_button(
     button
 }
 
+pub(super) fn context_menu_quick_button(
+    full_label: &str,
+    short_label: &str,
+    icon: &str,
+    destructive: bool,
+) -> gtk::Button {
+    let button = gtk::Button::new();
+    button.add_css_class("flat");
+    button.add_css_class("context-quick-action");
+    if destructive {
+        button.add_css_class("destructive-action");
+    }
+    button.set_hexpand(true);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 3);
+    content.set_halign(gtk::Align::Center);
+    content.set_valign(gtk::Align::Center);
+    let image = gtk::Image::from_icon_name(icon);
+    image.set_pixel_size(16);
+    image.add_css_class("context-menu-icon");
+    let caption = gtk::Label::new(Some(short_label));
+    caption.add_css_class("context-quick-caption");
+    content.append(&image);
+    content.append(&caption);
+    button.set_child(Some(&content));
+    button.set_widget_name(full_label);
+    button.update_property(&[gtk::accessible::Property::Label(full_label)]);
+    button.set_tooltip_text(Some(full_label));
+    button
+}
+
 pub(super) fn context_menu_tag_row(
+    active_color: Option<&str>,
     input: &relm4::Sender<AppMsg>,
     popover: &gtk::Popover,
 ) -> gtk::Box {
     let tags = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     tags.add_css_class("context-tag-row");
-    let tag_label = gtk::Label::new(Some("Tags"));
+    let tag_label = gtk::Label::new(Some("Tag"));
     tag_label.set_hexpand(true);
     tag_label.set_xalign(0.0);
     tags.append(&tag_label);
@@ -278,7 +331,10 @@ pub(super) fn context_menu_tag_row(
         let button = gtk::Button::new();
         button.add_css_class("context-tag-button");
         button.add_css_class(&format!("tag-swatch-{color}"));
-        button.set_size_request(16, 16);
+        if active_color == Some(color) {
+            button.add_css_class("tag-swatch-active");
+        }
+        button.set_size_request(20, 20);
         button.set_halign(gtk::Align::Center);
         button.set_valign(gtk::Align::Center);
         button.set_tooltip_text(Some(&format!("Set {color} tag")));

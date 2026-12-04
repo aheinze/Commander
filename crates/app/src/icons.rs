@@ -6,7 +6,7 @@ use std::{ffi::OsStr, path::Path, sync::Once};
 use dualpane_core::EntryKind;
 use relm4::gtk::{self, gdk, gio, prelude::*};
 
-const RESOURCE_PATH: &str = "/org/example/Dualpane/icons";
+const RESOURCE_PATH: &str = "/com/agentejo/Commander/icons";
 const FILE_CLASSES: &[&str] = &[
     "icon-folder",
     "icon-code",

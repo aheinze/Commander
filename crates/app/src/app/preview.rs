@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod audio;
 mod markdown;
 mod pdf;
 #[cfg(test)]
@@ -18,12 +19,15 @@ pub(super) struct QuickLookWidgets {
     pub(super) icon: gtk::Image,
     pub(super) picture: gtk::Picture,
     pub(super) video: gtk::Video,
+    audio_visualizer: audio::AudioVisualizer,
     pub(super) text_view: gtk::TextView,
     markdown_view: markdown::MarkdownView,
     table_view: table::TableView,
     pdf_view: pdf::PdfView,
     loading: LoadingPage,
     pub(super) status: gtk::Label,
+    status_icon: gtk::Image,
+    edit_button: gtk::Button,
     pub(super) title: gtk::Label,
     pub(super) detail: gtk::Label,
     pub(super) rendered_preview: Cell<(u64, bool)>,
@@ -49,7 +53,7 @@ impl QuickLookWidgets {
         let title = gtk::Label::new(Some("Quick Look"));
         title.add_css_class("quick-look-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        title.set_max_width_chars(60);
+        title.set_max_width_chars(56);
         let detail = gtk::Label::new(Some("Space to close · ←/→ to browse"));
         detail.add_css_class("quick-look-detail");
         detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -57,6 +61,57 @@ impl QuickLookWidgets {
         heading.append(&detail);
         let header = chrome::dialog_header(&dialog);
         header.set_title_widget(Some(&heading));
+
+        // Navigation controls on the start of the headerbar
+        let prev_btn = gtk::Button::from_icon_name("commander-chevron-left-symbolic");
+        prev_btn.add_css_class("flat");
+        prev_btn.add_css_class("quick-look-action");
+        prev_btn.set_tooltip_text(Some("Previous item (←)"));
+        {
+            let input = sender.input_sender().clone();
+            prev_btn.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::MoveCursor(-1, false));
+            });
+        }
+        let next_btn = gtk::Button::from_icon_name("commander-chevron-right-symbolic");
+        next_btn.add_css_class("flat");
+        next_btn.add_css_class("quick-look-action");
+        next_btn.set_tooltip_text(Some("Next item (→)"));
+        {
+            let input = sender.input_sender().clone();
+            next_btn.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::MoveCursor(1, false));
+            });
+        }
+        header.pack_start(&prev_btn);
+        header.pack_start(&next_btn);
+
+        // Quick Edit & Open actions on the end (beside Close)
+        let edit_button = gtk::Button::from_icon_name("commander-file-pen-line-symbolic");
+        edit_button.add_css_class("flat");
+        edit_button.add_css_class("quick-look-action");
+        edit_button.set_tooltip_text(Some("Quick Edit"));
+        edit_button.set_visible(false);
+        {
+            let input = sender.input_sender().clone();
+            edit_button.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::ToggleQuickLook);
+                let _ = input.send(AppMsg::ExecuteCommand(CommandId::QuickEdit));
+            });
+        }
+        let open_button = gtk::Button::from_icon_name("commander-app-window-symbolic");
+        open_button.add_css_class("flat");
+        open_button.add_css_class("quick-look-action");
+        open_button.set_tooltip_text(Some("Open (Enter)"));
+        {
+            let input = sender.input_sender().clone();
+            open_button.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::ToggleQuickLook);
+                let _ = input.send(AppMsg::ExecuteCommand(CommandId::Open));
+            });
+        }
+        header.pack_end(&open_button);
+        header.pack_end(&edit_button);
 
         let stack = gtk::Stack::new();
         stack.set_hexpand(true);
@@ -69,11 +124,16 @@ impl QuickLookWidgets {
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Contain);
+        picture.set_margin_start(16);
+        picture.set_margin_end(16);
+        picture.set_margin_top(16);
+        picture.set_margin_bottom(16);
         stack.add_named(&picture, Some("image"));
         let pdf_view = pdf::PdfView::new();
         stack.add_named(&pdf_view.root, Some("pdf"));
         let video = preview_video();
-        stack.add_named(&video, Some("media"));
+        let audio_visualizer = audio::AudioVisualizer::new(&video, false);
+        stack.add_named(&audio_visualizer.overlay, Some("media"));
         let text_view = text::new_view("quick-look-text");
         // Inset the text, not the viewport, so its surface fills the preview.
         text_view.set_left_margin(16);
@@ -92,16 +152,27 @@ impl QuickLookWidgets {
         stack.add_named(&table_view.root, Some("table"));
         let loading = LoadingPage::new();
         stack.add_named(&loading.root, Some("loading"));
+
+        let status_page = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        status_page.set_halign(gtk::Align::Center);
+        status_page.set_valign(gtk::Align::Center);
+        let status_icon = gtk::Image::from_icon_name("commander-info-symbolic");
+        status_icon.set_pixel_size(32);
+        status_icon.add_css_class("dim-label");
         let status = gtk::Label::new(None);
         status.set_wrap(true);
+        status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        status.set_max_width_chars(56);
         status.set_justify(gtk::Justification::Center);
         status.add_css_class("quick-look-status");
-        stack.add_named(&status, Some("status"));
+        status_page.append(&status_icon);
+        status_page.append(&status);
+        stack.add_named(&status_page, Some("status"));
         root.append(&stack);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
         view.set_content(Some(&root));
-        dialog.set_child(Some(&view));
+        dialog.set_child(Some(&notifications::wrap(&view)));
 
         let rendered_open = Rc::new(Cell::new(false));
         {
@@ -118,29 +189,46 @@ impl QuickLookWidgets {
         let keys = gtk::EventControllerKey::new();
         {
             let input = sender.input_sender().clone();
-            let table_root = table_view.root.clone();
-            let pdf_root = pdf_view.root.clone();
+            let stack_for_keys = stack.clone();
+            let video_for_keys = video.clone();
+            let dialog_for_keys = dialog.downgrade();
             keys.connect_key_pressed(move |_, key, _, _| {
-                if pdf_root.is_mapped()
-                    && (matches!(key, gdk::Key::Up | gdk::Key::Down)
-                        || pdf_root
-                            .root()
-                            .and_then(|root| root.focus())
-                            .is_some_and(|focus| focus.is_ancestor(&pdf_root)))
-                {
+                // Never steal keys when typing in an inline entry (e.g. PDF page jump).
+                let in_editable = dialog_for_keys
+                    .upgrade()
+                    .and_then(|d| d.root())
+                    .and_then(|r| r.focus())
+                    .is_some_and(|w| {
+                        w.is::<gtk::Text>() || w.is::<gtk::Entry>() || w.is::<gtk::SearchEntry>()
+                    });
+                if in_editable {
                     return glib::Propagation::Proceed;
                 }
-                if table_root.is_mapped()
-                    && table_root
-                        .root()
-                        .and_then(|root| root.focus())
-                        .is_some_and(|focus| focus.is_ancestor(&table_root))
-                {
-                    return glib::Propagation::Proceed;
-                }
+                let page = stack_for_keys.visible_child_name();
+                let page_name = page.as_deref().unwrap_or("");
+                let scrollable_vertical =
+                    matches!(page_name, "text" | "markdown" | "pdf" | "table");
                 if key == gdk::Key::space {
+                    if page_name == "media"
+                        && let Some(stream) = video_for_keys.media_stream()
+                    {
+                        if stream.is_playing() {
+                            stream.pause();
+                        } else {
+                            stream.play();
+                        }
+                        return glib::Propagation::Stop;
+                    }
                     let _ = input.send(AppMsg::ToggleQuickLook);
                     return glib::Propagation::Stop;
+                }
+                if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) {
+                    let _ = input.send(AppMsg::ToggleQuickLook);
+                    let _ = input.send(AppMsg::ExecuteCommand(CommandId::Open));
+                    return glib::Propagation::Stop;
+                }
+                if scrollable_vertical && matches!(key, gdk::Key::Up | gdk::Key::Down) {
+                    return glib::Propagation::Proceed;
                 }
                 if key == gdk::Key::Left || key == gdk::Key::Up {
                     let _ = input.send(AppMsg::MoveCursor(-1, false));
@@ -162,12 +250,15 @@ impl QuickLookWidgets {
             icon,
             picture,
             video,
+            audio_visualizer,
             text_view,
             markdown_view,
             table_view,
             pdf_view,
             loading,
             status,
+            status_icon,
+            edit_button,
             title,
             detail,
             rendered_preview: Cell::new((u64::MAX, false)),
@@ -186,6 +277,7 @@ impl QuickLookWidgets {
         if !model.quick_look_open {
             self.pdf_view.clear();
             clear_video(&self.video);
+            self.audio_visualizer.deactivate();
             self.loading.cancel();
             self.rendered_preview.set((u64::MAX, false));
             return;
@@ -197,9 +289,11 @@ impl QuickLookWidgets {
         }
         self.rendered_preview.set(key);
         clear_video(&self.video);
+        self.audio_visualizer.deactivate();
         self.loading.cancel();
         self.table_view.clear();
         self.pdf_view.clear();
+        self.edit_button.set_visible(false);
         self.title.set_label(
             state
                 .path
@@ -214,34 +308,41 @@ impl QuickLookWidgets {
             return;
         }
         if let Some(error) = &state.error {
-            notifications::error(error);
-            self.status.set_label("");
+            self.status_icon
+                .set_icon_name(Some("commander-triangle-alert-symbolic"));
+            self.status.set_label(error);
+            self.detail
+                .set_label("Preview unavailable · Space or Esc to close");
             self.stack.set_visible_child_name("status");
             return;
         }
         let Some(preview) = &state.content else {
+            self.status_icon
+                .set_icon_name(Some("commander-info-symbolic"));
             self.status.set_label("No item is focused");
             self.stack.set_visible_child_name("status");
             return;
         };
-        self.detail.set_label(&format!(
-            "{} · Space to close · ←/→ to browse",
-            format_size(preview.metadata.size, preview.metadata.kind)
-        ));
+        let size_label = format_size(preview.metadata.size, preview.metadata.kind);
+        self.detail
+            .set_label(&format!("{size_label} · Space to close · ←/→ to browse"));
         match &preview.payload {
             PreviewPayload::Table(document) => {
                 self.table_view.render(document);
-                self.detail.set_label("Read-only table · Esc to close");
+                self.detail.set_label(&format!(
+                    "{size_label} · Table · ←/→ to browse · Space to close"
+                ));
                 self.stack.set_visible_child_name("table");
             }
             PreviewPayload::Markdown {
                 document,
                 truncated,
             } => {
+                self.edit_button.set_visible(true);
                 self.markdown_view
                     .render(document, &preview.path, *truncated);
                 self.detail.set_label(&format!(
-                    "Markdown{} · Space to close · ←/→ to browse",
+                    "{size_label} · Markdown{} · ←/→ to browse · Space to close",
                     if *truncated { " · truncated" } else { "" }
                 ));
                 self.stack.set_visible_child_name("markdown");
@@ -252,6 +353,8 @@ impl QuickLookWidgets {
                     preview.metadata.kind,
                     preview.path.file_name().unwrap_or_default(),
                 );
+                self.detail
+                    .set_label("Folder · Enter to open · ←/→ to browse · Space to close");
                 self.stack.set_visible_child_name("icon");
             }
             PreviewPayload::Image {
@@ -261,12 +364,14 @@ impl QuickLookWidgets {
             } => {
                 let (Ok(width), Ok(height)) = (i32::try_from(*width), i32::try_from(*height))
                 else {
-                    notifications::error("Image dimensions are too large to preview");
-                    self.status.set_label("");
+                    self.status_icon
+                        .set_icon_name(Some("commander-triangle-alert-symbolic"));
+                    self.status
+                        .set_label("Image dimensions are too large to preview.");
                     self.stack.set_visible_child_name("status");
                     return;
                 };
-                let bytes = glib::Bytes::from_owned(rgba.clone());
+                let bytes = glib::Bytes::from_owned(Arc::clone(rgba));
                 let texture = gdk::MemoryTexture::new(
                     width,
                     height,
@@ -275,12 +380,15 @@ impl QuickLookWidgets {
                     usize::try_from(width).unwrap_or(0).saturating_mul(4),
                 );
                 self.picture.set_paintable(Some(&texture));
+                self.detail.set_label(&format!(
+                    "{size_label} · {width} × {height} · ←/→ to browse · Space to close"
+                ));
                 self.stack.set_visible_child_name("image");
             }
             PreviewPayload::Pdf(document) => {
                 self.pdf_view.render(document);
                 self.detail.set_label(&format!(
-                    "PDF · {} pages · Scroll to read · Ctrl+L to go to a page",
+                    "{size_label} · PDF · {} pages · Ctrl+L to go to a page",
                     document.pages.len()
                 ));
                 self.stack.set_visible_child_name("pdf");
@@ -291,17 +399,24 @@ impl QuickLookWidgets {
                 truncated,
                 highlights,
             } => {
+                self.edit_button.set_visible(true);
                 text::render(&self.text_view, content, highlights);
                 self.detail.set_label(&format!(
-                    "{language}{} · Space to close · ←/→ to browse",
+                    "{size_label} · {language}{} · ←/→ to browse · Space to close",
                     if *truncated { " · truncated" } else { "" }
                 ));
                 self.stack.set_visible_child_name("text");
             }
             PreviewPayload::Media { source, kind } => {
                 set_video(&self.video, source);
-                self.detail
-                    .set_label(&format!("{kind} · Space to close · ←/→ to browse"));
+                if *kind == "Audio" {
+                    self.audio_visualizer.activate(&preview.path);
+                } else {
+                    self.audio_visualizer.deactivate();
+                }
+                self.detail.set_label(&format!(
+                    "{size_label} · {kind} · Space to play/pause · Esc to close"
+                ));
                 self.stack.set_visible_child_name("media");
             }
             PreviewPayload::Unsupported => {
@@ -318,6 +433,8 @@ impl QuickLookWidgets {
 
 pub(super) struct PreviewWidgets {
     pub(super) root: gtk::Revealer,
+    pub(super) panel: gtk::Box,
+    pub(super) float_toggle: gtk::Button,
     pub(super) stack: gtk::Stack,
     pub(super) tab_title: gtk::Label,
     pub(super) tabs: [gtk::ToggleButton; 3],
@@ -325,6 +442,7 @@ pub(super) struct PreviewWidgets {
     pub(super) icon: gtk::Image,
     pub(super) picture: gtk::Picture,
     pub(super) video: gtk::Video,
+    audio_visualizer: audio::AudioVisualizer,
     pub(super) text_view: gtk::TextView,
     markdown_view: markdown::MarkdownView,
     table_view: table::TableView,
@@ -415,6 +533,28 @@ impl PreviewWidgets {
             });
             tab_bar.append(button);
         }
+        let float_toggle = gtk::Button::from_icon_name("commander-panel-right-symbolic");
+        float_toggle.add_css_class("flat");
+        float_toggle.add_css_class("inspector-tab");
+        float_toggle.set_tooltip_text(Some("Dock inspector side-by-side"));
+        {
+            let input = sender.input_sender().clone();
+            float_toggle.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::ToggleInspectorFloat);
+            });
+        }
+        tab_bar.append(&float_toggle);
+        let close_button = gtk::Button::from_icon_name("commander-x-symbolic");
+        close_button.add_css_class("flat");
+        close_button.add_css_class("inspector-tab");
+        close_button.set_tooltip_text(Some("Hide inspector (Ctrl+I)"));
+        {
+            let input = sender.input_sender().clone();
+            close_button.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::TogglePreview);
+            });
+        }
+        tab_bar.append(&close_button);
         panel.append(&tab_bar);
 
         let stack = gtk::Stack::new();
@@ -443,7 +583,8 @@ impl PreviewWidgets {
         content_stack.set_vhomogeneous(false);
         content_stack.add_named(&pdf_view.root, Some("pdf"));
         let video = preview_video();
-        content_stack.add_named(&video, Some("media"));
+        let audio_visualizer = audio::AudioVisualizer::new(&video, true);
+        content_stack.add_named(&audio_visualizer.overlay, Some("media"));
         let text_view = text::new_view("preview-text");
         let text_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
@@ -682,6 +823,8 @@ impl PreviewWidgets {
 
         Self {
             root,
+            panel,
+            float_toggle,
             stack,
             tab_title,
             tabs: [info_tab, work_tab, log_tab],
@@ -689,6 +832,7 @@ impl PreviewWidgets {
             icon,
             picture,
             video,
+            audio_visualizer,
             text_view,
             markdown_view,
             table_view,
@@ -753,6 +897,17 @@ impl PreviewWidgets {
 
     pub(super) fn render(&self, model: &AppModel, sender: &ComponentSender<AppModel>) {
         self.tab_title.set_label(model.inspector_page.title());
+        self.float_toggle
+            .set_tooltip_text(Some(if model.preview_floating {
+                "Dock inspector side-by-side"
+            } else {
+                "Float inspector over file panes"
+            }));
+        self.float_toggle.set_icon_name(if model.preview_floating {
+            "commander-panel-right-symbolic"
+        } else {
+            "commander-app-window-symbolic"
+        });
         self.stack
             .set_visible_child_name(model.inspector_page.name());
         for (button, page) in
@@ -1125,6 +1280,7 @@ impl PreviewWidgets {
         }
         self.rendered_preview.set(key);
         clear_video(&self.video);
+        self.audio_visualizer.deactivate();
         self.loading.cancel();
         self.content_stack.set_height_request(220);
         self.table_view.clear();
@@ -1185,7 +1341,7 @@ impl PreviewWidgets {
                     self.content_stack.set_visible_child_name("status");
                     return;
                 };
-                let bytes = glib::Bytes::from_owned(rgba.clone());
+                let bytes = glib::Bytes::from_owned(Arc::clone(rgba));
                 let texture = gdk::MemoryTexture::new(
                     width_i32,
                     height_i32,
@@ -1220,6 +1376,11 @@ impl PreviewWidgets {
             }
             PreviewPayload::Media { source, kind } => {
                 set_video(&self.video, source);
+                if *kind == "Audio" {
+                    self.audio_visualizer.activate(&preview.path);
+                } else {
+                    self.audio_visualizer.deactivate();
+                }
                 self.video.set_tooltip_text(Some(kind));
                 self.content_stack.set_visible_child_name("media");
             }

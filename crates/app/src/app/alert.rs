@@ -11,6 +11,7 @@ struct Response {
     id: String,
     label: String,
     appearance: adw::ResponseAppearance,
+    enabled: bool,
 }
 
 /// A response handler and the response id it listens for (`None` for all).
@@ -22,10 +23,12 @@ pub(super) struct AlertSheet {
     extra: gtk::Box,
     actions: gtk::Box,
     responses: Rc<RefCell<Vec<Response>>>,
+    buttons: Rc<RefCell<HashMap<String, gtk::Button>>>,
     handlers: Rc<RefCell<Vec<Handler>>>,
     close_response: Rc<RefCell<Option<String>>>,
     default_response: Rc<RefCell<Option<String>>>,
     responded: Rc<Cell<bool>>,
+    custom_focus: Rc<Cell<bool>>,
 }
 
 impl AlertSheet {
@@ -46,6 +49,8 @@ impl AlertSheet {
             let label = gtk::Label::new(Some(heading));
             label.set_xalign(0.0);
             label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            label.set_max_width_chars(46);
             label.add_css_class("alert-heading");
             heading_space.append(&label);
         }
@@ -59,17 +64,18 @@ impl AlertSheet {
             label.set_xalign(0.0);
             label.set_wrap(true);
             label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            label.set_max_width_chars(62);
             label.set_selectable(true);
             label.set_can_focus(false);
             label.add_css_class("alert-body");
-            // Long reports (folder comparisons) scroll; ordinary prompts stay flat so
-            // the scroller cannot add slack around a two-line body.
-            if body.lines().count() > 12 {
+            // Long or wrapped reports scroll; short prompts stay flat so the
+            // scroller cannot add slack around a two-line body.
+            if body.lines().count() > 8 || body.len() > 380 {
                 let scroll = gtk::ScrolledWindow::builder()
                     .hscrollbar_policy(gtk::PolicyType::Never)
                     .vscrollbar_policy(gtk::PolicyType::Automatic)
                     .propagate_natural_height(true)
-                    .max_content_height(340)
+                    .max_content_height(320)
                     .child(&label)
                     .build();
                 scroll.add_css_class("alert-body-scroll");
@@ -80,6 +86,9 @@ impl AlertSheet {
         }
         let extra = gtk::Box::new(gtk::Orientation::Vertical, 0);
         extra.add_css_class("alert-extra");
+        if body.is_none() {
+            extra.add_css_class("alert-extra-compact");
+        }
         extra.set_visible(false);
         content.append(&extra);
         root.append(&content);
@@ -87,16 +96,23 @@ impl AlertSheet {
         actions.add_css_class("dialog-actions");
         actions.set_halign(gtk::Align::End);
         root.append(&actions);
-        dialog.set_child(Some(&root));
+        let clamp = adw::Clamp::builder()
+            .maximum_size(540)
+            .tightening_threshold(440)
+            .child(&root)
+            .build();
+        dialog.set_child(Some(&clamp));
         Self {
             dialog,
             extra,
             actions,
             responses: Rc::default(),
+            buttons: Rc::default(),
             handlers: Rc::default(),
             close_response: Rc::default(),
             default_response: Rc::default(),
             responded: Rc::default(),
+            custom_focus: Rc::default(),
         }
     }
 
@@ -116,6 +132,7 @@ impl AlertSheet {
             id: id.to_owned(),
             label: label.to_owned(),
             appearance: adw::ResponseAppearance::Default,
+            enabled: true,
         });
     }
 
@@ -127,6 +144,20 @@ impl AlertSheet {
             .find(|response| response.id == id)
         {
             response.appearance = appearance;
+        }
+    }
+
+    pub(super) fn set_response_enabled(&self, id: &str, enabled: bool) {
+        if let Some(response) = self
+            .responses
+            .borrow_mut()
+            .iter_mut()
+            .find(|response| response.id == id)
+        {
+            response.enabled = enabled;
+        }
+        if let Some(button) = self.buttons.borrow().get(id) {
+            button.set_sensitive(enabled);
         }
     }
 
@@ -146,6 +177,48 @@ impl AlertSheet {
             self.extra.append(child);
         }
         self.extra.set_visible(child.is_some());
+    }
+
+    /// Reliably focuses a `gtk::Entry` after GTK maps the floating sheet and
+    /// applies an optional initial selection (`Some(-1)` selects all; `Some(n)`
+    /// selects `0..n`), avoiding GTK4's `gtk-entry-select-on-focus` overwrite.
+    pub(super) fn focus_entry(&self, entry: &gtk::Entry, selection_end: Option<i32>) {
+        self.custom_focus.set(true);
+        let entry_weak = entry.downgrade();
+        let applied = Rc::new(Cell::new(false));
+        entry.connect_map(move |_| {
+            if applied.replace(true) {
+                return;
+            }
+            let entry_weak = entry_weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(entry) = entry_weak.upgrade() {
+                    entry.grab_focus_without_selecting();
+                    if let Some(end) = selection_end {
+                        entry.select_region(0, end);
+                    }
+                }
+            });
+        });
+    }
+
+    /// Reliably focuses a non-Entry widget (e.g. `PasswordEntry` or `DropDown`)
+    /// after GTK maps the floating sheet.
+    pub(super) fn focus_widget(&self, widget: &impl IsA<gtk::Widget>) {
+        self.custom_focus.set(true);
+        let weak = widget.as_ref().downgrade();
+        let applied = Rc::new(Cell::new(false));
+        widget.connect_map(move |_| {
+            if applied.replace(true) {
+                return;
+            }
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(widget) = weak.upgrade() {
+                    widget.grab_focus();
+                }
+            });
+        });
     }
 
     /// Registers a handler for one response id, or for every response when
@@ -172,9 +245,11 @@ impl AlertSheet {
             }
         });
         self.dialog.present(parent);
-        // Keyboard focus starts on the default action so Enter and the focus
-        // ring agree; callers that want a field focused grab it afterwards.
-        if let Some(button) = default_button {
+        // Keyboard focus starts on the default action unless a caller opted
+        // into focusing an input control via `focus_entry` / `focus_widget`.
+        if !self.custom_focus.get()
+            && let Some(button) = default_button
+        {
             button.grab_focus();
         }
     }
@@ -183,6 +258,7 @@ impl AlertSheet {
         while let Some(previous) = self.actions.first_child() {
             self.actions.remove(&previous);
         }
+        self.buttons.borrow_mut().clear();
         let responses = self.responses.borrow();
         let stacked = responses.len() > 3;
         if stacked {
@@ -191,10 +267,33 @@ impl AlertSheet {
             self.actions.add_css_class("dialog-actions-stacked");
         }
         let default_response = self.default_response.borrow().clone();
+        let close_response = self.close_response.borrow().clone();
+        let mut order: Vec<usize> = (0..responses.len()).collect();
+        if stacked {
+            // In vertical button stacks, place the suggested/default CTA at the
+            // top, secondary actions in the middle, destructive actions below
+            // neutral ones, and the cancel/close action at the very bottom.
+            order.sort_by_key(|&idx| {
+                let r = &responses[idx];
+                let is_close = close_response.as_deref() == Some(r.id.as_str());
+                let is_default = default_response.as_deref() == Some(r.id.as_str());
+                if is_close {
+                    (3u8, idx)
+                } else if r.appearance == adw::ResponseAppearance::Suggested || is_default {
+                    (0u8, idx)
+                } else if r.appearance == adw::ResponseAppearance::Destructive {
+                    (2u8, idx)
+                } else {
+                    (1u8, idx)
+                }
+            });
+        }
         let mut default_button = None;
-        for response in responses.iter() {
+        for idx in order {
+            let response = &responses[idx];
             let button = gtk::Button::with_label(&response.label);
             button.set_hexpand(stacked);
+            button.set_sensitive(response.enabled);
             match response.appearance {
                 adw::ResponseAppearance::Suggested => button.add_css_class("suggested-action"),
                 adw::ResponseAppearance::Destructive => {
@@ -213,6 +312,9 @@ impl AlertSheet {
                 self.dialog.set_default_widget(Some(&button));
                 default_button = Some(button.clone());
             }
+            self.buttons
+                .borrow_mut()
+                .insert(response.id.clone(), button.clone());
             self.actions.append(&button);
         }
         default_button

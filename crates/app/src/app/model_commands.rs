@@ -3,6 +3,430 @@
 use super::*;
 
 impl AppModel {
+    pub(super) fn unlock_pdf_preview(
+        &mut self,
+        path: VPath,
+        password: String,
+        sender: &ComponentSender<Self>,
+    ) {
+        self.preview_visible = true;
+        self.inspector_page = InspectorPage::Info;
+        self.preview_state.generation = self.preview_state.generation.wrapping_add(1);
+        let generation = self.preview_state.generation;
+        self.preview_state.path = Some(path.clone());
+        self.preview_state.loading = true;
+        self.preview_state.error = None;
+        let cancel = CancelToken::new();
+        self.preview_state.cancel = Some(cancel.clone());
+        let vfs = Arc::clone(&self.vfs);
+        let input = sender.input_sender().clone();
+        match thread::Builder::new()
+            .name("commander-pdf-unlock-preview".to_owned())
+            .spawn(move || {
+                let outcome = (|| -> Result<Preview, PreviewError> {
+                    let metadata = vfs.stat(&path, false)?;
+                    let mut bytes = Vec::new();
+                    std::io::Read::read_to_end(&mut vfs.open_read(&path)?, &mut bytes)?;
+                    let doc = dualpane_thumbs::pdf::PdfDocument::load_with_password(
+                        bytes, &password, &cancel,
+                    )?;
+                    Ok(Preview {
+                        path: path.clone(),
+                        metadata,
+                        payload: PreviewPayload::Pdf(doc),
+                    })
+                })();
+                let _ = input.send(AppMsg::PreviewReady {
+                    generation,
+                    path,
+                    result: outcome,
+                });
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => {
+                self.preview_state.loading = false;
+                self.preview_state.error = Some(format!("Could not unlock PDF preview: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn on_toggle_expand_folder(
+        &mut self,
+        pane: PaneId,
+        path: VPath,
+        sender: &ComponentSender<Self>,
+    ) {
+        if self.pane(pane).view_mode != PaneViewMode::List {
+            return;
+        }
+        self.active_pane = pane;
+        let previous_cursor_key = self
+            .pane(pane)
+            .display_row_info(self.pane(pane).cursor_row)
+            .map(|row| row.key);
+        let state = self.pane_mut(pane);
+        if state.tree_expansion.collapse(&path) {
+            state.tree_revision = state.tree_revision.wrapping_add(1);
+            state.clamp_cursor_and_prune_selection();
+            if let Some(new_row) = previous_cursor_key
+                .as_ref()
+                .and_then(|key| state.find_display_row_by_key(key))
+                .or_else(|| state.find_display_row_by_path(&path).map(|(row, _)| row))
+            {
+                state.cursor_row = new_row;
+            }
+            return;
+        }
+        if state.selection.is_empty()
+            && let Some((row, _)) = state.find_display_row_by_path(&path)
+        {
+            state.cursor_row = row;
+        }
+        let show_hidden = state.show_hidden;
+        let sort = state.sort;
+        let generation = state.generation;
+        let vfs = Arc::clone(&self.vfs);
+        let input = sender.input_sender().clone();
+        match thread::Builder::new()
+            .name("commander-expand-folder".to_owned())
+            .spawn(move || {
+                let cancel = CancelToken::new();
+                let result = crate::features::list_tree::load_tree_children(
+                    vfs.as_ref(),
+                    &path,
+                    show_hidden,
+                    sort,
+                    &cancel,
+                );
+                let _ = input.send(AppMsg::FolderExpanded {
+                    pane,
+                    path,
+                    generation,
+                    result,
+                });
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => {
+                self.pane_mut(pane).error = Some(format!("Could not expand folder: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn schedule_inline_folder_sizes(
+        &mut self,
+        pane: PaneId,
+        sender: &ComponentSender<Self>,
+    ) {
+        if !self.list_columns.inline_folder_sizes {
+            return;
+        }
+        let Some(listing) = self.pane(pane).active().listing.clone() else {
+            return;
+        };
+        if crate::gvfs_fs::under_gvfs(listing.parent()) {
+            return;
+        }
+        let dirs: Vec<VPath> = listing
+            .rows()
+            .filter(|entry| entry.kind() == EntryKind::Directory)
+            .map(|entry| listing.parent().join_name(entry.name()))
+            .filter(|path| !self.folder_sizes.contains_key(path))
+            .take(64)
+            .collect();
+        if dirs.is_empty() {
+            return;
+        }
+        let control = self
+            .folder_sizes_cancel
+            .get_or_insert_with(dualpane_engine::JobControl::default)
+            .clone();
+        let vfs = Arc::clone(&self.vfs);
+        let input = sender.input_sender().clone();
+        if let Ok(worker) = thread::Builder::new()
+            .name("commander-inline-folder-sizes".to_owned())
+            .spawn(move || {
+                for dir in dirs {
+                    if control.cancel_token().is_cancelled() {
+                        break;
+                    }
+                    if let Ok(plan) = dualpane_engine::scan_sources(
+                        vfs.as_ref(),
+                        std::slice::from_ref(&dir),
+                        ScanOptions::default(),
+                        &control,
+                        |_| {},
+                    ) {
+                        let _ = input.send(AppMsg::InlineFolderSizeReady {
+                            path: dir,
+                            bytes: plan.total_bytes,
+                        });
+                    }
+                }
+            })
+        {
+            self.aux_workers.push(worker);
+        }
+    }
+
+    pub(super) fn invalidate_inline_folder_sizes(&mut self, parent: Option<&VPath>) {
+        if self.folder_sizes.is_empty() {
+            return;
+        }
+        let before = self.folder_sizes.len();
+        if let Some(parent) = parent {
+            self.folder_sizes
+                .retain(|path, _| path.parent().as_ref() != Some(parent));
+        } else {
+            self.folder_sizes.clear();
+        }
+        if self.folder_sizes.len() != before {
+            self.folder_sizes_revision = self.folder_sizes_revision.wrapping_add(1);
+        }
+    }
+
+    pub(super) fn on_create_link(
+        &mut self,
+        pane: PaneId,
+        target: VPath,
+        destination: VPath,
+        name: String,
+        symbolic: bool,
+        sender: &ComponentSender<Self>,
+    ) {
+        let vfs = Arc::clone(&self.vfs);
+        let input = sender.input_sender().clone();
+        match thread::Builder::new()
+            .name("commander-create-link".to_owned())
+            .spawn(move || {
+                let outcome = if symbolic {
+                    crate::features::links::create_symlink(
+                        vfs.as_ref(),
+                        &target,
+                        &destination,
+                        OsStr::new(name.trim()),
+                    )
+                } else {
+                    crate::features::links::create_hard_link(
+                        vfs.as_ref(),
+                        &target,
+                        &destination,
+                        OsStr::new(name.trim()),
+                    )
+                };
+                match outcome {
+                    Ok(path) => {
+                        let kind = if symbolic { "symbolic" } else { "hard" };
+                        let _ = input.send(AppMsg::LinkActionFinished {
+                            pane,
+                            reveal: Some(path),
+                            result: Ok(format!("Created {kind} link")),
+                        });
+                    }
+                    Err(error) => {
+                        let _ = input.send(AppMsg::LinkActionFinished {
+                            pane,
+                            reveal: None,
+                            result: Err(error),
+                        });
+                    }
+                }
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => {
+                self.pane_mut(pane).error = Some(format!("Could not create link: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn on_retarget_symlink(
+        &mut self,
+        pane: PaneId,
+        link: VPath,
+        new_target: VPath,
+        sender: &ComponentSender<Self>,
+    ) {
+        let vfs = Arc::clone(&self.vfs);
+        let input = sender.input_sender().clone();
+        match thread::Builder::new()
+            .name("commander-retarget-link".to_owned())
+            .spawn(move || {
+                let result =
+                    crate::features::links::retarget_symlink(vfs.as_ref(), &link, &new_target)
+                        .map(|()| "Updated symlink target".to_owned());
+                let _ = input.send(AppMsg::LinkActionFinished {
+                    pane,
+                    reveal: Some(link),
+                    result,
+                });
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => {
+                self.pane_mut(pane).error =
+                    Some(format!("Could not update symlink target: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn on_open_trash(&mut self, sender: &ComponentSender<Self>) {
+        match crate::features::trash::ensure_trash_files_dir() {
+            Ok(trash_dir) => self.navigate(self.active_pane, trash_dir, sender),
+            Err(error) => self.pane_mut(self.active_pane).error = Some(error),
+        }
+    }
+
+    pub(super) fn on_restore_from_trash(&mut self, pane: PaneId, sender: &ComponentSender<Self>) {
+        let items = self.operation_sources(pane);
+        if items.is_empty() {
+            self.pane_mut(pane).error = Some("Select one or more trashed items to restore".into());
+            return;
+        }
+        let vfs = Arc::clone(&self.vfs);
+        let input = sender.input_sender().clone();
+        match thread::Builder::new()
+            .name("commander-trash-restore".to_owned())
+            .spawn(move || {
+                let result =
+                    crate::features::trash::restore_from_trash(vfs.as_ref(), &items).map(|count| {
+                        if count == 1 {
+                            "Restored 1 item from Trash".to_owned()
+                        } else {
+                            format!("Restored {count} items from Trash")
+                        }
+                    });
+                let _ = input.send(AppMsg::TrashActionFinished(result));
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => {
+                self.pane_mut(pane).error = Some(format!("Could not start Trash restore: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn on_empty_trash(&mut self, sender: &ComponentSender<Self>) {
+        let vfs = Arc::clone(&self.vfs);
+        let input = sender.input_sender().clone();
+        match thread::Builder::new()
+            .name("commander-trash-empty".to_owned())
+            .spawn(move || {
+                let result = crate::features::trash::empty_trash(vfs.as_ref()).map(|count| {
+                    if count == 0 {
+                        "Trash is already empty".to_owned()
+                    } else if count == 1 {
+                        "Emptied 1 item from Trash".to_owned()
+                    } else {
+                        format!("Emptied {count} items from Trash")
+                    }
+                });
+                let _ = input.send(AppMsg::TrashActionFinished(result));
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => {
+                self.pane_mut(self.active_pane).error =
+                    Some(format!("Could not empty Trash: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn on_create_from_template(
+        &mut self,
+        pane: PaneId,
+        template: VPath,
+        name: String,
+        sender: &ComponentSender<Self>,
+    ) {
+        let destination = self.pane(pane).current_directory().clone();
+        let input = sender.input_sender().clone();
+        match thread::Builder::new()
+            .name("commander-new-template".to_owned())
+            .spawn(move || {
+                let result = crate::features::templates::create_from_template(
+                    &template,
+                    &destination,
+                    OsStr::new(name.trim()),
+                );
+                let _ = input.send(AppMsg::TemplateCreated { pane, result });
+            }) {
+            Ok(worker) => self.aux_workers.push(worker),
+            Err(error) => {
+                self.pane_mut(pane).error =
+                    Some(format!("Could not create from template: {error}"));
+            }
+        }
+    }
+
+    pub(super) fn on_new_window(&mut self) -> Option<AppMsg> {
+        let current = self
+            .archive_mounts
+            .display(self.pane(self.active_pane).current_directory());
+        let other = self
+            .archive_mounts
+            .display(self.pane(self.active_pane.other()).current_directory());
+        match std::env::current_exe().and_then(|exe| {
+            std::process::Command::new(exe)
+                .arg("--new-window")
+                .arg("--left")
+                .arg(current.as_path())
+                .arg("--right")
+                .arg(other.as_path())
+                .spawn()
+        }) {
+            Ok(_) => {}
+            Err(error) => {
+                self.pane_mut(self.active_pane).error =
+                    Some(format!("Could not open a new window: {error}"));
+            }
+        }
+        None
+    }
+
+    pub(super) fn on_external_request(
+        &mut self,
+        request: crate::file_manager_dbus::ExternalRequest,
+        sender: &ComponentSender<Self>,
+    ) {
+        use crate::file_manager_dbus::ExternalRequest;
+        let pane = self.active_pane;
+        match request {
+            ExternalRequest::Folders(paths) => {
+                if let Some((first, rest)) = paths.split_first() {
+                    self.navigate(pane, first.clone(), sender);
+                    for extra in rest {
+                        let state = self.pane_mut(pane);
+                        state.tabs.push(TabState::new(extra.clone()));
+                        state.tabs_revision = state.tabs_revision.wrapping_add(1);
+                    }
+                    if !rest.is_empty() {
+                        self.persist_session();
+                    }
+                }
+            }
+            ExternalRequest::Items(paths) => {
+                if let Some((first, rest)) = paths.split_first() {
+                    self.reveal_path(pane, first.clone(), sender);
+                    for extra in rest {
+                        if let Some(parent) = extra.parent() {
+                            let state = self.pane_mut(pane);
+                            state.tabs.push(TabState::new(parent));
+                            state.tabs_revision = state.tabs_revision.wrapping_add(1);
+                        }
+                    }
+                    if !rest.is_empty() {
+                        self.persist_session();
+                    }
+                }
+            }
+            ExternalRequest::ItemProperties(paths) => {
+                if let Some(first) = paths.first() {
+                    self.reveal_path(pane, first.clone(), sender);
+                    self.preview_visible = true;
+                    self.inspector_page = InspectorPage::Info;
+                    self.refresh_grid_column_estimates();
+                }
+            }
+        }
+        self.present_window_epoch = self.present_window_epoch.wrapping_add(1);
+    }
+
     pub(super) fn on_cycle_tab(&mut self, command: CommandId) -> Option<AppMsg> {
         let pane = self.active_pane;
         let state = self.pane(pane);
@@ -34,6 +458,13 @@ impl AppModel {
         self.panes[0].cancel_work();
         self.panes[1].cancel_work();
         self.panes.swap(0, 1);
+        for pane in &mut self.panes {
+            pane.tabs_revision = pane.tabs_revision.wrapping_add(1);
+            pane.selection_revision = pane.selection_revision.wrapping_add(1);
+            pane.scroll_restore_epoch = pane.scroll_restore_epoch.wrapping_add(1);
+            pane.tree_revision = pane.tree_revision.wrapping_add(1);
+            pane.miller_revision = pane.miller_revision.wrapping_add(1);
+        }
         self.start_listing(PaneId::Left, sender);
         self.start_listing(PaneId::Right, sender);
         self.persist_session();
@@ -344,6 +775,7 @@ impl AppModel {
             CommandId::ClearSelection => Some(AppMsg::ClearSelectionActive),
             CommandId::InvertSelection => Some(AppMsg::InvertSelectionActive),
             CommandId::ClearLayered => Some(AppMsg::ClearLayered),
+            CommandId::NewWindow => self.on_new_window(),
             CommandId::NewTab => Some(AppMsg::NewTabActive),
             CommandId::CloseTab => Some(AppMsg::CloseTabActive),
             CommandId::PreviousTab | CommandId::NextTab => self.on_cycle_tab(command),
@@ -381,6 +813,7 @@ impl AppModel {
             }
             CommandId::FocusSidebar => self.on_focus_sidebar(),
             CommandId::TogglePreview => Some(AppMsg::TogglePreview),
+            CommandId::ToggleInspectorFloat => Some(AppMsg::ToggleInspectorFloat),
             CommandId::FocusInspector => self.on_focus_inspector(),
             CommandId::QuickLook => Some(AppMsg::ToggleQuickLook),
             CommandId::ToggleHidden => Some(AppMsg::ToggleHiddenActive),
@@ -402,6 +835,25 @@ impl AppModel {
             CommandId::DetailsView => Some(AppMsg::SetViewMode(PaneViewMode::List)),
             CommandId::CompactView => Some(AppMsg::SetViewMode(PaneViewMode::Columns)),
             CommandId::IconsView => Some(AppMsg::SetViewMode(PaneViewMode::Grid)),
+            CommandId::ConfigureColumns => {
+                dialogs::show_columns_dialog(self.list_columns.clone(), sender);
+                None
+            }
+            CommandId::ToggleExpandFolder => {
+                let pane = self.active_pane;
+                if self.pane(pane).view_mode == PaneViewMode::List
+                    && let Some((path, EntryKind::Directory)) = self.focused_item(pane)
+                {
+                    Some(AppMsg::ToggleExpandFolder(pane, path))
+                } else {
+                    None
+                }
+            }
+            CommandId::ToggleInlineFolderSizes => {
+                let mut updated = self.list_columns.clone();
+                updated.inline_folder_sizes = !updated.inline_folder_sizes;
+                Some(AppMsg::UpdateListColumns(updated))
+            }
             CommandId::SortByName => Some(AppMsg::SetSort(self.active_pane, SortKey::Name)),
             CommandId::SortBySize => Some(AppMsg::SetSort(self.active_pane, SortKey::Size)),
             CommandId::SortByModified => Some(AppMsg::SetSort(self.active_pane, SortKey::Modified)),
@@ -449,8 +901,53 @@ impl AppModel {
                 show_new_file_dialog(sender);
                 None
             }
+            CommandId::NewFromTemplate => {
+                let pane = self.active_pane;
+                let directory = self.pane(pane).current_directory().clone();
+                dialogs::show_new_from_template_dialog(pane, directory, sender);
+                None
+            }
+            CommandId::OpenTrash => Some(AppMsg::OpenTrash),
+            CommandId::RestoreFromTrash => Some(AppMsg::RestoreFromTrash(self.active_pane)),
+            CommandId::EmptyTrash => Some(AppMsg::ConfirmEmptyTrash),
             CommandId::NewDirectory => {
                 show_new_directory_dialog(sender);
+                None
+            }
+            CommandId::CreateSymlink | CommandId::CreateHardlink => {
+                let pane = self.active_pane;
+                let symbolic = command == CommandId::CreateSymlink;
+                if let Some((target, _)) = self.focused_item(pane) {
+                    let destination = if self.dual_pane {
+                        self.pane(pane.other()).current_directory().clone()
+                    } else {
+                        self.pane(pane).current_directory().clone()
+                    };
+                    let dest_pane = if self.dual_pane { pane.other() } else { pane };
+                    dialogs::show_create_link_dialog(
+                        dest_pane,
+                        target,
+                        destination,
+                        symbolic,
+                        sender,
+                    );
+                } else {
+                    self.pane_mut(pane).error = Some("Select an item to link".to_owned());
+                }
+                None
+            }
+            CommandId::EditSymlinkTarget => {
+                let pane = self.active_pane;
+                if let Some((link, EntryKind::Symlink)) = self.focused_item(pane) {
+                    let current = self
+                        .vfs
+                        .read_link(&link)
+                        .map_or_else(|_| String::new(), |p| p.to_string_lossy().into_owned());
+                    dialogs::show_edit_symlink_dialog(pane, link, current, sender);
+                } else {
+                    self.pane_mut(pane).error =
+                        Some("Select a symbolic link to edit its target".to_owned());
+                }
                 None
             }
             CommandId::DeletePermanent => self.on_delete_permanent(sender),
@@ -467,10 +964,115 @@ impl AppModel {
                 None
             }
             CommandId::ViewFile | CommandId::EditFile => Some(AppMsg::OpenCursor),
+            CommandId::QuickEdit => {
+                let pane = self.active_pane;
+                if let Some((path, EntryKind::File)) = self.focused_item(pane) {
+                    editor_view::show(Arc::clone(&self.vfs), path, sender);
+                } else {
+                    self.pane_mut(pane).error =
+                        Some("Select a regular file to open in Quick Edit".to_owned());
+                }
+                None
+            }
+            CommandId::UnlockPreviewPdf => {
+                let pane = self.active_pane;
+                if let Some((path, EntryKind::File)) = self.focused_item(pane) {
+                    dialogs::show_unlock_pdf_preview_dialog(path, sender);
+                } else {
+                    self.pane_mut(pane).error =
+                        Some("Select a PDF file to unlock its preview".to_owned());
+                }
+                None
+            }
             CommandId::RecursiveSearch => Some(AppMsg::OpenSearch(true)),
             CommandId::UnifiedSearch => Some(AppMsg::OpenSearch(false)),
             CommandId::Checksum => {
                 self.start_checksum(sender);
+                None
+            }
+            CommandId::GenerateChecksumManifest => {
+                let pane = self.active_pane;
+                let base_dir = self.pane(pane).current_directory().clone();
+                let sources = self.operation_sources(pane);
+                if sources.is_empty() {
+                    self.pane_mut(pane).error =
+                        Some("Select one or more items to generate SHA256SUMS".to_owned());
+                    return;
+                }
+                let vfs = Arc::clone(&self.vfs);
+                let input = sender.input_sender().clone();
+                if let Ok(worker) = thread::Builder::new()
+                    .name("commander-checksum-manifest".to_owned())
+                    .spawn(move || {
+                        let cancel = CancelToken::new();
+                        let algo = crate::features::checksums::ChecksumAlgorithm::Sha256;
+                        let outcome = crate::features::checksums::generate_manifest(
+                            vfs.as_ref(),
+                            &base_dir,
+                            &sources,
+                            algo,
+                            &cancel,
+                        )
+                        .and_then(|(content, count)| {
+                            let target = unique_renamed_path(
+                                &base_dir.join_name(OsStr::new(algo.default_filename())),
+                                |candidate| vfs.stat(candidate, false).is_ok(),
+                            );
+                            let mut writer = vfs
+                                .create_write(
+                                    &target,
+                                    dualpane_core::SizeHint::Exact(content.len() as u64),
+                                )
+                                .map_err(|e| format!("Could not create manifest: {e}"))?;
+                            std::io::Write::write_all(&mut writer, content.as_bytes())
+                                .map_err(|e| format!("Could not write manifest: {e}"))?;
+                            Ok(format!(
+                                "Wrote {} ({count} file(s))",
+                                target
+                                    .file_name()
+                                    .map_or_else(|| target.to_string(), display_name)
+                            ))
+                        });
+                        let _ = input.send(AppMsg::ChecksumManifestFinished(outcome));
+                    })
+                {
+                    self.aux_workers.push(worker);
+                }
+                None
+            }
+            CommandId::VerifyChecksumManifest => {
+                let pane = self.active_pane;
+                let Some((manifest, EntryKind::File)) = self.focused_item(pane) else {
+                    self.pane_mut(pane).error =
+                        Some("Select a checksum manifest file (e.g. SHA256SUMS)".to_owned());
+                    return;
+                };
+                let vfs = Arc::clone(&self.vfs);
+                let input = sender.input_sender().clone();
+                if let Ok(worker) = thread::Builder::new()
+                    .name("commander-verify-manifest".to_owned())
+                    .spawn(move || {
+                        let cancel = CancelToken::new();
+                        let outcome = crate::features::checksums::verify_manifest(
+                            vfs.as_ref(),
+                            &manifest,
+                            &cancel,
+                        )
+                        .map(|report| report.summary());
+                        let _ = input.send(AppMsg::ChecksumManifestFinished(outcome));
+                    })
+                {
+                    self.aux_workers.push(worker);
+                }
+                None
+            }
+            CommandId::AnalyzeDiskUsage => {
+                let pane = self.active_pane;
+                let target = match self.focused_item(pane) {
+                    Some((path, EntryKind::Directory)) => path,
+                    _ => self.pane(pane).current_directory().clone(),
+                };
+                disk_usage_view::show(Arc::clone(&self.vfs), target, sender);
                 None
             }
             CommandId::Permissions => self.on_permissions(sender),
@@ -569,6 +1171,13 @@ impl AppModel {
                     self.pane_mut(self.active_pane).error =
                         Some("Select two files, or focus one file in each panel".into());
                 }
+                None
+            }
+            CommandId::ConnectS3 => {
+                let pane = self.active_pane;
+                let dir = self.pane(pane).current_directory().clone();
+                let selected = self.operation_sources(pane);
+                s3_view::show(dir, selected, sender);
                 None
             }
             CommandId::CompareDirectories => self.on_compare_directories(sender),

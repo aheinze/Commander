@@ -368,7 +368,7 @@ fn gtk_saved_remotes_edit_from_sidebar_save_offline_cancel_and_keep_credentials_
     remote.grab_focus();
     snapshot(app.widget(), "remote-saved-focus-light");
     let saved_path =
-        Path::new(&std::env::var_os("XDG_STATE_HOME").unwrap()).join("dualpane/session.toml");
+        Path::new(&std::env::var_os("XDG_STATE_HOME").unwrap()).join("commander/session.toml");
     wait_until(|| std::fs::read_to_string(&saved_path).is_ok_and(|text| text.contains(&updated)));
     let saved = std::fs::read_to_string(saved_path).unwrap();
     assert!(!saved.contains(&original));

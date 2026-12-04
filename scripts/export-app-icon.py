@@ -17,7 +17,7 @@ def main():
     # Resize from the smooth source while retaining its transparent background.
     for size, destination in (
         (1024, branding / "commander-icon.png"),
-        (512, root / "packaging/org.example.Dualpane.png"),
+        (512, root / "packaging/com.agentejo.Commander.png"),
     ):
         subprocess.run(
             [magick, str(master), "-filter", "Lanczos", "-resize", f"{size}x{size}",

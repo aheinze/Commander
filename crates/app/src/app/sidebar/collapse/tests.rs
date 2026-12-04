@@ -89,7 +89,7 @@ fn gtk_sidebar_groups_collapse_restore_and_keep_actions_available() {
     wait_until(|| {
         !app.model().pane(PaneId::Left).loading && app.widgets().sidebar_favorite_groups.len() == 1
     });
-    assert_eq!(app.widgets().sidebar_groups.len(), 6);
+    assert_eq!(app.widgets().sidebar_groups.len(), 7);
     for group in app
         .widgets()
         .sidebar_groups
@@ -213,7 +213,7 @@ fn gtk_sidebar_groups_collapse_restore_and_keep_actions_available() {
     apply_appearance(AppearanceMode::Light);
     snapshot(&app, "sidebar-groups-collapsed-light");
     let state_file = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").unwrap())
-        .join("dualpane/session.toml");
+        .join("commander/session.toml");
     wait_until(|| {
         std::fs::read_to_string(&state_file)
             .ok()

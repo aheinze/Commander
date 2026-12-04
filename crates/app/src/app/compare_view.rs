@@ -44,36 +44,44 @@ pub(super) fn show(
     let parent = relm4::main_application()
         .active_window()
         .or_else(|| relm4::main_application().windows().first().cloned())?;
-    let dialog = adw::Dialog::builder()
-        .title("Compare and sync folders")
-        .content_width(860)
-        .content_height(640)
-        .build();
-    let view = adw::ToolbarView::new();
-    view.add_top_bar(&chrome::dialog_header(&dialog));
-    let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
-    root.set_margin_start(18);
-    root.set_margin_end(18);
-    root.set_margin_top(8);
-    root.set_margin_bottom(18);
-    let roots = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    for (name, path) in [("Left", &left), ("Right", &right)] {
-        let label = gtk::Label::new(Some(&format!("{name}: {path}")));
+    let (dialog, view) =
+        dialogs::utility_dialog("Compare and Sync Folders", 880, 660, "compare-sync-dialog");
+    let (root, footer) = power_tools::layout(&view);
+
+    let route_card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    route_card.add_css_class("compare-route-card");
+    let make_endpoint = |eyebrow: &str, path: &VPath| {
+        let box_ = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        box_.add_css_class("compare-endpoint");
+        box_.set_hexpand(true);
+        let head = gtk::Label::new(Some(eyebrow));
+        head.set_xalign(0.0);
+        head.add_css_class("compare-endpoint-eyebrow");
+        let label = gtk::Label::new(Some(&path.to_string()));
         label.set_xalign(0.0);
         label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         label.set_width_chars(1);
         label.set_tooltip_text(Some(&path.to_string()));
         label.set_selectable(true);
-        roots.append(&label);
-    }
-    root.append(&roots);
-    let options = gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .min_children_per_line(1)
-        .max_children_per_line(3)
-        .column_spacing(12)
-        .row_spacing(6)
-        .build();
+        label.set_can_focus(false);
+        label.add_css_class("compare-endpoint-path");
+        box_.append(&head);
+        box_.append(&label);
+        box_
+    };
+    let left_box = make_endpoint("Left folder", &left);
+    let swap_btn = gtk::Button::with_label("→");
+    swap_btn.add_css_class("compare-swap-button");
+    swap_btn.set_valign(gtk::Align::Center);
+    swap_btn.set_tooltip_text(Some("Swap sync direction"));
+    let right_box = make_endpoint("Right folder", &right);
+    route_card.append(&left_box);
+    route_card.append(&swap_btn);
+    route_card.append(&right_box);
+    root.append(&route_card);
+
+    let options = gtk::Box::new(gtk::Orientation::Horizontal, 14);
+    options.add_css_class("compare-options-bar");
     let direction = gtk::DropDown::from_strings(&["Left → Right", "Right → Left"]);
     direction.set_tooltip_text(Some("Choose which folder supplies the changes"));
     let verify = gtk::CheckButton::with_label("Compare file contents");
@@ -88,10 +96,11 @@ pub(super) fn show(
     options.append(&verify);
     options.append(&mirror);
     root.append(&options);
+
     let route = gtk::Label::new(None);
     route.set_xalign(0.0);
     route.set_wrap(true);
-    route.add_css_class("heading");
+    route.add_css_class("compare-route-summary");
     root.append(&route);
     let status = notifications::Feedback::default();
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -99,36 +108,41 @@ pub(super) fn show(
         Some(gtk::NoSelection::new(Some(store.clone()))),
         Some(action_factory()),
     );
-    list.add_css_class("boxed-list");
+    list.add_css_class("compare-action-list");
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vexpand(true)
         .child(&list)
         .build();
+    scroll.add_css_class("power-tools-table-card");
     root.append(&scroll);
     let note = gtk::Label::new(Some(
-        "Copied files are verified before replacement. Mirror removals go to Trash. Recovery backups and transfer temporary files are excluded. Resolve file/folder type conflicts before syncing.",
+        "Copied files are verified before replacement. Mirror removals go to Trash. Recovery backups and transfer temporary files are excluded.",
     ));
     note.set_xalign(0.0);
     note.set_wrap(true);
-    note.set_max_width_chars(90);
-    note.add_css_class("dim-label");
+    note.set_max_width_chars(95);
+    note.add_css_class("file-tool-summary");
     root.append(&note);
-    let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let refresh = gtk::Button::with_label("Compare again");
-    let stop = gtk::Button::with_label("Stop");
-    let apply = gtk::Button::with_label("Apply reviewed changes");
+    let refresh = power_tools::button("Compare again");
+    let stop = power_tools::button("Stop");
+    let apply = power_tools::button("Apply reviewed changes");
     apply.add_css_class("suggested-action");
     apply.set_sensitive(false);
-    let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    spacer.set_hexpand(true);
-    footer.append(&refresh);
-    footer.append(&stop);
-    footer.append(&spacer);
+    footer.prepend(&stop);
+    footer.prepend(&refresh);
     footer.append(&apply);
-    root.append(&footer);
-    view.set_content(Some(&root));
-    dialog.set_child(Some(&view));
+    let swap_direction = direction.clone();
+    swap_btn.connect_clicked(move |_| {
+        let next = if swap_direction.selected() == 0 { 1 } else { 0 };
+        swap_direction.set_selected(next);
+    });
+    {
+        let swap_btn = swap_btn.clone();
+        direction.connect_selected_notify(move |picker| {
+            swap_btn.set_label(if picker.selected() == 0 { "→" } else { "←" });
+        });
+    }
     let state = Rc::new(Comparison {
         vfs,
         engine,
@@ -462,20 +476,19 @@ fn action_factory() -> gtk::SignalListItemFactory {
     factory.connect_setup(|_, object| {
         let item = object.downcast_ref::<gtk::ListItem>().unwrap();
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.set_margin_start(12);
-        row.set_margin_end(12);
-        row.set_margin_top(8);
-        row.set_margin_bottom(8);
+        row.add_css_class("compare-action-row");
         let action = gtk::Label::new(None);
-        action.set_width_chars(16);
-        action.set_xalign(0.0);
+        action.add_css_class("compare-action-pill");
+        action.set_width_chars(14);
+        action.set_xalign(0.5);
+        action.set_valign(gtk::Align::Center);
         let path = gtk::Label::new(None);
         path.set_xalign(0.0);
         path.set_hexpand(true);
         path.set_width_chars(1);
         path.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         let size = gtk::Label::new(None);
-        size.add_css_class("dim-label");
+        size.add_css_class("compare-action-size");
         row.append(&action);
         row.append(&path);
         row.append(&size);
@@ -486,13 +499,19 @@ fn action_factory() -> gtk::SignalListItemFactory {
             };
             let entry = value.borrow::<crate::features::SyncAction>();
             action.set_label(entry.kind.label());
-            for class in ["error", "warning", "accent"] {
+            for class in [
+                "compare-pill-blocked",
+                "compare-pill-trash",
+                "compare-pill-replace",
+                "compare-pill-copy",
+            ] {
                 action.remove_css_class(class);
             }
             action.add_css_class(match entry.kind {
-                SyncActionKind::Blocked => "error",
-                SyncActionKind::Trash | SyncActionKind::Replace => "warning",
-                _ => "accent",
+                SyncActionKind::Blocked => "compare-pill-blocked",
+                SyncActionKind::Trash => "compare-pill-trash",
+                SyncActionKind::Replace => "compare-pill-replace",
+                _ => "compare-pill-copy",
             });
             path.set_label(&entry.relative_path.to_string_lossy());
             row.set_tooltip_text(Some(&entry.relative_path.to_string_lossy()));

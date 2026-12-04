@@ -54,12 +54,47 @@ impl AppModel {
             return;
         }
         self.shutdown.confirming = true;
+        let mut active_parts = Vec::new();
+        if self.active_operations > 0 {
+            let noun = if self.active_operations == 1 {
+                "active file operation"
+            } else {
+                "active file operations"
+            };
+            active_parts.push(format!("{} {noun}", self.active_operations));
+        }
+        if self.history_busy {
+            active_parts.push("1 undo/redo operation".to_owned());
+        }
+        if self.tool_cancel.is_some() {
+            active_parts.push("1 background tool".to_owned());
+        }
+        let remote_count = self
+            .remote_requests
+            .iter()
+            .filter(|slot| slot.is_some())
+            .count();
+        if remote_count > 0 {
+            let noun = if remote_count == 1 {
+                "remote request"
+            } else {
+                "remote requests"
+            };
+            active_parts.push(format!("{remote_count} {noun}"));
+        }
         let dialog = AlertSheet::new(
             Some("Close Commander while work is running?"),
             Some(
                 "Closing will cancel active operations and connections. Completed transfers are kept; unfinished work remains available in Recovery.",
             ),
         );
+        if !active_parts.is_empty() {
+            dialog.set_extra_child(Some(&dialogs::dialog_banner(
+                "commander-triangle-alert-symbolic",
+                &format!("Currently running: {}.", active_parts.join(", ")),
+                "dialog-banner-warning",
+            )));
+        }
         dialog.add_response("keep", "Keep working");
         dialog.add_response("quit", "Cancel operations and quit");
         dialog.set_default_response(Some("keep"));

@@ -18,6 +18,7 @@ pub(crate) enum LocationAction {
 pub(in crate::app) fn new(parent: &impl IsA<gtk::Widget>, name: &str) -> (gtk::Popover, gtk::Box) {
     let (menu, actions) = context_menu::context_action_menu();
     menu.add_css_class("sidebar-context-menu");
+    menu.add_css_class("compact-context-menu");
     let title = gtk::Label::new(Some(name));
     title.add_css_class("context-menu-title");
     title.set_xalign(0.0);

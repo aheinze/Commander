@@ -416,6 +416,30 @@ pub(super) fn discard_backups(
     removed
 }
 
+/// Deletes overwrite backups that live on remote storage (GVfs, including
+/// SFTP) once a transfer succeeds so hidden `.commander-undo-…` files are not
+/// left behind on servers. Returns whether any remote backups were present.
+pub(crate) fn discard_remote_backups(
+    vfs: &dyn Vfs,
+    backups: &[dualpane_engine::journal::BackupRecord],
+) -> bool {
+    let remote: Vec<_> = backups
+        .iter()
+        .filter(|backup| on_remote_storage(&backup.backup))
+        .cloned()
+        .collect();
+    if remote.is_empty() {
+        return false;
+    }
+    let removed = discard_backups(vfs, &remote);
+    tracing::debug!(
+        removed,
+        retained = remote.len() - removed,
+        "remote overwrite backups discarded"
+    );
+    true
+}
+
 fn validate_copy_history(
     vfs: &dyn Vfs,
     records: &[TransferRecord],
@@ -738,6 +762,11 @@ pub(super) fn transfer_history_with_backups(
     if !matches!(kind, JobKind::Copy | JobKind::Move)
         || records.is_empty()
         || (kind == JobKind::Move && records.iter().any(|record| !record.source_removed))
+        // Remote overwrite backups are discarded on completion so hidden
+        // `.commander-undo-…` files are not left behind on servers.
+        || backups
+            .iter()
+            .any(|backup| on_remote_storage(&backup.backup))
         || records.iter().any(|record| {
             !record.created
                 && record.metadata.kind != EntryKind::Directory

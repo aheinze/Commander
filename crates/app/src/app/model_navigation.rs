@@ -398,22 +398,14 @@ impl AppModel {
     }
 
     pub(super) fn open_row(&mut self, pane: PaneId, row: u32, sender: &ComponentSender<Self>) {
-        let target = self
+        let Some(target) = self
             .pane(pane)
-            .active()
-            .listing
-            .as_ref()
-            .and_then(|listing| listing.row(row as usize))
-            .map(|entry| {
-                (
-                    entry.kind(),
-                    self.pane(pane).active().path.join_name(entry.name()),
-                )
-            });
-        let Some((kind, target)) = target else {
+            .display_row_info(row)
+            .map(|info| (info.kind, info.path))
+        else {
             return;
         };
-        self.open_path(pane, kind, target, sender);
+        self.open_path(pane, target.0, target.1, sender);
     }
 
     pub(super) fn open_path(
@@ -490,6 +482,10 @@ impl AppModel {
             root.loading = state.loading;
             root.error.clone_from(&state.error);
         } else {
+            let saved_width = state
+                .folder_views
+                .get(&path.to_storage_string())
+                .map_or(280, |saved| saved.column_width.clamp(220, 600));
             state.miller_columns.clear();
             state.miller_columns.push(MillerColumnState {
                 base_listing: state.active().base_listing.clone(),
@@ -500,7 +496,7 @@ impl AppModel {
                 selected_row: None,
                 loading: state.loading,
                 error: state.error.clone(),
-                width: 280,
+                width: saved_width,
             });
             state.miller_focus = None;
         }
@@ -541,6 +537,7 @@ impl AppModel {
         pane: PaneId,
         column: usize,
         row: u32,
+        enter_child: bool,
         sender: &ComponentSender<Self>,
     ) {
         let target = self
@@ -633,7 +630,14 @@ impl AppModel {
                 });
             }
             if kind == EntryKind::Directory {
-                state.miller_active_column = Some(path.clone());
+                if enter_child {
+                    state.miller_active_column = Some(path.clone());
+                    state.miller_enter_pending = Some(path.clone());
+                } else {
+                    state.miller_enter_pending = None;
+                }
+            } else {
+                state.miller_enter_pending = None;
             }
             state.miller_revision = state.miller_revision.wrapping_add(1);
         }
@@ -705,17 +709,7 @@ impl AppModel {
                     total_ms = timings.total.as_secs_f64() * 1_000.0,
                     "directory listing complete"
                 );
-                if !state.selection.is_empty() {
-                    let available = listing
-                        .rows()
-                        .map(|entry| SelectionKey::for_entry(listing.parent(), entry))
-                        .collect();
-                    let previous = state.selection.len();
-                    state.selection.retain_available(&available);
-                    if state.selection.len() != previous {
-                        state.selection_revision = state.selection_revision.wrapping_add(1);
-                    }
-                }
+                state.clear_tree_expansion();
                 state.active_mut().base_listing = Some(Arc::clone(&listing));
                 state.active_mut().listing =
                     Some(if state.filter_query.is_empty() && !state.show_hidden {
@@ -723,6 +717,7 @@ impl AppModel {
                     } else {
                         listing
                     });
+                state.clamp_cursor_and_prune_selection();
                 state.loading = false;
                 state.listing_cancel = None;
                 state.revision = state.revision.wrapping_add(1);
@@ -760,6 +755,9 @@ impl AppModel {
         self.pane_mut(pane).reveal_pending_item();
         if pane == self.active_pane {
             self.start_preview(sender);
+        }
+        if listing_complete {
+            self.schedule_inline_folder_sizes(pane, sender);
         }
     }
 
@@ -811,7 +809,7 @@ impl AppModel {
             let path = state.miller_columns[column].path.join_name(entry.name());
             let kind = entry.kind();
             if kind.is_directory() {
-                self.open_miller_row(pane, column, row, sender);
+                self.open_miller_row(pane, column, row, true, sender);
             } else {
                 self.open_path(pane, kind, path, sender);
             }
@@ -824,7 +822,9 @@ impl AppModel {
     pub(super) fn on_back(&mut self, pane: PaneId, sender: &ComponentSender<Self>) {
         self.pane_mut(pane).remember_navigation();
         if self.pane_mut(pane).active_mut().back() {
-            self.pane_mut(pane).reset_directory_view();
+            let state = self.pane_mut(pane);
+            state.reset_directory_view();
+            state.tabs_revision = state.tabs_revision.wrapping_add(1);
             self.start_listing(pane, sender);
             self.persist_session();
         }
@@ -833,7 +833,9 @@ impl AppModel {
     pub(super) fn on_forward(&mut self, pane: PaneId, sender: &ComponentSender<Self>) {
         self.pane_mut(pane).remember_navigation();
         if self.pane_mut(pane).active_mut().forward() {
-            self.pane_mut(pane).reset_directory_view();
+            let state = self.pane_mut(pane);
+            state.reset_directory_view();
+            state.tabs_revision = state.tabs_revision.wrapping_add(1);
             self.start_listing(pane, sender);
             self.persist_session();
         }

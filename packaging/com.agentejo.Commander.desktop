@@ -2,11 +2,17 @@
 Type=Application
 Name=Commander
 Comment=Fast native dual-pane file manager
-Exec=commander
+Exec=commander %U
 TryExec=commander
-Icon=org.example.Dualpane
+Icon=com.agentejo.Commander
 Terminal=false
 Categories=System;FileTools;FileManager;
+MimeType=inode/directory;
 Keywords=files;folders;dual-pane;commander;
 StartupNotify=true
-StartupWMClass=org.example.Dualpane
+StartupWMClass=com.agentejo.Commander
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=commander --new-window

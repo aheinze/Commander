@@ -33,11 +33,19 @@ fn facet_chip(label: &str, tooltip: &str) -> gtk::ToggleButton {
     chip
 }
 
-/// A small muted caption in front of a filter control.
-fn filter_label(text: &str) -> gtk::Label {
-    let label = gtk::Label::new(Some(text));
-    label.add_css_class("search-facet-label");
-    label
+/// A labeled vertical field inside the structured search filters grid.
+fn stacked_filter_field(label: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let field = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    field.add_css_class("search-filter-field");
+    field.set_hexpand(true);
+    let caption = gtk::Label::new(Some(label));
+    caption.set_xalign(0.0);
+    caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    caption.add_css_class("search-facet-label");
+    control.set_hexpand(true);
+    field.append(&caption);
+    field.append(control);
+    field
 }
 
 impl SearchWidgets {
@@ -82,8 +90,10 @@ impl SearchWidgets {
         query_row.append(&stop);
         root.append(&query_row);
 
+        let facets_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        facets_bar.add_css_class("search-facets");
         let facets = facet_flow();
-        facets.add_css_class("search-facets");
+        facets.set_hexpand(true);
         let content = facet_chip("Contents", "Also search inside file contents");
         let hidden = facet_chip("Hidden", "Include hidden files and folders");
         let case_sensitive = facet_chip("Match case", "Case-sensitive matching");
@@ -104,26 +114,70 @@ impl SearchWidgets {
         ] {
             facets.append(chip);
         }
-        let filters = facet_chip("Filters", "Type, size, date, and depth limits");
-        filters.add_css_class("search-chip-filters");
-        facets.append(&filters);
-        root.append(&facets);
+        facets_bar.append(&facets);
 
-        let advanced = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let filters = gtk::ToggleButton::new();
+        filters.add_css_class("search-chip");
+        filters.add_css_class("search-chip-filters");
+        filters.set_valign(gtk::Align::Start);
+        filters.set_tooltip_text(Some("Type, extension, date, tag, size, and depth filters"));
+        let filters_content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        filters_content.set_halign(gtk::Align::Center);
+        filters_content.set_valign(gtk::Align::Center);
+        let filters_icon = gtk::Image::from_icon_name("commander-settings-2-symbolic");
+        filters_icon.set_pixel_size(13);
+        let filters_label = gtk::Label::new(Some("Filters"));
+        let filters_badge = gtk::Label::new(None);
+        filters_badge.add_css_class("search-filters-badge");
+        filters_badge.set_visible(false);
+        filters_content.append(&filters_icon);
+        filters_content.append(&filters_label);
+        filters_content.append(&filters_badge);
+        filters.set_child(Some(&filters_content));
+        facets_bar.append(&filters);
+        root.append(&facets_bar);
+
+        let advanced_revealer = gtk::Revealer::new();
+        advanced_revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
+        advanced_revealer.set_transition_duration(140);
+        advanced_revealer.set_reveal_child(false);
+
+        let advanced = gtk::Box::new(gtk::Orientation::Vertical, 10);
         advanced.add_css_class("search-advanced");
-        advanced.set_visible(false);
-        let row_one = facet_flow();
+        advanced.add_css_class("search-filters-card");
+
+        let filters_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        filters_header.add_css_class("search-filters-header");
+        let filters_heading = gtk::Label::new(Some("Filters"));
+        filters_heading.add_css_class("search-filters-heading");
+        filters_heading.set_xalign(0.0);
+        let filters_summary = gtk::Label::new(Some("0 = any for size and depth"));
+        filters_summary.add_css_class("search-filters-summary");
+        filters_summary.set_xalign(0.0);
+        filters_summary.set_hexpand(true);
+        filters_summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let reset_filters = gtk::Button::with_label("Reset");
+        reset_filters.add_css_class("flat");
+        reset_filters.add_css_class("search-filters-reset");
+        reset_filters.set_tooltip_text(Some("Reset all filters to defaults"));
+        reset_filters.set_sensitive(false);
+        filters_header.append(&filters_heading);
+        filters_header.append(&filters_summary);
+        filters_header.append(&reset_filters);
+        advanced.append(&filters_header);
+
+        let grid = gtk::Grid::new();
+        grid.add_css_class("search-filters-grid");
+        grid.set_column_homogeneous(true);
+        grid.set_column_spacing(12);
+        grid.set_row_spacing(10);
+
         let kind = gtk::DropDown::from_strings(&["Any type", "Files", "Folders", "Links"]);
         kind.set_tooltip_text(Some("Limit results by item type"));
         let extension = gtk::Entry::new();
-        extension.set_placeholder_text(Some("Extension"));
-        extension.set_width_chars(9);
-        let min_size = gtk::SpinButton::with_range(0.0, 1_000_000.0, 1.0);
-        min_size.set_width_chars(4);
-        min_size.set_tooltip_text(Some("Minimum size in MiB · 0 means any"));
-        let max_size = gtk::SpinButton::with_range(0.0, 1_000_000.0, 1.0);
-        max_size.set_width_chars(4);
-        max_size.set_tooltip_text(Some("Maximum size in MiB · 0 means any"));
+        extension.set_placeholder_text(Some("e.g. rs, pdf"));
+        extension.set_width_chars(6);
+        extension.set_tooltip_text(Some("Match file extension without leading dot"));
         let modified = gtk::DropDown::from_strings(&[
             "Any date",
             "Today",
@@ -131,29 +185,201 @@ impl SearchWidgets {
             "Last 30 days",
             "Last year",
         ]);
-        row_one.append(&kind);
-        row_one.append(&extension);
-        row_one.append(&filter_field("Min MiB", &min_size));
-        row_one.append(&filter_field("Max MiB", &max_size));
-        row_one.append(&modified);
-        advanced.append(&row_one);
-        let row_two = facet_flow();
+        modified.set_tooltip_text(Some("Limit results by last modified time"));
+        let tag_filter = gtk::DropDown::from_strings(&[
+            "Any tag", "Red", "Orange", "Yellow", "Green", "Blue", "Purple",
+        ]);
+        tag_filter.set_tooltip_text(Some("Limit results by color tag"));
+
+        let min_size = gtk::SpinButton::with_range(0.0, 1_000_000.0, 1.0);
+        min_size.set_width_chars(3);
+        min_size.set_tooltip_text(Some("Minimum file size in MiB · 0 means any"));
+        let max_size = gtk::SpinButton::with_range(0.0, 1_000_000.0, 1.0);
+        max_size.set_width_chars(3);
+        max_size.set_tooltip_text(Some("Maximum file size in MiB · 0 means any"));
         let depth = gtk::SpinButton::with_range(0.0, 100.0, 1.0);
         depth.set_width_chars(3);
         depth.set_value(0.0);
-        depth.set_tooltip_text(Some("0 searches every subfolder"));
+        depth.set_tooltip_text(Some("Maximum folder depth · 0 searches every subfolder"));
         let content_limit =
             gtk::SpinButton::with_range(1.0, (MAX_CONTENT_BYTES / 1_048_576) as f64, 1.0);
-        content_limit.set_width_chars(4);
+        content_limit.set_width_chars(3);
         content_limit.set_value(8.0);
-        content_limit.set_tooltip_text(Some("Maximum file size read during content search"));
-        row_two.append(&filter_field("Depth", &depth));
-        row_two.append(&filter_field("Content limit (MiB/file)", &content_limit));
-        advanced.append(&row_two);
-        root.append(&advanced);
+        content_limit.set_tooltip_text(Some(
+            "Maximum file size read during content search (enable Contents)",
+        ));
+
+        let content_limit_field = stacked_filter_field("Content limit (MiB)", &content_limit);
+        content_limit_field.set_sensitive(content.is_active());
         {
-            let advanced = advanced.clone();
-            filters.connect_toggled(move |chip| advanced.set_visible(chip.is_active()));
+            let content_limit_field = content_limit_field.clone();
+            content.connect_toggled(move |chip| {
+                content_limit_field.set_sensitive(chip.is_active());
+            });
+        }
+
+        grid.attach(&stacked_filter_field("Type", &kind), 0, 0, 1, 1);
+        grid.attach(&stacked_filter_field("Extension", &extension), 1, 0, 1, 1);
+        grid.attach(&stacked_filter_field("Modified", &modified), 2, 0, 1, 1);
+        grid.attach(&stacked_filter_field("Tag", &tag_filter), 3, 0, 1, 1);
+
+        grid.attach(
+            &stacked_filter_field("Min size (MiB)", &min_size),
+            0,
+            1,
+            1,
+            1,
+        );
+        grid.attach(
+            &stacked_filter_field("Max size (MiB)", &max_size),
+            1,
+            1,
+            1,
+            1,
+        );
+        grid.attach(&stacked_filter_field("Max depth", &depth), 2, 1, 1, 1);
+        grid.attach(&content_limit_field, 3, 1, 1, 1);
+
+        advanced.append(&grid);
+        advanced_revealer.set_child(Some(&advanced));
+        root.append(&advanced_revealer);
+
+        let update_filter_indicators: Rc<dyn Fn()> = {
+            let kind = kind.clone();
+            let extension = extension.clone();
+            let modified = modified.clone();
+            let tag_filter = tag_filter.clone();
+            let min_size = min_size.clone();
+            let max_size = max_size.clone();
+            let depth = depth.clone();
+            let content_limit = content_limit.clone();
+            let filters = filters.clone();
+            let filters_badge = filters_badge.clone();
+            let filters_summary = filters_summary.clone();
+            let reset_filters = reset_filters.clone();
+            Rc::new(move || {
+                let mut active = Vec::new();
+                if kind.selected() > 0 {
+                    active.push(match kind.selected() {
+                        1 => "Files".to_owned(),
+                        2 => "Folders".to_owned(),
+                        3 => "Links".to_owned(),
+                        _ => String::new(),
+                    });
+                }
+                let ext = extension.text();
+                let ext = ext.trim().trim_start_matches('.');
+                if !ext.is_empty() {
+                    active.push(format!(".{ext}"));
+                }
+                if modified.selected() > 0 {
+                    active.push(match modified.selected() {
+                        1 => "Today".to_owned(),
+                        2 => "7d".to_owned(),
+                        3 => "30d".to_owned(),
+                        4 => "1y".to_owned(),
+                        _ => String::new(),
+                    });
+                }
+                if tag_filter.selected() > 0 {
+                    active.push(match tag_filter.selected() {
+                        1 => "Red".to_owned(),
+                        2 => "Orange".to_owned(),
+                        3 => "Yellow".to_owned(),
+                        4 => "Green".to_owned(),
+                        5 => "Blue".to_owned(),
+                        6 => "Purple".to_owned(),
+                        _ => String::new(),
+                    });
+                }
+                let min_v = min_size.value_as_int();
+                if min_v > 0 {
+                    active.push(format!("≥ {min_v} MiB"));
+                }
+                let max_v = max_size.value_as_int();
+                if max_v > 0 {
+                    active.push(format!("≤ {max_v} MiB"));
+                }
+                let depth_v = depth.value_as_int();
+                if depth_v > 0 {
+                    active.push(format!("Depth {depth_v}"));
+                }
+                let limit_v = content_limit.value_as_int();
+                if limit_v != 8 {
+                    active.push(format!("Content ≤ {limit_v} MiB"));
+                }
+                let count = active.len();
+                if count > 0 {
+                    filters.add_css_class("has-active-filters");
+                    filters_badge.set_label(&count.to_string());
+                    filters_badge.set_visible(true);
+                    filters_summary.set_label(&active.join(" · "));
+                    reset_filters.set_sensitive(true);
+                } else {
+                    filters.remove_css_class("has-active-filters");
+                    filters_badge.set_visible(false);
+                    filters_summary.set_label("0 = any for size and depth");
+                    reset_filters.set_sensitive(false);
+                }
+            })
+        };
+        {
+            let refresh = Rc::clone(&update_filter_indicators);
+            kind.connect_selected_notify(move |_| refresh());
+        }
+        {
+            let refresh = Rc::clone(&update_filter_indicators);
+            extension.connect_changed(move |_| refresh());
+        }
+        {
+            let refresh = Rc::clone(&update_filter_indicators);
+            modified.connect_selected_notify(move |_| refresh());
+        }
+        {
+            let refresh = Rc::clone(&update_filter_indicators);
+            tag_filter.connect_selected_notify(move |_| refresh());
+        }
+        {
+            let refresh = Rc::clone(&update_filter_indicators);
+            min_size.connect_value_changed(move |_| refresh());
+        }
+        {
+            let refresh = Rc::clone(&update_filter_indicators);
+            max_size.connect_value_changed(move |_| refresh());
+        }
+        {
+            let refresh = Rc::clone(&update_filter_indicators);
+            depth.connect_value_changed(move |_| refresh());
+        }
+        {
+            let refresh = Rc::clone(&update_filter_indicators);
+            content_limit.connect_value_changed(move |_| refresh());
+        }
+        {
+            let kind = kind.clone();
+            let extension = extension.clone();
+            let modified = modified.clone();
+            let tag_filter = tag_filter.clone();
+            let min_size = min_size.clone();
+            let max_size = max_size.clone();
+            let depth = depth.clone();
+            let content_limit = content_limit.clone();
+            let refresh = Rc::clone(&update_filter_indicators);
+            reset_filters.connect_clicked(move |_| {
+                kind.set_selected(0);
+                extension.set_text("");
+                modified.set_selected(0);
+                tag_filter.set_selected(0);
+                min_size.set_value(0.0);
+                max_size.set_value(0.0);
+                depth.set_value(0.0);
+                content_limit.set_value(8.0);
+                refresh();
+            });
+        }
+        {
+            let revealer = advanced_revealer.clone();
+            filters.connect_toggled(move |chip| revealer.set_reveal_child(chip.is_active()));
         }
 
         let status = gtk::Label::new(Some("0 results"));
@@ -223,6 +449,7 @@ impl SearchWidgets {
             let min_size = min_size.clone();
             let max_size = max_size.clone();
             let modified = modified.clone();
+            let tag_filter = tag_filter.clone();
             let content_limit = content_limit.clone();
             move || {
                 let depth_value = depth.value_as_int();
@@ -260,6 +487,16 @@ impl SearchWidgets {
                     }),
                     include_symlinks: symlinks.is_active(),
                     include_ignored: ignored.is_active(),
+                    tag: match tag_filter.selected() {
+                        1 => Some("red".to_owned()),
+                        2 => Some("orange".to_owned()),
+                        3 => Some("yellow".to_owned()),
+                        4 => Some("green".to_owned()),
+                        5 => Some("blue".to_owned()),
+                        6 => Some("purple".to_owned()),
+                        _ => None,
+                    },
+                    tag_map: BTreeMap::new(),
                     max_content_bytes: u64::try_from(content_limit.value_as_int())
                         .unwrap_or(8)
                         .saturating_mul(1_048_576),
@@ -269,6 +506,10 @@ impl SearchWidgets {
         {
             let send_search = send_search.clone();
             search.connect_clicked(move |_| send_search());
+        }
+        {
+            let send_search = send_search.clone();
+            extension.connect_activate(move |_| send_search());
         }
         query.connect_activate(move |_| send_search());
         {
@@ -399,13 +640,6 @@ fn facet_flow() -> gtk::FlowBox {
         .row_spacing(6)
         .column_spacing(6)
         .build()
-}
-
-fn filter_field(label: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
-    let field = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    field.append(&filter_label(label));
-    field.append(control);
-    field
 }
 
 fn result_factory(actions: Rc<actions::Controls>) -> gtk::SignalListItemFactory {

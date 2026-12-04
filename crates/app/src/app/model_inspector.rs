@@ -33,23 +33,26 @@ impl AppModel {
             }
             return state.miller_focus.clone();
         }
-        let listing = state.active().listing.as_ref()?;
         if state.selection.len() == 1 {
-            if let Some(entry) = listing.row(state.cursor_row as usize)
-                && state
-                    .selection
-                    .contains(&SelectionKey::for_entry(listing.parent(), entry))
+            if let Some(row) = state.display_row_info(state.cursor_row)
+                && state.selection.contains(&row.key)
             {
-                return Some((listing.parent().join_name(entry.name()), entry.kind()));
+                return Some((row.path, row.kind));
+            }
+            if let Some(anchor) = state.selection.anchor()
+                && let Some(row_idx) = state.find_display_row_by_key(anchor)
+                && let Some(row) = state.display_row_info(row_idx)
+            {
+                return Some((row.path, row.kind));
             }
             if let Some(SelectionKey::Path(path)) = state.selection.anchor() {
                 return Some((path.clone(), EntryKind::Unknown));
             }
             return None;
         }
-        listing
-            .row(state.cursor_row as usize)
-            .map(|entry| (listing.parent().join_name(entry.name()), entry.kind()))
+        state
+            .display_row_info(state.cursor_row)
+            .map(|row| (row.path, row.kind))
     }
 
     /// Previews feed only the inspector and Quick Look; nothing loads for a hidden one.
@@ -72,6 +75,7 @@ impl AppModel {
             self.preview_state.path = None;
             self.preview_state.content = None;
             self.preview_state.error = None;
+            self.preview_state.image_cache.clear();
             self.inspector_selection.reset();
             self.inspector_git.reset();
             self.folder_measure.reset();
@@ -115,13 +119,37 @@ impl AppModel {
         self.preview_state.path = Some(path.clone());
         self.preview_state.content = None;
         self.preview_state.error = None;
+        if let Some(pos) = self
+            .preview_state
+            .image_cache
+            .iter()
+            .position(|entry| entry.path == path)
+        {
+            let fresh = std::fs::metadata(path.as_path()).ok().is_some_and(|meta| {
+                let cached = &self.preview_state.image_cache[pos].metadata;
+                let mtime_secs = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_secs() as i64);
+                meta.len() == cached.size && cached.modified.map(|t| t.seconds) == mtime_secs
+            });
+            if fresh && let Some(cached) = self.preview_state.image_cache.remove(pos) {
+                self.preview_state.content = Some(cached.clone());
+                self.preview_state.loading = false;
+                self.preview_state.image_cache.push_front(cached);
+                self.start_git_info(path, sender);
+                return;
+            }
+            self.preview_state.image_cache.remove(pos);
+        }
         self.preview_state.loading = true;
         let generation = self.preview_state.generation;
         if kind == EntryKind::Directory {
             self.start_folder_measurement(vec![path.clone()], sender);
         }
         let input = sender.input_sender().clone();
-        let delay = if first_preview {
+        let delay = if first_preview || self.quick_look_open {
             Duration::ZERO
         } else {
             PREVIEW_SETTLE_DELAY
@@ -168,11 +196,47 @@ impl AppModel {
 
     pub(super) fn start_selection_summary(&mut self, sender: &ComponentSender<Self>) {
         let state = self.pane(self.active_pane);
-        let Some(listing) = state.active().listing.clone() else {
-            self.inspector_selection.reset();
-            return;
-        };
         let selection = state.selection.clone();
+        enum SummarySource {
+            Listings {
+                location: VPath,
+                listings: Vec<Arc<Listing>>,
+            },
+            Resolved {
+                location: VPath,
+                rows: Vec<crate::features::list_tree::ResolvedRow>,
+            },
+        }
+        let source = if state.view_mode == PaneViewMode::Columns {
+            let listings: Vec<_> = state
+                .miller_columns
+                .iter()
+                .filter_map(|column| column.listing.clone())
+                .collect();
+            if listings.is_empty() {
+                self.inspector_selection.reset();
+                return;
+            }
+            let location = state
+                .active_miller_column()
+                .and_then(|idx| state.miller_columns.get(idx))
+                .map_or_else(|| state.current_directory().clone(), |c| c.path.clone());
+            SummarySource::Listings { location, listings }
+        } else if state.uses_tree_rows() {
+            SummarySource::Resolved {
+                location: state.active().path.clone(),
+                rows: state.all_display_rows(),
+            }
+        } else {
+            let Some(listing) = state.active().listing.clone() else {
+                self.inspector_selection.reset();
+                return;
+            };
+            SummarySource::Listings {
+                location: listing.parent().clone(),
+                listings: vec![listing],
+            }
+        };
         self.inspector_selection.generation = self.inspector_selection.generation.wrapping_add(1);
         let generation = self.inspector_selection.generation;
         self.inspector_selection.loading = true;
@@ -181,36 +245,71 @@ impl AppModel {
         match thread::Builder::new()
             .name("dualpane-selection-summary".to_owned())
             .spawn(move || {
-                let mut summary = SelectionSummary {
-                    count: selection.len(),
-                    location: Some(listing.parent().clone()),
-                    ..SelectionSummary::default()
+                let mut summary = match &source {
+                    SummarySource::Listings { location, .. }
+                    | SummarySource::Resolved { location, .. } => SelectionSummary {
+                        count: selection.len(),
+                        location: Some(location.clone()),
+                        ..SelectionSummary::default()
+                    },
                 };
-                for row in 0..listing.len() {
-                    let Some(source_index) = listing.source_index_at_row(row) else {
-                        continue;
-                    };
-                    let Some(entry) = listing.entry(source_index) else {
-                        continue;
-                    };
-                    if !selection.contains(&SelectionKey::for_entry(listing.parent(), entry)) {
-                        continue;
-                    }
-                    match entry.kind() {
-                        EntryKind::File => summary.files += 1,
-                        EntryKind::Directory => {
-                            summary.folders += 1;
-                            summary
-                                .folder_paths
-                                .push(listing.parent().join_name(entry.name()));
+                match source {
+                    SummarySource::Listings { listings, .. } => {
+                        for listing in listings {
+                            for row in 0..listing.len() {
+                                let Some(source_index) = listing.source_index_at_row(row) else {
+                                    continue;
+                                };
+                                let Some(entry) = listing.entry(source_index) else {
+                                    continue;
+                                };
+                                if !selection
+                                    .contains(&SelectionKey::for_entry(listing.parent(), entry))
+                                {
+                                    continue;
+                                }
+                                match entry.kind() {
+                                    EntryKind::File => summary.files += 1,
+                                    EntryKind::Directory => {
+                                        summary.folders += 1;
+                                        summary
+                                            .folder_paths
+                                            .push(listing.parent().join_name(entry.name()));
+                                    }
+                                    _ => summary.other += 1,
+                                }
+                                if entry.kind() != EntryKind::Directory {
+                                    if let Some(metadata) = listing.metadata(source_index) {
+                                        summary.known_bytes =
+                                            summary.known_bytes.saturating_add(metadata.size);
+                                    } else {
+                                        summary.unknown_sizes += 1;
+                                    }
+                                }
+                            }
                         }
-                        _ => summary.other += 1,
                     }
-                    if entry.kind() != EntryKind::Directory {
-                        if let Some(metadata) = listing.metadata(source_index) {
-                            summary.known_bytes = summary.known_bytes.saturating_add(metadata.size);
-                        } else {
-                            summary.unknown_sizes += 1;
+                    SummarySource::Resolved { rows, .. } => {
+                        for row in rows {
+                            if !selection.contains(&row.key) {
+                                continue;
+                            }
+                            match row.kind {
+                                EntryKind::File => summary.files += 1,
+                                EntryKind::Directory => {
+                                    summary.folders += 1;
+                                    summary.folder_paths.push(row.path);
+                                }
+                                _ => summary.other += 1,
+                            }
+                            if row.kind != EntryKind::Directory {
+                                if let Some(metadata) = row.metadata {
+                                    summary.known_bytes =
+                                        summary.known_bytes.saturating_add(metadata.size);
+                                } else {
+                                    summary.unknown_sizes += 1;
+                                }
+                            }
                         }
                     }
                 }
@@ -312,6 +411,15 @@ impl AppModel {
                     let measure_path = (preview.metadata.kind == EntryKind::Directory
                         && !self.folder_measure.loading)
                         .then(|| preview.path.clone());
+                    if matches!(preview.payload, PreviewPayload::Image { .. }) {
+                        self.preview_state
+                            .image_cache
+                            .retain(|entry| entry.path != preview.path);
+                        self.preview_state.image_cache.push_front(preview.clone());
+                        while self.preview_state.image_cache.len() > 8 {
+                            self.preview_state.image_cache.pop_back();
+                        }
+                    }
                     self.preview_state.content = Some(preview);
                     self.preview_state.error = None;
                     if let Some(path) = measure_path {

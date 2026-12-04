@@ -22,20 +22,38 @@ struct FormWidgets {
     named: gtk::Box,
     remember: gtk::DropDown,
     hint: gtk::Label,
+    inline_error: gtk::Label,
     status: notifications::Feedback,
     connect: glib::WeakRef<gtk::Button>,
     save_only: RefCell<Option<glib::WeakRef<gtk::Button>>>,
+    dialog: RefCell<Option<glib::WeakRef<adw::Dialog>>>,
     loading: Cell<bool>,
 }
 
 impl ConnectionForm {
     pub fn new(connect: &gtk::Button) -> Self {
-        let root = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
         root.add_css_class("dialog-body");
         root.add_css_class("remote-form");
+
+        let conn_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        conn_card.add_css_class("dialog-card");
         let name = entry("Optional · shown in the sidebar");
         name.set_tooltip_text(Some("Leave blank to use the server address"));
-        root.append(&field_row("Name", &name).0);
+        conn_card.append(&field_row("Name", &name).0);
+        let ssh_hosts = crate::features::ssh_config::discover_hosts();
+        let ssh_picker = if !ssh_hosts.is_empty() {
+            let mut ssh_labels = vec!["Pick from ~/.ssh/config…".to_owned()];
+            ssh_labels.extend(ssh_hosts.iter().map(|host| host.display_label()));
+            let dropdown = gtk::DropDown::from_strings(
+                &ssh_labels.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+            dropdown.set_tooltip_text(Some("Pre-fill SFTP fields from ~/.ssh/config"));
+            conn_card.append(&field_row("SSH config", &dropdown).0);
+            Some(dropdown)
+        } else {
+            None
+        };
         // Keep every protocol listed so saved addresses still load; missing
         // backends are marked here and explained in the hint below.
         let labels: Vec<String> = PROTOCOLS
@@ -50,7 +68,7 @@ impl ConnectionForm {
             .collect();
         let protocol =
             gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
-        root.append(&field_row("Connection", &protocol).0);
+        conn_card.append(&field_row("Connection", &protocol).0);
         let host = entry("Hostname or paste a server URL");
         let port = entry("22");
         port.set_width_chars(5);
@@ -64,15 +82,19 @@ impl ConnectionForm {
         server.append(&host);
         let port_label = gtk::Label::new(Some("Port"));
         port_label.add_css_class("remote-field-label");
+        port_label.set_margin_start(4);
+        port_label.set_mnemonic_widget(Some(&port));
         server.append(&port_label);
         server.append(&port);
-        root.append(&field_row("Server", &server).0);
+        conn_card.append(&field_row("Server", &server).0);
         host.update_property(&[gtk::accessible::Property::Label("Server")]);
         let folder = entry("/ · server root");
         let (folder_row, folder_label) = field_row("Folder", &folder);
-        root.append(&folder_row);
+        conn_card.append(&folder_row);
+        root.append(&conn_card);
 
         let auth = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        auth.add_css_class("dialog-card");
         auth.add_css_class("remote-auth");
         let anonymous = gtk::CheckButton::with_label("Anonymous login");
         let (anonymous_row, _) = field_row("", &anonymous);
@@ -95,6 +117,10 @@ impl ConnectionForm {
         root.append(&auth);
         let hint = caption();
         root.append(&hint);
+        let inline_error = caption();
+        inline_error.add_css_class("error");
+        inline_error.set_visible(false);
+        root.append(&inline_error);
         let status = notifications::Feedback::default();
         let form = Self(Rc::new(FormWidgets {
             root,
@@ -114,12 +140,44 @@ impl ConnectionForm {
             named,
             remember,
             hint,
+            inline_error,
             status,
             connect: connect.downgrade(),
             save_only: RefCell::new(None),
+            dialog: RefCell::new(None),
             loading: Cell::new(false),
         }));
         form.connect_signals();
+        if let Some(picker) = ssh_picker {
+            let form_for_ssh = form.clone();
+            picker.connect_selected_notify(move |dropdown| {
+                let selected = dropdown.selected() as usize;
+                let Some(entry) = selected.checked_sub(1).and_then(|idx| ssh_hosts.get(idx)) else {
+                    return;
+                };
+                let w = &form_for_ssh.0;
+                w.loading.set(true);
+                if let Some(sftp_index) = PROTOCOLS.iter().position(|p| p.scheme == "sftp") {
+                    w.protocol.set_selected(sftp_index as u32);
+                }
+                w.name.set_text(&entry.alias);
+                w.host.set_text(entry.effective_host());
+                w.port.set_text(
+                    &entry
+                        .port
+                        .filter(|&port| port != 22)
+                        .map_or_else(String::new, |port| port.to_string()),
+                );
+                w.folder.set_text("");
+                w.username.set_text(entry.user.as_deref().unwrap_or(""));
+                w.password.set_text("");
+                w.domain.set_text("");
+                w.remember.set_selected(0);
+                w.anonymous.set_active(false);
+                w.loading.set(false);
+                form_for_ssh.update();
+            });
+        }
         form.update();
         form
     }
@@ -140,18 +198,20 @@ impl ConnectionForm {
         self.0.name.set_text(name);
     }
 
-    pub fn set_save_button(&self, button: &gtk::Button) {
+    pub fn set_save_button(&self, button: &gtk::Button, dialog: &adw::Dialog) {
         self.0.save_only.replace(Some(button.downgrade()));
+        self.0.dialog.replace(Some(dialog.downgrade()));
         self.update();
     }
 
     /// `mountable` is false when the address is valid but no backend can open it:
     /// the location can still be saved, but not connected.
     fn set_ready(&self, ready: bool, mountable: bool) {
-        if let Some(button) = self.0.connect.upgrade() {
+        let connect_btn = self.0.connect.upgrade();
+        if let Some(button) = &connect_btn {
             button.set_sensitive(ready && mountable);
         }
-        if let Some(button) = self
+        if let Some(save_btn) = self
             .0
             .save_only
             .borrow()
@@ -159,10 +219,37 @@ impl ConnectionForm {
             .and_then(glib::WeakRef::upgrade)
         {
             let has_password = !self.0.password.text().is_empty();
-            button.set_sensitive(ready && !has_password);
-            button.set_tooltip_text(has_password.then_some(
+            save_btn.set_sensitive(ready && !has_password);
+            save_btn.set_tooltip_text(has_password.then_some(
                 "Choose Save and connect to use the password and its storage preference",
             ));
+            if let Some(connect_btn) = &connect_btn {
+                if has_password {
+                    save_btn.remove_css_class("suggested-action");
+                    connect_btn.add_css_class("suggested-action");
+                    if let Some(dialog) = self
+                        .0
+                        .dialog
+                        .borrow()
+                        .as_ref()
+                        .and_then(glib::WeakRef::upgrade)
+                    {
+                        dialog.set_default_widget(Some(connect_btn));
+                    }
+                } else {
+                    connect_btn.remove_css_class("suggested-action");
+                    save_btn.add_css_class("suggested-action");
+                    if let Some(dialog) = self
+                        .0
+                        .dialog
+                        .borrow()
+                        .as_ref()
+                        .and_then(glib::WeakRef::upgrade)
+                    {
+                        dialog.set_default_widget(Some(&save_btn));
+                    }
+                }
+            }
         }
     }
 
@@ -183,6 +270,7 @@ impl ConnectionForm {
             w.port.set_text("");
             w.password.set_text("");
             w.domain.set_text("");
+            w.remember.set_selected(0);
             w.anonymous.set_active(false);
             w.loading.set(false);
             Self(w).update();
@@ -336,13 +424,37 @@ impl ConnectionForm {
         }
         match self.connection() {
             Ok(connection) => {
+                w.host.remove_css_class("error");
+                w.port.remove_css_class("error");
+                w.username.remove_css_class("error");
+                w.inline_error.set_visible(false);
                 w.status.validate(None, &w.host);
                 w.host.set_tooltip_text(Some(&connection.uri));
                 self.set_ready(true, available);
             }
             Err(error) => {
-                w.status
-                    .validate((!w.host.text().is_empty()).then_some(error), &w.host);
+                w.host.remove_css_class("error");
+                w.port.remove_css_class("error");
+                w.username.remove_css_class("error");
+                let show_error = !w.host.text().is_empty()
+                    || error.contains("Port")
+                    || error.contains("port")
+                    || error.contains("username");
+                let target_entry = if error.contains("Port") || error.contains("port") {
+                    &w.port
+                } else if error.contains("username") {
+                    &w.username
+                } else {
+                    &w.host
+                };
+                if show_error {
+                    target_entry.add_css_class("error");
+                    w.inline_error.set_label(error);
+                    w.inline_error.set_visible(true);
+                } else {
+                    w.inline_error.set_visible(false);
+                }
+                w.status.validate(show_error.then_some(error), target_entry);
                 self.set_ready(false, available);
             }
         }

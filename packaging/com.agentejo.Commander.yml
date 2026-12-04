@@ -1,0 +1,36 @@
+id: com.agentejo.Commander
+runtime: org.gnome.Platform
+runtime-version: '48'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: commander
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --filesystem=host
+  - --filesystem=xdg-run/gvfs:rw
+  - --filesystem=xdg-run/gvfsd:rw
+  - --talk-name=org.gtk.vfs.*
+  - --talk-name=org.freedesktop.Flatpak
+  - --own-name=org.freedesktop.FileManager1
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/commander/cargo
+modules:
+  - name: commander
+    buildsystem: simple
+    build-commands:
+      - cargo build --release --offline --locked --package dualpane-app
+      - install -Dm755 target/release/commander /app/bin/commander
+      - install -Dm644 packaging/com.agentejo.Commander.desktop /app/share/applications/com.agentejo.Commander.desktop
+      - install -Dm644 packaging/com.agentejo.Commander.png /app/share/icons/hicolor/512x512/apps/com.agentejo.Commander.png
+      - install -Dm644 crates/app/assets/branding/commander.svg /app/share/icons/hicolor/scalable/apps/com.agentejo.Commander.svg
+      - install -Dm644 LICENSE /app/share/licenses/com.agentejo.Commander/LICENSE
+    sources:
+      - type: dir
+        path: ..

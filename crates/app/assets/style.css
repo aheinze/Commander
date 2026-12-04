@@ -195,22 +195,93 @@ separator {
 .toolbar-primary .toolbar-search { min-width: 180px; margin: 7px 6px; }
 .toolbar-search.has-filter { box-shadow: inset 0 0 0 1px alpha(@carelo_accent, 0.65); }
 menubutton.topbar-menu > button {
-  min-height: 32px;
+  min-height: 30px;
   min-width: 30px;
-  margin: 6px 0;
-  padding: 0 7px;
-  border-radius: 4px;
+  margin: 0;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
   color: @carelo_muted;
   background: transparent;
   box-shadow: none;
+  transition: background 90ms ease-out, color 90ms ease-out;
+}
+menubutton.topbar-menu > button:hover {
+  color: @carelo_text;
+  background: @carelo_hover;
+}
+menubutton.topbar-menu > button:checked {
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.16);
+}
+menubutton.topbar-new-menu > button {
+  min-height: 30px;
+  padding: 0 10px;
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.16);
+}
+menubutton.topbar-new-menu > button image {
+  color: mix(@carelo_accent, @carelo_text, 0.25);
+}
+menubutton.topbar-new-menu > button:hover {
+  background: alpha(@carelo_accent, 0.24);
+}
+menubutton.topbar-new-menu > button:checked {
+  background: alpha(@carelo_accent, 0.28);
+}
+.topbar-segment-group {
+  border: 0;
+  border-radius: 7px;
+  background: alpha(@carelo_text, 0.055);
+}
+menubutton.topbar-segment > button {
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 0;
+}
+menubutton.topbar-segment-start > button {
+  border-radius: 7px 0 0 7px;
+}
+menubutton.topbar-segment-end > button {
+  border-radius: 0 7px 7px 0;
+}
+menubutton.topbar-segment > button:hover {
+  background: alpha(@carelo_text, 0.06);
+}
+.topbar-segment-divider {
+  min-width: 1px;
+  margin: 7px 0;
+  background: alpha(@carelo_text, 0.10);
+}
+.topbar-utility-button {
+  min-width: 30px;
+  min-height: 30px;
+  margin: 0;
+  border-radius: 7px;
+}
+menubutton.topbar-more-menu > button {
+  min-width: 30px;
+  padding: 0;
 }
 .compact-topbar menubutton.topbar-menu > button {
-  min-width: 16px;
+  min-width: 26px;
   padding: 0 6px;
 }
-menubutton.topbar-menu > button:hover { background: @carelo_hover; }
-menubutton.topbar-menu > button:checked { background: alpha(@carelo_accent, 0.12); }
-.topbar-menu image { -gtk-icon-size: 16px; }
+.compact-topbar menubutton.topbar-more-menu > button,
+.compact-topbar .topbar-utility-button {
+  min-width: 26px;
+  padding: 0;
+}
+.topbar-menu image { -gtk-icon-size: 15px; }
+.topbar-menu image.topbar-menu-chevron {
+  -gtk-icon-size: 9px;
+  margin-left: -2px;
+  color: @carelo_faint;
+}
+.topbar-menu > button:hover image.topbar-menu-chevron,
+.topbar-menu > button:checked image.topbar-menu-chevron {
+  color: @carelo_muted;
+}
 .topbar-menu label,
 .sort-dropdown popover label { font-size: 12px; font-weight: 500; }
 popover contents {
@@ -222,7 +293,11 @@ popover contents {
 .topbar-popover,
 .sort-dropdown popover { font-family: "Inter", "Cantarell", sans-serif; }
 .topbar-popover contents,
-.sort-dropdown popover contents { padding: 7px; }
+.sort-dropdown popover contents {
+  padding: 7px;
+  border-radius: 10px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.16);
+}
 popover separator {
   color: @carelo_menu_separator;
   background: @carelo_menu_separator;
@@ -286,7 +361,7 @@ paned > separator:hover {
 /* Matches the toolbar's height so the two columns share one baseline. */
 .sidebar-window-region {
   min-height: 46px;
-  padding-left: 12px;
+  padding-left: 6px;
   border-bottom: 0;
 }
 
@@ -882,6 +957,64 @@ paned > separator:hover {
   font-weight: 600;
 }
 
+.pane-filter-banner {
+  min-height: 28px;
+  padding: 2px 10px;
+  border-bottom: 1px solid alpha(@carelo_accent, 0.25);
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.10);
+  font-size: 11.5px;
+}
+
+.pane-filter-banner image {
+  color: @carelo_accent;
+}
+
+.pane-filter-clear {
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: @carelo_text;
+  background: alpha(@carelo_text, 0.08);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pane-filter-clear:hover {
+  background: alpha(@carelo_text, 0.14);
+}
+
+.pane-empty-state {
+  padding: 20px 24px;
+}
+
+.pane-empty-icon {
+  color: @carelo_faint;
+  opacity: 0.7;
+}
+
+.pane-empty-title {
+  color: @carelo_muted;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.pane-empty-action {
+  min-height: 30px;
+  margin-top: 4px;
+  padding: 0 14px;
+  border: 1px solid @carelo_separator;
+  border-radius: 6px;
+  color: @carelo_text;
+  background: alpha(@carelo_text, 0.06);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.pane-empty-action:hover {
+  background: alpha(@carelo_text, 0.12);
+}
+
 .file-list header button {
   min-height: 30px;
   padding: 0 8px;
@@ -926,6 +1059,21 @@ paned > separator:hover {
 
 .file-drag-source {
   opacity: 0.62;
+}
+
+.file-drag-badge {
+  padding: 6px 11px;
+  border: 1px solid alpha(@carelo_accent, 0.45);
+  border-radius: 999px;
+  color: @carelo_text;
+  background: @carelo_toolbar;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.file-drag-badge image {
+  color: @carelo_accent;
 }
 
 .file-list row:selected,
@@ -996,12 +1144,20 @@ paned > separator:hover {
   color: @carelo_selected_text;
 }
 
-.tag-indicator {
-  min-width: 10px;
-  min-height: 10px;
+.sidebar-tag-dot {
+  min-width: 14px;
+  min-height: 14px;
   margin: 0 1px;
-  font-size: 9px;
-  line-height: 10px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px alpha(@carelo_text, 0.14);
+}
+
+.tag-indicator {
+  min-width: 12px;
+  min-height: 12px;
+  margin: 0 1px;
+  font-size: 11px;
+  line-height: 12px;
 }
 
 .file-card > .tag-indicator {
@@ -1016,22 +1172,22 @@ paned > separator:hover {
 .tag-purple { color: #b78cff; }
 
 .file-context-menu contents {
-  min-width: 300px;
-  padding: 4px;
+  min-width: 288px;
+  padding: 6px;
   border: 1px solid @carelo_menu_border;
-  border-radius: 8px;
+  border-radius: 10px;
   color: @carelo_menu_text;
   background-color: @carelo_menu;
-  box-shadow: none;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.36), 0 2px 6px rgba(0, 0, 0, 0.18);
 }
 
 .context-menu-search {
-  min-height: 32px;
-  margin: 2px 5px 7px;
+  min-height: 28px;
+  margin: 2px 5px 6px;
   border: 1px solid @carelo_menu_border;
-  border-radius: 4px;
+  border-radius: 6px;
   color: @carelo_menu_text;
-  font-size: 14px;
+  font-size: 12px;
   background: @carelo_menu_control;
   box-shadow: none;
 }
@@ -1042,11 +1198,71 @@ paned > separator:hover {
 }
 
 .context-menu-title {
-  min-height: 32px;
-  padding: 0 9px 2px;
+  min-height: 30px;
+  padding: 2px 8px 4px;
   color: @carelo_menu_text;
   font-size: 13px;
   font-weight: 600;
+}
+
+.context-menu-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: @carelo_menu_faint;
+  background: @carelo_menu_control;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.context-quick-actions {
+  margin: 2px 2px 4px;
+}
+
+.file-context-menu button.context-quick-action {
+  min-height: 44px;
+  padding: 5px 4px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: @carelo_menu_text;
+  background: alpha(@carelo_menu_text, 0.04);
+  transition: background-color 110ms ease, border-color 110ms ease, color 110ms ease;
+}
+
+.file-context-menu button.context-quick-action:hover {
+  background: alpha(@carelo_menu_text, 0.12);
+  border-color: alpha(@carelo_menu_text, 0.12);
+}
+
+.file-context-menu button.context-quick-action:active {
+  background: alpha(@carelo_menu_text, 0.18);
+}
+
+.file-context-menu button.context-quick-action:focus-visible {
+  background: alpha(@carelo_accent, 0.15);
+  outline: 1px solid alpha(@carelo_accent, 0.55);
+  outline-offset: -1px;
+}
+
+.file-context-menu button.context-quick-action:hover .context-menu-icon,
+.file-context-menu button.context-quick-action:hover .context-quick-caption {
+  color: @carelo_menu_text;
+}
+
+.file-context-menu button.context-quick-action.destructive-action:hover {
+  color: @error_color;
+  background: alpha(@error_color, 0.18);
+  border-color: alpha(@error_color, 0.30);
+}
+
+.file-context-menu button.context-quick-action.destructive-action:hover .context-menu-icon,
+.file-context-menu button.context-quick-action.destructive-action:hover .context-quick-caption {
+  color: @error_color;
+}
+
+.context-quick-caption {
+  font-size: 10px;
+  font-weight: 500;
+  color: @carelo_menu_muted;
 }
 
 .context-menu-title .dim-label {
@@ -1069,10 +1285,14 @@ paned > separator:hover {
   background: transparent;
 }
 
+.file-context-menu.compact-context-menu contents {
+  min-width: 210px;
+}
+
 .file-context-menu .context-menu-item {
-  min-height: 34px;
-  font-size: 14px;
-  border-radius: 5px;
+  min-height: 30px;
+  font-size: 13px;
+  border-radius: 6px;
 }
 
 .file-context-menu .context-menu-item:focus-visible {
@@ -1084,9 +1304,13 @@ paned > separator:hover {
 .context-menu-back { margin: 0 5px 5px; }
 .file-context-menu .context-menu-more { margin-top: 5px; }
 
-.context-menu-item:hover {
-  background: @carelo_hover;
+button.context-menu-item:hover {
+  background: alpha(@carelo_menu_text, 0.09);
   color: @carelo_menu_text;
+}
+
+button.context-menu-item:active {
+  background: alpha(@carelo_menu_text, 0.14);
 }
 
 .context-menu-icon {
@@ -1111,13 +1335,21 @@ paned > separator:hover {
   color: @carelo_menu_muted;
 }
 
-.context-menu-item.destructive-action {
+button.context-menu-item.destructive-action {
   color: #ff6b66;
 }
 
-.context-menu-item.destructive-action:hover {
+button.context-menu-item.destructive-action .context-menu-icon {
+  color: #ff6b66;
+}
+
+button.context-menu-item.destructive-action:hover {
   color: #ffffff;
   background: #bc3543;
+}
+
+button.context-menu-item.destructive-action:hover .context-menu-icon {
+  color: #ffffff;
 }
 
 .context-menu-item:disabled {
@@ -1147,12 +1379,21 @@ paned > separator:hover {
 }
 
 .context-tag-button {
-  min-width: 16px;
-  min-height: 16px;
+  min-width: 20px;
+  min-height: 20px;
   margin: 0 1px;
   padding: 0;
   border-radius: 999px;
   box-shadow: inset 0 0 0 1px @carelo_menu_border;
+}
+
+.context-tag-button:hover {
+  box-shadow: inset 0 0 0 1px alpha(@carelo_menu_text, 0.45);
+}
+
+.context-tag-button.tag-swatch-active {
+  outline: 2px solid @carelo_menu_text;
+  outline-offset: 1px;
 }
 
 .tag-swatch-red { background: #ff5c57; }
@@ -1273,6 +1514,14 @@ paned > separator:hover {
 }
 .pane-status-action image { -gtk-icon-size: 14px; }
 .pane-status-action:hover { color: @carelo_text; background: @carelo_hover; }
+
+.pane-free-space {
+  margin-left: 4px;
+  margin-right: 4px;
+  color: @carelo_faint;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 
 .pane-git-status {
   margin-left: 6px;
@@ -1871,19 +2120,19 @@ menubutton.job-activity-menu > button:hover {
 dialog.floating.command-palette-dialog > sheet,
 dialog.command-palette-dialog sheet {
   background: transparent;
-  border-radius: 4px;
+  border-radius: 12px;
   box-shadow: none;
   /* Centered allocation plus a bottom margin floats the palette above centre. */
   margin-bottom: 140px;
 }
 
 .command-palette {
-  border: 1px solid alpha(@carelo_text, 0.09);
-  border-radius: 4px;
+  border: 1px solid @carelo_menu_border;
+  border-radius: 12px;
   color: @carelo_text;
   font-family: "Inter", "Cantarell", sans-serif;
   background: @carelo_toolbar;
-  box-shadow: none;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.34);
 }
 
 .command-palette-header {
@@ -2161,8 +2410,8 @@ dialog.command-palette-dialog sheet {
 }
 
 .remote-section-status {
-  color: color-mix(in srgb, currentColor 40%, transparent);
-  font-size: 10.5px;
+  color: @carelo_faint;
+  font-size: 11px;
 }
 
 .remote-row {
@@ -2199,23 +2448,27 @@ dialog.command-palette-dialog sheet {
 }
 
 .remote-row-subtitle {
-  color: color-mix(in srgb, currentColor 45%, transparent);
-  font-size: 11px;
+  color: @carelo_muted;
+  font-size: 11.5px;
 }
 
 .remote-badge {
-  padding: 1px 7px;
-  border-radius: 4px;
-  color: color-mix(in srgb, currentColor 60%, transparent);
-  background: color-mix(in srgb, currentColor 8%, transparent);
+  padding: 2px 7px;
+  border-radius: 999px;
+  color: @carelo_muted;
+  background: alpha(@carelo_text, 0.08);
   font-size: 10px;
   font-weight: 600;
   letter-spacing: 0.04em;
 }
 
 .remote-empty {
-  padding: 8px 10px 4px;
-  color: color-mix(in srgb, currentColor 45%, transparent);
+  padding: 10px 12px;
+  border: 0;
+  border-radius: 8px;
+  color: @carelo_muted;
+  background: alpha(#000000, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.03);
   font-size: 12px;
 }
 
@@ -2224,24 +2477,26 @@ dialog.command-palette-dialog sheet {
 }
 
 .remote-error-address {
-  padding: 3px 8px;
-  border-radius: 5px;
+  padding: 5px 10px;
+  border-radius: 6px;
   color: color-mix(in srgb, currentColor 70%, transparent);
-  background: color-mix(in srgb, currentColor 6%, transparent);
+  background: alpha(#000000, 0.18);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.18);
   font-family: monospace;
   font-size: 11.5px;
 }
 
 .remote-error-callout {
-  padding: 10px 12px;
-  border-radius: 4px;
-  background: color-mix(in srgb, currentColor 4%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 7%, transparent);
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: alpha(#e5484d, 0.10);
+  box-shadow: inset 3px 0 0 #e5484d;
 }
 
 .remote-error-icon {
   margin-top: 1px;
-  color: color-mix(in srgb, currentColor 50%, transparent);
+  color: #e5484d;
 }
 
 .remote-error-message {
@@ -2288,8 +2543,8 @@ dialog.command-palette-dialog sheet {
 }
 
 .open-with-description {
-  color: color-mix(in srgb, currentColor 45%, transparent);
-  font-size: 11px;
+  color: @carelo_muted;
+  font-size: 11.5px;
 }
 
 .open-with-more {
@@ -2310,21 +2565,21 @@ dialog.command-palette-dialog sheet {
 
 .open-with-empty {
   padding: 32px 22px;
-  color: color-mix(in srgb, currentColor 45%, transparent);
+  color: @carelo_muted;
   font-size: 12.5px;
 }
 
 .search-facets {
-  padding: 10px 20px 4px;
+  padding: 10px 20px 6px;
 }
 
 .search-chip {
-  min-height: 26px;
+  min-height: 28px;
   padding: 0 11px;
   border: 0;
-  border-radius: 4px;
-  color: color-mix(in srgb, currentColor 72%, transparent);
-  background: color-mix(in srgb, currentColor 7%, transparent);
+  border-radius: 6px;
+  color: @carelo_muted;
+  background: alpha(@carelo_text, 0.05);
   box-shadow: none;
   font-size: 12px;
   font-weight: 500;
@@ -2332,25 +2587,42 @@ dialog.command-palette-dialog sheet {
 }
 
 .search-chip:hover {
-  color: currentColor;
-  background: color-mix(in srgb, currentColor 11%, transparent);
+  color: @carelo_text;
+  background: alpha(@carelo_text, 0.095);
 }
 
 .search-chip:checked {
-  color: var(--accent-color);
-  background: color-mix(in srgb, var(--accent-bg-color) 20%, transparent);
+  color: mix(@carelo_accent, @carelo_text, 0.30);
+  background: alpha(@carelo_accent, 0.16);
+}
+
+.search-chip.has-active-filters:not(:checked) {
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.11);
 }
 
 .search-chip:focus-visible {
   outline: none;
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-bg-color) 45%, transparent);
+  box-shadow: 0 0 0 2px alpha(@carelo_accent, 0.45);
+}
+
+.search-filters-badge {
+  min-width: 16px;
+  min-height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  color: @carelo_on_accent;
+  background: @carelo_accent;
+  font-size: 10.5px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
 
 .search-run {
   min-height: 30px;
   padding: 0 14px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 6px;
   color: @carelo_action_text;
   background: @carelo_action;
   box-shadow: none;
@@ -2362,14 +2634,60 @@ dialog.command-palette-dialog sheet {
   background: @carelo_action_hover;
 }
 
-.search-advanced {
-  padding: 8px 20px 4px;
+.search-filters-card {
+  margin: 6px 20px 4px;
+  padding: 12px 14px 14px;
+  border: 0;
+  border-radius: 10px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.20);
+}
+
+.search-filters-header {
+  padding-bottom: 8px;
+  border-bottom: 1px solid alpha(@carelo_text, 0.055);
+}
+
+.search-filters-heading {
+  color: @carelo_muted;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.search-filters-summary {
+  color: @carelo_faint;
+  font-size: 11.5px;
+}
+
+.search-filters-reset {
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: 4px;
+  color: @carelo_muted;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.search-filters-reset:hover:not(:disabled) {
+  color: @carelo_text;
+  background: @carelo_hover;
+}
+
+.search-filters-reset:disabled {
+  opacity: 0.4;
+}
+
+.search-filter-field:disabled {
+  opacity: 0.52;
 }
 
 .search-advanced entry,
 .search-advanced spinbutton,
 .search-advanced dropdown > button {
   min-height: 30px;
+  border-radius: 6px;
   font-size: 12.5px;
 }
 
@@ -2378,15 +2696,15 @@ dialog.command-palette-dialog sheet {
 }
 
 .search-facet-label {
-  margin-left: 4px;
-  color: color-mix(in srgb, currentColor 50%, transparent);
-  font-size: 11.5px;
+  color: @carelo_muted;
+  font-size: 11px;
+  font-weight: 500;
 }
 
 .search-status {
-  padding: 10px 22px 6px;
-  color: color-mix(in srgb, currentColor 70%, transparent);
-  font-size: 13px;
+  padding: 8px 20px 6px;
+  color: @carelo_muted;
+  font-size: 12.5px;
 }
 
 .search-status.warning {
@@ -2609,16 +2927,33 @@ dialog-host > dimming {
 }
 
 dialog.floating > sheet {
-  border: 1px solid @carelo_hairline;
-  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 12px;
   background: var(--dialog-bg-color);
   color: var(--dialog-fg-color);
-  box-shadow: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 24px 60px rgba(0, 0, 0, 0.48), 0 4px 16px rgba(0, 0, 0, 0.24);
 }
 
 dialog.floating > sheet > widget,
 dialog.floating > sheet > widget > * {
-  border-radius: 4px;
+  border-radius: 12px;
+}
+
+dialog scrolledwindow scrollbar {
+  background: transparent;
+  border: none;
+  margin: 2px;
+}
+
+dialog scrolledwindow scrollbar slider {
+  min-width: 6px;
+  min-height: 6px;
+  border-radius: 999px;
+  background: alpha(@carelo_text, 0.16);
+}
+
+dialog scrolledwindow scrollbar slider:hover {
+  background: alpha(@carelo_text, 0.30);
 }
 
 /* --- Alert sheets --------------------------------------------------------- */
@@ -2640,7 +2975,7 @@ dialog.floating > sheet > widget > * {
 }
 
 .alert-body {
-  color: color-mix(in srgb, currentColor 62%, transparent);
+  color: @carelo_muted;
   font-size: 12.5px;
   line-height: 1.45;
 }
@@ -2653,34 +2988,53 @@ dialog.floating > sheet > widget > * {
   margin-top: 10px;
 }
 
+.alert-extra-compact {
+  margin-top: 4px;
+}
+
 /* --- Shared controls inside any dialog ---------------------------------- */
 
 dialog entry,
+dialog passwordentry,
 dialog spinbutton,
-.dialog-form entry {
+.dialog-form entry,
+.dialog-form passwordentry {
   min-height: 34px;
   padding: 0 10px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 7px;
   color: currentColor;
-  background: color-mix(in srgb, currentColor 6%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 9%, transparent);
+  background: alpha(#000000, 0.22);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.045);
   font-size: 13px;
-  transition: box-shadow 90ms ease-out;
+  transition: background 90ms ease-out, box-shadow 90ms ease-out;
+}
+
+dialog entry:hover,
+dialog passwordentry:hover,
+dialog spinbutton:hover,
+.dialog-form entry:hover,
+.dialog-form passwordentry:hover {
+  background: alpha(#000000, 0.16);
 }
 
 dialog entry:focus-within,
+dialog passwordentry:focus-within,
 dialog spinbutton:focus-within,
-.dialog-form entry:focus-within {
+.dialog-form entry:focus-within,
+.dialog-form passwordentry:focus-within {
   outline: none;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 62%, transparent);
+  background: alpha(#000000, 0.26);
+  box-shadow: inset 0 0 0 1.5px @carelo_accent, 0 0 0 3px alpha(@carelo_accent, 0.18);
 }
 
-dialog entry.error {
-  box-shadow: inset 0 0 0 1px alpha(#e5484d, 0.75);
+dialog entry.error,
+dialog passwordentry.error {
+  box-shadow: inset 0 0 0 1.5px alpha(#e5484d, 0.85), 0 0 0 3px alpha(#e5484d, 0.14);
 }
 
-dialog entry selection {
+dialog entry selection,
+dialog passwordentry selection {
   background: color-mix(in srgb, var(--accent-bg-color) 40%, transparent);
 }
 
@@ -2713,22 +3067,23 @@ dialog dropdown > button {
   min-height: 34px;
   padding: 0 8px 0 12px;
   border: 0;
-  border-radius: 4px;
-  background: color-mix(in srgb, currentColor 6%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 9%, transparent);
+  border-radius: 7px;
+  background: linear-gradient(to bottom, alpha(@carelo_text, 0.09), alpha(@carelo_text, 0.05));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.18);
   font-size: 13px;
   font-weight: 500;
+  transition: background 90ms ease-out, box-shadow 90ms ease-out;
 }
 
 dialog dropdown > button:hover {
-  background: color-mix(in srgb, currentColor 10%, transparent);
+  background: linear-gradient(to bottom, alpha(@carelo_text, 0.13), alpha(@carelo_text, 0.08));
 }
 
 dialog dropdown:focus-within,
 dialog dropdown > button:focus-visible,
 dialog dropdown > button:focus-within {
   outline: none;
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-bg-color) 62%, transparent);
+  box-shadow: inset 0 0 0 1.5px @carelo_accent, 0 0 0 3px alpha(@carelo_accent, 0.16);
 }
 
 dialog dropdown > button arrow {
@@ -2793,7 +3148,11 @@ dialog .dialog-hint {
   padding: 0 8px;
   border: 0;
   background: transparent;
-  box-shadow: none;
+  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.utility-dialog toast {
+  margin-bottom: 66px;
 }
 
 .utility-dialog headerbar .title {
@@ -2803,12 +3162,12 @@ dialog .dialog-hint {
 }
 
 .dialog-body {
-  padding: 4px 22px 20px;
+  padding: 12px 22px 20px;
 }
 
 .dialog-eyebrow {
   margin-top: 10px;
-  color: color-mix(in srgb, currentColor 55%, transparent);
+  color: @carelo_muted;
   font-size: 10.5px;
   font-weight: 600;
   letter-spacing: 0.06em;
@@ -2816,12 +3175,14 @@ dialog .dialog-hint {
 }
 
 .dialog-actions {
-  padding: 14px 20px 20px;
+  padding: 14px 22px 18px;
 }
 
 .utility-dialog .dialog-actions {
-  padding-top: 12px;
-  border-top: 1px solid @carelo_separator;
+  padding-top: 14px;
+  border-top: 0;
+  background: alpha(#000000, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
 }
 
 .dialog-actions-stacked {
@@ -2838,19 +3199,26 @@ dialog .dialog-hint {
   min-height: 34px;
   padding: 0 16px;
   border: 0;
-  border-radius: 4px;
+  border-radius: 7px;
   color: currentColor;
-  background: color-mix(in srgb, currentColor 8%, transparent);
-  box-shadow: none;
+  background: linear-gradient(to bottom, alpha(@carelo_text, 0.10), alpha(@carelo_text, 0.06));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.18);
   font-size: 12.5px;
   font-weight: 600;
-  transition: background 90ms ease-out;
+  transition: background 90ms ease-out, box-shadow 90ms ease-out;
 }
 
-.dialog-actions button:not(.context-menu-item):hover,
-.utility-dialog .dialog-button:hover,
-.tools-dialog .tool-button:hover {
-  background: color-mix(in srgb, currentColor 13%, transparent);
+.dialog-actions button:not(.context-menu-item):hover:not(:disabled),
+.utility-dialog .dialog-button:hover:not(:disabled),
+.tools-dialog .tool-button:hover:not(:disabled) {
+  background: linear-gradient(to bottom, alpha(@carelo_text, 0.15), alpha(@carelo_text, 0.095));
+}
+
+.dialog-actions button:not(.context-menu-item):disabled,
+.utility-dialog .dialog-button:disabled,
+.tools-dialog .tool-button:disabled {
+  opacity: 0.42;
+  box-shadow: none;
 }
 
 button.suggested-action,
@@ -2859,32 +3227,26 @@ button.suggested-action,
 .tools-dialog .tool-button.suggested-action,
 .utility-dialog .file-tools button.suggested-action {
   color: @carelo_action_text;
-  background: @carelo_action;
+  background: linear-gradient(to bottom, mix(@carelo_accent, #000000, 0.12), mix(@carelo_accent, #000000, 0.28));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 3px rgba(0, 0, 0, 0.28);
 }
 
-button.suggested-action:hover,
-.dialog-actions button:not(.context-menu-item).suggested-action:hover,
-.utility-dialog .dialog-button.suggested-action:hover,
-.tools-dialog .tool-button.suggested-action:hover,
-.utility-dialog .file-tools button.suggested-action:hover {
-  background: @carelo_action_hover;
+button.suggested-action:hover:not(:disabled),
+.dialog-actions button:not(.context-menu-item).suggested-action:hover:not(:disabled),
+.utility-dialog .dialog-button.suggested-action:hover:not(:disabled),
+.tools-dialog .tool-button.suggested-action:hover:not(:disabled),
+.utility-dialog .file-tools button.suggested-action:hover:not(:disabled) {
+  background: linear-gradient(to bottom, mix(@carelo_accent, #000000, 0.05), mix(@carelo_accent, #000000, 0.22));
 }
 
 .dialog-actions button:not(.context-menu-item).destructive-action {
   color: #ffffff;
-  background: #e5484d;
+  background: linear-gradient(to bottom, #e54d52, #c9373d);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 1px 3px rgba(0, 0, 0, 0.28);
 }
 
-.dialog-actions button:not(.context-menu-item).destructive-action:hover {
-  background: #ec5f63;
-}
-
-.secure-delete-dialog .dialog-actions button:not(.context-menu-item).destructive-action {
-  background: #bc3543;
-}
-
-.secure-delete-dialog .dialog-actions button:not(.context-menu-item).destructive-action:hover {
-  background: #a72d3a;
+.dialog-actions button:not(.context-menu-item).destructive-action:hover:not(:disabled) {
+  background: linear-gradient(to bottom, #ee5b60, #d44147);
 }
 
 .settings-link {
@@ -2898,8 +3260,164 @@ button.suggested-action:hover,
 }
 
 .settings-link:hover {
-  color: color-mix(in srgb, var(--accent-color) 80%, white);
+  color: var(--accent-color);
+  text-decoration-line: underline;
   background: transparent;
+}
+
+/* Shared reusable dialog cards, inline banners, pills, and diff semantics */
+.dialog-card {
+  padding: 13px 15px;
+  border: 0;
+  border-radius: 10px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.20);
+}
+
+.dialog-card-list {
+  border: 0;
+  border-radius: 10px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.20);
+}
+
+.dialog-card-list > row {
+  background: transparent;
+}
+
+.dialog-card-list > row + row {
+  border-top: 1px solid alpha(@carelo_text, 0.05);
+}
+
+.dialog-card-list > row:hover {
+  background: @carelo_hover;
+}
+
+.dialog-banner {
+  padding: 10px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: alpha(@carelo_text, 0.045);
+  box-shadow: inset 3px 0 0 alpha(@carelo_text, 0.25);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.dialog-banner-error {
+  background: alpha(#e5484d, 0.11);
+  box-shadow: inset 3px 0 0 #e5484d;
+  color: @carelo_text;
+}
+
+.dialog-banner-error image {
+  color: #e5484d;
+}
+
+.dialog-banner-warning {
+  background: alpha(#ff9f43, 0.11);
+  box-shadow: inset 3px 0 0 #e6922e;
+  color: @carelo_text;
+}
+
+.dialog-banner-warning image {
+  color: #e6922e;
+}
+
+.dialog-banner-info {
+  background: alpha(@carelo_accent, 0.10);
+  box-shadow: inset 3px 0 0 @carelo_accent;
+  color: @carelo_text;
+}
+
+.dialog-banner-info image {
+  color: @carelo_accent;
+}
+
+.dialog-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.dialog-pill-match {
+  color: mix(#3dbd94, @carelo_text, 0.25);
+  background: alpha(#3dbd94, 0.16);
+}
+
+.dialog-pill-differ {
+  color: mix(#e5484d, @carelo_text, 0.25);
+  background: alpha(#e5484d, 0.16);
+}
+
+.dialog-pill-warning {
+  color: mix(#ff9f43, @carelo_text, 0.25);
+  background: alpha(#ff9f43, 0.16);
+}
+
+.dialog-pill-accent {
+  color: mix(@carelo_accent, @carelo_text, 0.25);
+  background: alpha(@carelo_accent, 0.16);
+}
+
+.dialog-pill-muted {
+  color: @carelo_muted;
+  background: alpha(@carelo_text, 0.08);
+}
+
+.dialog-preset-chip {
+  min-height: 26px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 6px;
+  color: @carelo_muted;
+  background: alpha(@carelo_text, 0.055);
+  font-family: monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.dialog-preset-chip:hover {
+  color: @carelo_text;
+  background: @carelo_hover;
+}
+
+.diff-cell-added {
+  background: alpha(#3dbd94, 0.14);
+  color: mix(#3dbd94, @carelo_text, 0.55);
+}
+
+.diff-cell-removed {
+  background: alpha(#e5484d, 0.14);
+  color: mix(#e5484d, @carelo_text, 0.55);
+}
+
+.diff-cell-changed {
+  background: alpha(#ff9f43, 0.14);
+  color: mix(#ff9f43, @carelo_text, 0.55);
+}
+
+.diff-cell-gutter {
+  color: @carelo_faint;
+}
+
+.dup-group-alt {
+  background: alpha(@carelo_text, 0.035);
+}
+
+.quick-look-action {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: @carelo_muted;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.quick-look-action:hover {
+  color: @carelo_text;
+  background: @carelo_hover;
 }
 
 /* Context-menu tools use the shared utility-dialog controls and form rhythm. */
@@ -2912,12 +3430,16 @@ button.suggested-action:hover,
 .tools-dialog .tool-field-label { font-size: 13px; font-weight: 500; }
 .tools-dialog .tool-form-row > label { font-size: 12.5px; }
 .tools-dialog .tool-list {
-  background: transparent;
-  border-top: 1px solid @carelo_separator;
+  border: 0;
+  border-radius: 10px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.20);
 }
-.tools-dialog .tool-list > row { padding: 0; }
-.tools-dialog .tool-list > row + row { border-top: 1px solid @carelo_separator; }
-.tools-dialog .tool-row { padding: 12px 0; }
+.tools-dialog .tool-list > row { padding: 0; background: transparent; }
+.tools-dialog .tool-list > row + row { border-top: 1px solid alpha(@carelo_text, 0.05); }
+.tools-dialog .tool-list > row:hover { background: @carelo_hover; }
+.tools-dialog .tool-row { padding: 10px 12px; }
+.tools-dialog .tool-row-disabled { opacity: 0.58; }
 .tools-dialog .tool-row-title { font-size: 13px; font-weight: 500; }
 .tools-dialog .tool-row-command {
   font-family: monospace;
@@ -2963,7 +3485,8 @@ button.suggested-action:hover,
   font-weight: 500;
 }
 .tools-dialog .tool-placeholder-menu > button:hover {
-  color: color-mix(in srgb, var(--accent-color) 80%, white);
+  color: var(--accent-color);
+  text-decoration-line: underline;
 }
 
 .dialog-editor {
@@ -3010,11 +3533,11 @@ button.suggested-action:hover,
 
 .dialog-search text placeholder,
 .dialog-search placeholder {
-  color: color-mix(in srgb, currentColor 40%, transparent);
+  color: @carelo_faint;
 }
 
 .shortcut-list {
-  padding: 8px 10px 12px;
+  padding: 10px 14px 14px;
 }
 
 .shortcut-row {
@@ -3026,20 +3549,20 @@ button.suggested-action:hover,
 }
 
 .shortcut-row:hover {
-  background: color-mix(in srgb, currentColor 6%, transparent);
+  background: @carelo_hover;
 }
 
 .shortcut-row .command-key {
-  color: color-mix(in srgb, currentColor 72%, transparent);
-  background: color-mix(in srgb, currentColor 8%, transparent);
+  color: @carelo_text;
+  background: alpha(@carelo_text, 0.08);
 }
 
 .shortcut-row .command-row-key-sep {
-  color: color-mix(in srgb, currentColor 40%, transparent);
+  color: @carelo_faint;
 }
 
 .shortcut-unbound {
-  color: color-mix(in srgb, currentColor 35%, transparent);
+  color: @carelo_faint;
   font-size: 12px;
 }
 
@@ -3056,23 +3579,320 @@ image.commander-file-icon.icon-pdf { color: mix(@carelo_text, #cd746b, 0.70); }
 image.commander-file-icon.icon-sheet { color: mix(@carelo_text, #559b78, 0.70); }
 image.commander-file-icon.icon-muted { color: @carelo_icon; }
 
-/* Settings retain the utility dialogs' flat native controls and quiet dividers. */
-.settings-navigation { border-right: 1px solid @carelo_separator; background: transparent; }
-.settings-navigation list { background: transparent; padding: 10px 8px; }
-.settings-navigation row { min-height: 36px; padding: 0 10px; border-radius: 5px; }
-.settings-page { padding: 18px 24px 24px; }
-.settings-page > .title-2 { margin-bottom: 8px; }
-.settings-updates { padding: 12px 0 18px; border-bottom: 1px solid @carelo_separator; }
-.settings-description { color: @carelo_muted; font-size: 12px; line-height: 1.4; }
-.settings-section { font-size: 13px; font-weight: 600; margin-top: 22px; margin-bottom: 4px; }
-.settings-row { padding: 13px 0; border-bottom: 1px solid @carelo_separator; }
-.settings-row-title { font-size: 13px; font-weight: 500; }
-.settings-row button { min-height: 30px; }
-.settings-search { margin-top: 14px; margin-bottom: 8px; }
-.settings-shortcuts, .settings-shortcuts > row { background: transparent; padding: 0; }
-.settings-shortcuts .settings-row { padding: 9px 0; }
-.settings-binding { font-size: 12px; min-width: 92px; }
-.shortcut-recorder { min-height: 58px; margin: 10px 0; font-size: 20px; }
+/* Settings: two-column navigation rail + grouped preference cards. */
+.settings-dialog headerbar {
+  border-bottom: 1px solid alpha(@carelo_text, 0.06);
+}
+
+.settings-navigation {
+  border-right: 1px solid @carelo_separator;
+  background: @carelo_sidebar;
+}
+
+.settings-nav-list {
+  background: transparent;
+  padding: 12px 10px;
+}
+
+.settings-nav-row {
+  min-height: 36px;
+  margin: 1px 0;
+  padding: 0 10px;
+  border-radius: 6px;
+  color: @carelo_muted;
+  font-size: 13px;
+  font-weight: 500;
+  background: transparent;
+  transition: background 90ms ease-out, color 90ms ease-out;
+}
+
+.settings-nav-row .settings-nav-icon {
+  color: @carelo_icon;
+  transition: color 90ms ease-out;
+}
+
+.settings-nav-row:hover {
+  color: @carelo_text;
+  background: @carelo_hover;
+}
+
+.settings-nav-row:hover .settings-nav-icon {
+  color: @carelo_text;
+}
+
+.settings-nav-row:selected {
+  color: @carelo_text;
+  font-weight: 600;
+  background: alpha(@carelo_accent, 0.16);
+}
+
+.settings-nav-row:selected .settings-nav-icon {
+  color: mix(@carelo_accent, @carelo_text, 0.25);
+}
+
+.settings-scroller scrollbar {
+  background: transparent;
+  border: 0;
+}
+
+.settings-scroller scrollbar slider {
+  background-color: alpha(@carelo_text, 0.18);
+}
+
+.settings-scroller scrollbar slider:hover {
+  background-color: alpha(@carelo_text, 0.32);
+}
+
+.settings-page {
+  padding: 20px 26px 26px;
+}
+
+.settings-page-header {
+  margin-bottom: 16px;
+}
+
+.settings-page-header > .title-2 {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+}
+
+.settings-section {
+  margin: 18px 0 6px 2px;
+  color: @carelo_muted;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.settings-page-header + .settings-section {
+  margin-top: 2px;
+}
+
+.settings-card {
+  border: 0;
+  border-radius: 10px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.20);
+}
+
+.settings-card + .settings-card {
+  margin-top: 12px;
+}
+
+.settings-row {
+  padding: 12px 16px;
+}
+
+.settings-card > .settings-row + .settings-row {
+  border-top: 1px solid alpha(@carelo_text, 0.05);
+}
+
+.settings-row-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: @carelo_text;
+}
+
+.settings-description {
+  color: @carelo_muted;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.settings-card-note {
+  margin: 7px 4px 0;
+  color: @carelo_faint;
+  font-size: 11.5px;
+}
+
+.settings-info-value {
+  color: @carelo_muted;
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-dropdown > button {
+  min-width: 196px;
+}
+
+.settings-row-action,
+.settings-secondary-button {
+  min-height: 30px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 7px;
+  color: @carelo_text;
+  background: linear-gradient(to bottom, alpha(@carelo_text, 0.10), alpha(@carelo_text, 0.06));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.16);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 90ms ease-out;
+}
+
+.settings-row-action:hover,
+.settings-secondary-button:hover {
+  background: linear-gradient(to bottom, alpha(@carelo_text, 0.15), alpha(@carelo_text, 0.095));
+}
+
+.settings-row-action:disabled,
+.settings-secondary-button:disabled {
+  opacity: 0.5;
+}
+
+.settings-row-action.suggested-action {
+  border-color: transparent;
+  color: @carelo_action_text;
+  background: @carelo_action;
+}
+
+.settings-row-action.suggested-action:hover {
+  background: @carelo_action_hover;
+}
+
+.settings-about-hero {
+  padding: 16px 18px;
+  margin-bottom: 12px;
+}
+
+.settings-version-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  color: mix(@carelo_accent, @carelo_text, 0.35);
+  background: alpha(@carelo_accent, 0.14);
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-updates {
+  padding: 14px 16px;
+}
+
+.settings-link-pill {
+  min-height: 30px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 6px;
+  background: alpha(@carelo_text, 0.05);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 90ms ease-out;
+}
+
+.settings-link-pill:hover {
+  background: alpha(@carelo_text, 0.09);
+}
+
+.settings-search {
+  margin-top: 14px;
+  margin-bottom: 10px;
+}
+
+.settings-shortcuts-card {
+  padding: 2px 0;
+}
+
+.settings-shortcuts,
+.settings-shortcuts > row {
+  background: transparent;
+  padding: 0;
+}
+
+.settings-shortcuts > row + row {
+  border-top: 1px solid alpha(@carelo_text, 0.05);
+}
+
+.settings-shortcuts > row:hover {
+  background: @carelo_hover;
+}
+
+.settings-shortcuts .settings-row {
+  padding: 9px 14px;
+}
+
+.settings-binding {
+  min-width: 92px;
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid alpha(@carelo_text, 0.12);
+  border-radius: 6px;
+  color: @carelo_text;
+  background: @carelo_control;
+  box-shadow: inset 0 -1px 0 alpha(@carelo_text, 0.07);
+  font-family: monospace;
+  font-size: 12px;
+  font-weight: 600;
+  transition: background 90ms ease-out, border-color 90ms ease-out;
+}
+
+.settings-binding:hover {
+  border-color: alpha(@carelo_accent, 0.55);
+  background: mix(@carelo_control, @carelo_accent, 0.12);
+}
+
+.settings-binding-unassigned {
+  border: 1px dashed alpha(@carelo_text, 0.16);
+  color: @carelo_faint;
+  background: transparent;
+  box-shadow: none;
+  font-family: inherit;
+  font-weight: 400;
+}
+
+.settings-binding-unassigned:hover {
+  color: @carelo_text;
+  border-style: solid;
+  border-color: alpha(@carelo_accent, 0.45);
+  background: alpha(@carelo_text, 0.05);
+}
+
+.shortcut-recorder {
+  min-height: 64px;
+  margin: 4px 0;
+  border: 0;
+  border-radius: 10px;
+  color: @carelo_text;
+  background: alpha(#000000, 0.22);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.24), inset 0 -1px 0 rgba(255, 255, 255, 0.045);
+  font-family: monospace;
+  font-size: 20px;
+  font-weight: 600;
+  transition: box-shadow 90ms ease-out, background 90ms ease-out;
+}
+
+.shortcut-recorder:focus,
+.shortcut-recorder:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px @carelo_accent, 0 0 0 3px alpha(@carelo_accent, 0.18);
+}
+
+.shortcut-status {
+  padding: 9px 13px;
+  border: 0;
+  border-radius: 8px;
+  background: alpha(@carelo_text, 0.045);
+  box-shadow: inset 3px 0 0 alpha(@carelo_text, 0.22);
+}
+
+.shortcut-status-ready {
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.11);
+  box-shadow: inset 3px 0 0 @carelo_accent;
+}
+
+.shortcut-status-warning {
+  color: @carelo_text;
+  background: alpha(#ff9f43, 0.12);
+  box-shadow: inset 3px 0 0 #e6922e;
+}
+
+.shortcut-status-error {
+  color: @carelo_text;
+  background: alpha(#e5484d, 0.12);
+  box-shadow: inset 3px 0 0 #e5484d;
+}
 
 /* Keep accent text legible in both appearances and across custom palettes. */
 .settings-dialog button.link,
@@ -3104,4 +3924,375 @@ image.commander-file-icon.icon-muted { color: @carelo_icon; }
 .power-tools-cell { padding: 6px 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
 .file-compare-table .power-tools-cell { font-family: monospace; font-size: 12px; }
 .power-tools-changed { background: alpha(@carelo_accent, 0.10); }
-.power-tools-table row:selected .power-tools-changed { background: transparent; }
+.power-tools-conflict {
+  background: alpha(#e5484d, 0.14);
+  color: mix(#e5484d, @carelo_text, 0.35);
+}
+.power-tools-table row:selected .power-tools-changed,
+.power-tools-table row:selected .power-tools-conflict { background: transparent; }
+
+.power-tools-table-card {
+  border: 0;
+  border-radius: 10px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.36);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 1px 3px rgba(0, 0, 0, 0.18);
+}
+
+/* Segmented controls and cards shared by Batch Rename, Compare, Disk Usage, Quick Edit */
+.segmented-control {
+  padding: 3px;
+  border: 0;
+  border-radius: 9px;
+  background: alpha(#000000, 0.20);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.segmented-button {
+  min-height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  color: @carelo_muted;
+  background: transparent;
+  box-shadow: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 90ms ease-out, color 90ms ease-out, box-shadow 90ms ease-out;
+}
+
+.segmented-button:hover {
+  color: @carelo_text;
+  background: @carelo_hover;
+}
+
+.segmented-button:checked {
+  color: @carelo_text;
+  font-weight: 600;
+  background: linear-gradient(to bottom, alpha(@carelo_text, 0.14), alpha(@carelo_text, 0.08));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 1px 2px rgba(0, 0, 0, 0.22);
+}
+
+.batch-rename-card {
+  padding: 13px 15px;
+  border: 0;
+  border-radius: 10px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.20);
+}
+
+.batch-rename-toggles {
+  margin-top: 2px;
+}
+
+.batch-rename-options-footer {
+  padding-top: 8px;
+  border-top: 1px solid alpha(@carelo_text, 0.055);
+}
+
+.compare-route-card {
+  padding: 13px 15px;
+  border: 0;
+  border-radius: 10px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.20);
+}
+
+.compare-endpoint-eyebrow {
+  color: @carelo_muted;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.compare-endpoint-path {
+  color: @carelo_text;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.compare-swap-button {
+  min-width: 34px;
+  min-height: 30px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.14);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.compare-swap-button:hover {
+  background: alpha(@carelo_accent, 0.24);
+}
+
+.compare-options-bar {
+  padding: 2px 2px 0;
+}
+
+.compare-route-summary {
+  color: @carelo_text;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.compare-action-list,
+.compare-action-list > row {
+  background: transparent;
+}
+
+.compare-action-list > row + row {
+  border-top: 1px solid alpha(@carelo_text, 0.05);
+}
+
+.compare-action-row {
+  padding: 8px 12px;
+}
+
+.compare-action-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.compare-pill-copy {
+  color: mix(@carelo_accent, @carelo_text, 0.30);
+  background: alpha(@carelo_accent, 0.16);
+}
+
+.compare-pill-replace {
+  color: mix(#ff9f43, @carelo_text, 0.25);
+  background: alpha(#ff9f43, 0.18);
+}
+
+.compare-pill-trash {
+  color: mix(#e5484d, @carelo_text, 0.25);
+  background: alpha(#e5484d, 0.18);
+}
+
+.compare-pill-blocked {
+  color: #ffffff;
+  background: #e5484d;
+}
+
+.compare-action-size {
+  color: @carelo_muted;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Disk Usage Analyzer */
+.disk-usage-nav {
+  padding: 2px 0;
+}
+
+.disk-usage-up {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0;
+  border-radius: 6px;
+}
+
+.disk-usage-summary {
+  color: @carelo_muted;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.disk-usage-chart-card {
+  padding: 11px 13px;
+  border: 0;
+  border-radius: 10px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.48);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 1px 3px rgba(0, 0, 0, 0.20);
+}
+
+.disk-usage-caption {
+  color: @carelo_muted;
+  font-size: 11.5px;
+}
+
+.disk-usage-list,
+.disk-usage-list > row {
+  background: transparent;
+}
+
+.disk-usage-list > row + row {
+  border-top: 1px solid alpha(@carelo_text, 0.05);
+}
+
+.disk-usage-list > row:hover {
+  background: @carelo_hover;
+}
+
+.disk-usage-list > row:selected {
+  background: @carelo_selected;
+}
+
+.disk-usage-row {
+  padding: 8px 12px;
+}
+
+.disk-usage-row-size {
+  color: @carelo_muted;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.disk-usage-swatch {
+  min-width: 8px;
+  min-height: 8px;
+  border-radius: 999px;
+}
+
+.disk-swatch-0 { background: #528ff5; }
+.disk-swatch-1 { background: #3dbd94; }
+.disk-swatch-2 { background: #f0a33d; }
+.disk-swatch-3 { background: #e05c66; }
+.disk-swatch-4 { background: #a87aeb; }
+.disk-swatch-5 { background: #47b8d6; }
+.disk-swatch-6 { background: #cc80c2; }
+.disk-swatch-7 { background: #8f9ead; }
+.disk-swatch-other { background: alpha(@carelo_text, 0.28); }
+
+.disk-usage-bar trough {
+  min-height: 5px;
+  border-radius: 999px;
+  background: alpha(@carelo_text, 0.08);
+}
+
+.disk-usage-bar progress {
+  min-height: 5px;
+  border-radius: 999px;
+  background: @carelo_accent;
+}
+
+/* Quick Edit dialog */
+.quick-edit-toolbar {
+  padding: 8px 14px;
+  border-top: 1px solid @carelo_separator;
+  border-bottom: 1px solid @carelo_separator;
+  background: mix(@carelo_toolbar, @carelo_sidebar, 0.45);
+}
+
+.quick-edit-path {
+  color: @carelo_muted;
+  font-size: 12px;
+}
+
+.quick-edit-modified-pill {
+  padding: 2px 8px;
+  border-radius: 999px;
+  color: mix(#ff9f43, @carelo_text, 0.25);
+  background: alpha(#ff9f43, 0.18);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.quick-edit-tool {
+  min-height: 28px;
+  min-width: 28px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: @carelo_muted;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.quick-edit-tool:hover {
+  color: @carelo_text;
+  background: @carelo_hover;
+}
+
+.quick-edit-tool:checked {
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.16);
+}
+
+.quick-edit-find-bar {
+  padding: 7px 14px;
+  border-bottom: 1px solid @carelo_separator;
+  background: mix(@carelo_toolbar, @carelo_control, 0.35);
+}
+
+.quick-edit-find-count {
+  color: @carelo_muted;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.quick-edit-surface {
+  background: @carelo_pane;
+}
+
+.quick-edit-textview,
+.quick-edit-textview > text {
+  color: @carelo_text;
+  background: @carelo_pane;
+  font-size: 13px;
+}
+
+.quick-edit-status-bar {
+  padding: 6px 14px;
+  border-top: 1px solid @carelo_separator;
+  color: @carelo_muted;
+  font-size: 11.5px;
+  background: @carelo_toolbar;
+}
+
+.quick-edit-cursor {
+  color: @carelo_faint;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Command Palette icons and recent badge */
+.command-row-icon {
+  color: @carelo_icon;
+}
+
+.command-row-selected .command-row-icon {
+  color: @carelo_accent;
+}
+
+.command-row-recent {
+  padding: 1px 7px;
+  border-radius: 999px;
+  color: mix(@carelo_accent, @carelo_text, 0.35);
+  background: alpha(@carelo_accent, 0.14);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.broken-symlink {
+  color: @error_color;
+  opacity: 0.85;
+}
+
+.broken-symlink label {
+  text-decoration-line: line-through;
+}
+
+.tree-expander-button {
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  opacity: 0.7;
+}
+
+.tree-expander-button:hover {
+  opacity: 1.0;
+}
+
+.preview-panel.preview-floating {
+  border: 1px solid @carelo_separator;
+  border-radius: 12px;
+  background: @carelo_pane;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.14);
+}
+
+.floating-inspector-resize-handle {
+  min-width: 6px;
+  background: transparent;
+}

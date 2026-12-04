@@ -543,6 +543,7 @@ impl AppModel {
             } else if state.active().path == path {
                 match update {
                     Ok(update) => {
+                        state.clear_tree_expansion();
                         state.cursor_row = retained_cursor(
                             state.active().listing.as_deref(),
                             Some(state.cursor_row),
@@ -557,6 +558,7 @@ impl AppModel {
                         retain_selection(&mut state.selection, &update.rows, unchanged);
                         state.active_mut().base_listing = Some(update.base);
                         state.active_mut().listing = Some(update.visible);
+                        state.clamp_cursor_and_prune_selection();
                         state.error = None;
                     }
                     Err(error) if stalled => state.error = Some(error.to_string()),
@@ -601,6 +603,11 @@ impl AppModel {
         state.selection_revision = state.selection_revision.wrapping_add(1);
         state.scroll_restore_epoch = state.scroll_restore_epoch.wrapping_add(1);
         let current = state.current_directory().clone();
+        let _ = state;
+        for updated in &updated_paths {
+            self.invalidate_inline_folder_sizes(Some(updated));
+        }
+        self.schedule_inline_folder_sizes(pane, sender);
         match failed {
             // The folder vanished with its mount: remount and reopen it.
             Some(path) if path == current => {

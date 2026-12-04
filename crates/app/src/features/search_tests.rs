@@ -320,3 +320,41 @@ fn depth_hidden_ignored_and_symlink_filters_respect_the_search_scope() {
         4
     );
 }
+
+#[test]
+fn search_filters_by_tag_and_browses_tagged_files() {
+    let fixture = tempfile::tempdir().unwrap();
+    let red = fixture.path().join("important.txt");
+    let blue = fixture.path().join("other.txt");
+    std::fs::write(&red, b"a").unwrap();
+    std::fs::write(&blue, b"b").unwrap();
+
+    let mut tags = std::collections::BTreeMap::new();
+    tags.insert(
+        VPath::from(red.as_path()).to_storage_string(),
+        "red".to_owned(),
+    );
+    tags.insert(
+        VPath::from(blue.as_path()).to_storage_string(),
+        "blue".to_owned(),
+    );
+
+    let filtered = recursive_search(
+        &LocalFs,
+        &VPath::from(fixture.path()),
+        &SearchOptions {
+            query: String::new(),
+            tag: Some("red".to_owned()),
+            tag_map: tags.clone(),
+            ..SearchOptions::default()
+        },
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(filtered.hits.len(), 1);
+    assert_eq!(filtered.hits[0].path, VPath::from(red.as_path()));
+
+    let browsed = super::search_tagged_files(&LocalFs, &tags, "blue");
+    assert_eq!(browsed.hits.len(), 1);
+    assert_eq!(browsed.hits[0].path, VPath::from(blue.as_path()));
+}

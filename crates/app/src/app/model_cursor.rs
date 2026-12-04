@@ -105,7 +105,7 @@ impl PaneState {
         self.selection.retain_available(&available);
     }
 
-    fn retain_miller_column_selection(&mut self, column: usize) {
+    pub(super) fn retain_miller_column_selection(&mut self, column: usize) {
         if self.selection.is_empty() {
             return;
         }
@@ -229,9 +229,7 @@ impl AppModel {
                     listing.parent(),
                     listing.row(row as usize).expect("located row exists"),
                 );
-                let selection = if column_index + 1 == state.miller_columns.len()
-                    && state.selection.contains(&key)
-                {
+                let selection = if state.selection.contains(&key) {
                     state.selection.clone()
                 } else {
                     let mut selection = Selection::new();
@@ -246,14 +244,9 @@ impl AppModel {
             return;
         }
 
-        let row_and_key = target.as_ref().and_then(|(path, _)| {
-            let listing = self.pane(pane).active().listing.as_ref()?;
-            listing.rows().enumerate().find_map(|(row, entry)| {
-                let entry_path = listing.parent().join_name(entry.name());
-                (entry_path == *path)
-                    .then(|| (row as u32, SelectionKey::for_entry(listing.parent(), entry)))
-            })
-        });
+        let row_and_key = target
+            .as_ref()
+            .and_then(|(path, _)| self.pane(pane).find_display_row_by_path(path));
         let state = self.pane_mut(pane);
         if let Some((row, key)) = row_and_key {
             state.cursor_row = row;
@@ -293,38 +286,54 @@ impl AppModel {
         let column = (state.view_mode == PaneViewMode::Columns)
             .then(|| state.active_miller_column())
             .flatten();
-        let (current, listing) = if let Some(column) = column {
-            let column = &state.miller_columns[column];
-            (
-                column.selected_row.unwrap_or(0) as usize,
-                column.listing.as_ref(),
-            )
+        let match_row = if let Some(column_index) = column {
+            let column_state = &state.miller_columns[column_index];
+            let Some(listing) = column_state.listing.as_ref() else {
+                return;
+            };
+            let length = listing.len();
+            if length == 0 {
+                return;
+            }
+            let current = column_state.selected_row.unwrap_or(0) as usize;
+            let start = if repeated {
+                current.saturating_add(1) % length
+            } else {
+                current.min(length - 1)
+            };
+            (0..length)
+                .map(|offset| (start + offset) % length)
+                .find(|&row| {
+                    listing.row(row).is_some_and(|entry| {
+                        entry
+                            .name()
+                            .to_string_lossy()
+                            .to_lowercase()
+                            .starts_with(&query)
+                    })
+                })
         } else {
-            (state.cursor_row as usize, state.active().listing.as_ref())
-        };
-        let Some(listing) = listing else {
-            return;
-        };
-        let length = listing.len();
-        if length == 0 {
-            return;
-        }
-        let start = if repeated {
-            current.saturating_add(1) % length
-        } else {
-            current.min(length - 1)
-        };
-        let match_row = (0..length)
-            .map(|offset| (start + offset) % length)
-            .find(|&row| {
-                listing.row(row).is_some_and(|entry| {
-                    entry
-                        .name()
+            let rows = state.all_display_rows();
+            let length = rows.len();
+            if length == 0 {
+                return;
+            }
+            let current = state.cursor_row as usize;
+            let start = if repeated {
+                current.saturating_add(1) % length
+            } else {
+                current.min(length - 1)
+            };
+            (0..length)
+                .map(|offset| (start + offset) % length)
+                .find(|&row| {
+                    rows[row]
+                        .name
                         .to_string_lossy()
                         .to_lowercase()
                         .starts_with(&query)
                 })
-            });
+        };
         if let Some(row) = match_row {
             let row = u32::try_from(row).unwrap_or(u32::MAX);
             if let Some(column) = column {
@@ -336,20 +345,12 @@ impl AppModel {
     }
 
     pub(super) fn move_cursor(&mut self, pane: PaneId, delta: i32, extend: bool) {
-        let Some(length) = self
-            .pane(pane)
-            .active()
-            .listing
-            .as_ref()
-            .map(|listing| listing.len())
-        else {
-            return;
-        };
+        let length = self.pane(pane).display_row_count();
         if length == 0 {
             return;
         }
-        let old = self.pane(pane).cursor_row;
         let last = u32::try_from(length - 1).unwrap_or(u32::MAX);
+        let old = self.pane(pane).cursor_row.min(last);
         let new = if delta < 0 {
             old.saturating_sub(delta.unsigned_abs())
         } else {
@@ -398,7 +399,7 @@ impl AppModel {
                         .map(|row| (column, row))
                 });
                 if let Some((column, row)) = target {
-                    self.open_miller_row(pane, column, row, sender);
+                    self.open_miller_row(pane, column, row, true, sender);
                     if let Some(next_row) = self
                         .pane(pane)
                         .miller_columns
@@ -426,10 +427,11 @@ impl AppModel {
         if length == 0 {
             return;
         }
+        let last = u32::try_from(length - 1).unwrap_or(u32::MAX);
         let current = self.pane(pane).miller_columns[column]
             .selected_row
-            .unwrap_or(0);
-        let last = u32::try_from(length - 1).unwrap_or(u32::MAX);
+            .unwrap_or(0)
+            .min(last);
         let new = if delta < 0 {
             current.saturating_sub(delta.unsigned_abs())
         } else {
@@ -549,10 +551,11 @@ impl AppModel {
             if length == 0 {
                 return;
             }
+            let last = u32::try_from(length - 1).unwrap_or(u32::MAX);
             let current = self.pane(pane).miller_columns[column]
                 .selected_row
-                .unwrap_or(0);
-            let last = u32::try_from(length - 1).unwrap_or(u32::MAX);
+                .unwrap_or(0)
+                .min(last);
             let new = match target {
                 CursorTarget::First => 0,
                 CursorTarget::Last => last,
@@ -562,20 +565,12 @@ impl AppModel {
             self.set_miller_cursor(pane, column, new, extend);
             return;
         }
-        let Some(length) = self
-            .pane(pane)
-            .active()
-            .listing
-            .as_ref()
-            .map(|listing| listing.len())
-        else {
-            return;
-        };
+        let length = self.pane(pane).display_row_count();
         if length == 0 {
             return;
         }
-        let current = self.pane(pane).cursor_row;
         let last = u32::try_from(length - 1).unwrap_or(u32::MAX);
+        let current = self.pane(pane).cursor_row.min(last);
         let page = if self.pane(pane).view_mode == PaneViewMode::Grid {
             PAGE_ROWS.saturating_mul(self.pane(pane).grid_columns)
         } else {
@@ -632,12 +627,7 @@ impl AppModel {
         let Some(key) = self.selection_key_at(pane, row) else {
             return;
         };
-        let length = self
-            .pane(pane)
-            .active()
-            .listing
-            .as_ref()
-            .map_or(0, |listing| listing.len());
+        let length = self.pane(pane).display_row_count();
         let state = self.pane_mut(pane);
         state.clear_restore_selection();
         if !state.selection.is_marked() {
@@ -697,15 +687,22 @@ impl AppModel {
     }
 
     pub(super) fn select_all(&mut self, pane: PaneId) {
-        let keys = self
-            .selection_listing(pane)
-            .map(|listing| {
-                listing
-                    .rows()
-                    .map(|entry| SelectionKey::for_entry(listing.parent(), entry))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let keys = if self.pane(pane).view_mode == PaneViewMode::Columns {
+            self.selection_listing(pane)
+                .map(|listing| {
+                    listing
+                        .rows()
+                        .map(|entry| SelectionKey::for_entry(listing.parent(), entry))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            self.pane(pane)
+                .all_display_rows()
+                .into_iter()
+                .map(|row| row.key)
+                .collect()
+        };
         let state = self.pane_mut(pane);
         state.clear_restore_selection();
         state.selection.replace(keys);
@@ -724,15 +721,22 @@ impl AppModel {
     }
 
     pub(super) fn invert_selection(&mut self, pane: PaneId) {
-        let keys = self
-            .selection_listing(pane)
-            .map(|listing| {
-                listing
-                    .rows()
-                    .map(|entry| SelectionKey::for_entry(listing.parent(), entry))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+        let keys = if self.pane(pane).view_mode == PaneViewMode::Columns {
+            self.selection_listing(pane)
+                .map(|listing| {
+                    listing
+                        .rows()
+                        .map(|entry| SelectionKey::for_entry(listing.parent(), entry))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default()
+        } else {
+            self.pane(pane)
+                .all_display_rows()
+                .into_iter()
+                .map(|row| row.key)
+                .collect()
+        };
         let state = self.pane_mut(pane);
         state.selection.invert(keys);
         state.clear_restore_selection();
@@ -746,13 +750,17 @@ impl AppModel {
         cursor_row: Option<u32>,
         sender: &ComponentSender<Self>,
     ) {
+        let preserved_anchor = (selection.len() > 1)
+            .then(|| selection.anchor())
+            .flatten()
+            .and_then(|key| self.pane(pane).find_display_row_by_key(key));
         let state = self.pane_mut(pane);
         state.clear_restore_selection();
         state.selection = selection;
         state.selection_revision = state.selection_revision.wrapping_add(1);
         if let Some(cursor_row) = cursor_row {
             state.cursor_row = cursor_row;
-            state.range_anchor = None;
+            state.range_anchor = preserved_anchor;
         }
         if pane == self.active_pane {
             self.start_preview(sender);

@@ -18,7 +18,7 @@ pub(super) struct TopBarWidgets {
     filter_pane: Rc<Cell<PaneId>>,
     syncing_filter: Rc<Cell<bool>>,
     rendered_filter: Option<(PaneId, String)>,
-    window_controls: gtk::Box,
+    window_controls: gtk::WindowControls,
     pub(super) title: gtk::Label,
     location: gtk::Button,
     #[cfg(test)]
@@ -32,6 +32,7 @@ pub(super) struct TopBarWidgets {
     pub(super) layout_menu: gtk::MenuButton,
     pub(super) more_menu: gtk::MenuButton,
     menu_labels: [gtk::Label; 3],
+    menu_chevrons: [gtk::Image; 2],
     view_icon: gtk::Box,
     rendered_view: Option<PaneViewMode>,
     pub(super) view_buttons: [gtk::ToggleButton; 3],
@@ -53,23 +54,34 @@ pub(super) struct TopBarWidgets {
 fn menu(
     label: &str,
     icon: &str,
+    show_chevron: bool,
 ) -> (
     gtk::MenuButton,
     gtk::Label,
+    gtk::Image,
     gtk::Box,
     gtk::Popover,
     gtk::Box,
 ) {
     let button = gtk::MenuButton::new();
     button.add_css_class("topbar-menu");
+    button.set_valign(gtk::Align::Center);
     button.set_tooltip_text(Some(label));
     button.update_property(&[gtk::accessible::Property::Label(label)]);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    content.set_halign(gtk::Align::Center);
+    content.set_valign(gtk::Align::Center);
     let icon_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    icon_slot.set_valign(gtk::Align::Center);
     icon_slot.append(&gtk::Image::from_icon_name(icon));
     let title = gtk::Label::new(Some(label));
+    let chevron = gtk::Image::from_icon_name("commander-chevron-down-symbolic");
+    chevron.set_pixel_size(9);
+    chevron.add_css_class("topbar-menu-chevron");
+    chevron.set_visible(show_chevron);
     content.append(&icon_slot);
     content.append(&title);
+    content.append(&chevron);
     button.set_child(Some(&content));
     let popover = gtk::Popover::new();
     popover.add_css_class("topbar-popover");
@@ -83,7 +95,7 @@ fn menu(
         .build();
     popover.set_child(Some(&scroll));
     button.set_popover(Some(&popover));
-    (button, title, icon_slot, popover, items)
+    (button, title, chevron, icon_slot, popover, items)
 }
 
 fn section(items: &gtk::Box, label: &str) -> gtk::Label {
@@ -172,9 +184,11 @@ impl TopBarWidgets {
         let primary = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         primary.add_css_class("toolbar-primary");
         let leading = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-        let trailing = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let trailing = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        trailing.add_css_class("toolbar-trailing");
         trailing.set_hexpand(true);
         trailing.set_halign(gtk::Align::End);
+        trailing.set_valign(gtk::Align::Center);
         primary.append(&leading);
         primary.append(&trailing);
         // Custom chrome needs a native handle for dragging and titlebar gestures.
@@ -287,8 +301,9 @@ impl TopBarWidgets {
             let _ = input.send(AppMsg::ExecuteCommand(CommandId::FocusFiles));
         });
 
-        let (new_menu, new_label, _, new_popover, new_items) =
-            menu("New", "commander-plus-symbolic");
+        let (new_menu, new_label, _, _, new_popover, new_items) =
+            menu("New", "commander-plus-symbolic", false);
+        new_menu.add_css_class("topbar-new-menu");
         section(&new_items, "Create in the active folder");
         for (label, icon, command) in [
             (
@@ -324,8 +339,14 @@ impl TopBarWidgets {
         }
         trailing.append(&new_menu);
 
-        let (view_menu, view_label, view_icon, view_popover, view_items) =
-            menu("View", "commander-list-symbolic");
+        let segment_group = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        segment_group.add_css_class("topbar-segment-group");
+        segment_group.set_valign(gtk::Align::Center);
+
+        let (view_menu, view_label, view_chevron, view_icon, view_popover, view_items) =
+            menu("View", "commander-list-symbolic", true);
+        view_menu.add_css_class("topbar-segment");
+        view_menu.add_css_class("topbar-segment-start");
         let scope = section(&view_items, "View for the active pane");
         let list = toggle_row(
             view_toggle_button("commander-list-symbolic", "List"),
@@ -368,27 +389,16 @@ impl TopBarWidgets {
             shortcut: None,
         });
         view_items.append(&hidden);
-        trailing.append(&view_menu);
+        segment_group.append(&view_menu);
 
-        let hidden_toggle = view_toggle_button(
-            "commander-folder-dot-symbolic",
-            "Show hidden files and folders",
-        );
-        hidden_toggle.add_css_class("flat");
-        hidden_toggle.add_css_class("toolbar-icon");
-        connect_button(hidden_toggle.upcast_ref(), sender, || {
-            AppMsg::ExecuteCommand(CommandId::ToggleHidden)
-        });
-        commands.push(CommandControl {
-            widget: hidden_toggle.clone().upcast(),
-            command: CommandId::ToggleHidden,
-            label: "Show hidden files and folders",
-            shortcut: None,
-        });
-        trailing.append(&hidden_toggle);
+        let segment_divider = gtk::Separator::new(gtk::Orientation::Vertical);
+        segment_divider.add_css_class("topbar-segment-divider");
+        segment_group.append(&segment_divider);
 
-        let (layout_menu, layout_label, _, _, layout_items) =
-            menu("Layout", "commander-columns-2-symbolic");
+        let (layout_menu, layout_label, layout_chevron, _, _, layout_items) =
+            menu("Layout", "commander-columns-2-symbolic", true);
+        layout_menu.add_css_class("topbar-segment");
+        layout_menu.add_css_class("topbar-segment-end");
         section(&layout_items, "Panels and tools");
         let sidebar = toggle_row(
             view_toggle_button("commander-panel-left-symbolic", "Locations sidebar"),
@@ -407,7 +417,7 @@ impl TopBarWidgets {
             "Terminal",
         );
         let vertical = toggle_row(
-            view_toggle_button("commander-rotate-cw-symbolic", "Stack panels vertically"),
+            view_toggle_button("commander-rows-2-symbolic", "Stack panels vertically"),
             "Stack panels vertically",
         );
         for (button, label, command) in [
@@ -432,10 +442,35 @@ impl TopBarWidgets {
             });
             layout_items.append(button);
         }
-        trailing.append(&layout_menu);
+        segment_group.append(&layout_menu);
+        trailing.append(&segment_group);
 
-        let (more_menu, more_label, _, more_popover, more_items) =
-            menu("More actions", "commander-ellipsis-symbolic");
+        let utility_group = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        utility_group.add_css_class("topbar-utility-group");
+        utility_group.set_valign(gtk::Align::Center);
+
+        let hidden_toggle = view_toggle_button(
+            "commander-folder-dot-symbolic",
+            "Show hidden files and folders",
+        );
+        hidden_toggle.add_css_class("flat");
+        hidden_toggle.add_css_class("toolbar-icon");
+        hidden_toggle.add_css_class("topbar-utility-button");
+        hidden_toggle.set_valign(gtk::Align::Center);
+        connect_button(hidden_toggle.upcast_ref(), sender, || {
+            AppMsg::ExecuteCommand(CommandId::ToggleHidden)
+        });
+        commands.push(CommandControl {
+            widget: hidden_toggle.clone().upcast(),
+            command: CommandId::ToggleHidden,
+            label: "Show hidden files and folders",
+            shortcut: None,
+        });
+        utility_group.append(&hidden_toggle);
+
+        let (more_menu, more_label, _, _, more_popover, more_items) =
+            menu("More actions", "commander-ellipsis-symbolic", false);
+        more_menu.add_css_class("topbar-more-menu");
         more_label.set_visible(false);
         section(&more_items, "Find and navigate");
         for (label, icon, command) in [
@@ -547,7 +582,8 @@ impl TopBarWidgets {
             "commander-settings-2-symbolic",
             CommandId::Settings,
         );
-        trailing.append(&more_menu);
+        utility_group.append(&more_menu);
+        trailing.append(&utility_group);
         let spinner = gtk::Spinner::new();
         spinner.set_tooltip_text(Some("Loading folder contents"));
         spinner.set_visible(false);
@@ -576,6 +612,7 @@ impl TopBarWidgets {
             layout_menu,
             more_menu,
             menu_labels: [new_label, view_label, layout_label],
+            menu_chevrons: [view_chevron, layout_chevron],
             view_icon,
             rendered_view: None,
             view_buttons: [list, grid, columns],
@@ -616,6 +653,9 @@ impl TopBarWidgets {
         }
         for label in &self.menu_labels {
             label.set_visible(layout < 2);
+        }
+        for chevron in &self.menu_chevrons {
+            chevron.set_visible(layout < 2);
         }
         // The breadcrumb still identifies the folder when the bar becomes icon-only.
         self.location.set_visible(layout < 2);

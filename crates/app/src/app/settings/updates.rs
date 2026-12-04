@@ -42,6 +42,7 @@ pub(super) struct Panel {
 impl Panel {
     pub fn new() -> Rc<Self> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        root.add_css_class("settings-card");
         root.add_css_class("settings-updates");
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         let labels = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -54,6 +55,7 @@ impl Panel {
         labels.append(&title);
         labels.append(&checked);
         let check = gtk::Button::with_label("Check for updates");
+        check.add_css_class("settings-row-action");
         check.set_valign(gtk::Align::Center);
         check.set_sensitive(false);
         top.append(&labels);
@@ -81,8 +83,12 @@ impl Panel {
         details.append(&expander);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let release = gtk::LinkButton::with_label(updater::RELEASES_URL, "View release");
+        release.add_css_class("settings-link-pill");
         let download = gtk::Button::with_label("Download…");
+        download.add_css_class("suggested-action");
+        download.add_css_class("settings-row-action");
         let skip = gtk::Button::with_label("Skip this version");
+        skip.add_css_class("settings-row-action");
         actions.append(&release);
         actions.append(&download);
         actions.append(&skip);
