@@ -282,7 +282,7 @@ fn parse_status(reader: impl BufRead) -> Option<GitStatus> {
 
 pub(super) struct GitStatusWidgets {
     pub(super) root: gtk::Box,
-    branch: gtk::Label,
+    pub(super) branch: gtk::Label,
     summary: gtk::Label,
     rendered: Option<GitStatus>,
 }

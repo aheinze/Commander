@@ -123,6 +123,14 @@ impl Grid {
         self.origin_mode = self.saved_origin_mode;
     }
 
+    pub fn history_rows(&self) -> impl Iterator<Item = &crate::row::Row> {
+        self.scrollback.iter().chain(&self.rows)
+    }
+
+    pub fn history_len(&self) -> usize {
+        self.scrollback.len()
+    }
+
     pub fn visible_rows(&self) -> impl Iterator<Item = &crate::row::Row> {
         let scrollback_len = self.scrollback.len();
         let rows_len = self.rows.len();

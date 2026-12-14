@@ -864,6 +864,7 @@ fn remote_overwrites_are_not_recorded_for_undo() {
         fingerprint: None,
     };
     let backup = dualpane_engine::journal::BackupRecord {
+        directory_fingerprint: None,
         original: remote_original,
         backup: remote_backup,
         metadata: metadata.clone(),
@@ -920,6 +921,7 @@ fn remote_overwrites_are_not_recorded_for_undo() {
     let local_backup = path(fixture.path().join(".commander-undo-1-0"));
     fs::write(local_backup.as_path(), b"old").unwrap();
     let local_record = dualpane_engine::journal::BackupRecord {
+        directory_fingerprint: None,
         original: path(&local_file),
         backup: local_backup.clone(),
         metadata: LocalFs.stat(&local_backup, false).unwrap(),
@@ -1049,4 +1051,226 @@ fn set_aside_copies_use_the_hidden_backup_naming() {
     assert!(!nonce.is_empty() && nonce.bytes().all(|byte| byte.is_ascii_hexdigit()));
     assert_eq!(index, "a");
     assert!(set_aside_path(&path("/"), 0).is_err());
+}
+
+#[test]
+fn journalled_copy_can_replace_a_file_with_a_directory() {
+    let f = tempdir().unwrap();
+    let src = f.path().join("docs");
+    let dst = f.path().join("destination");
+    fs::create_dir(&src).unwrap();
+    fs::create_dir(&dst).unwrap();
+    fs::write(src.join("readme"), "new").unwrap();
+    fs::write(dst.join("docs"), "old").unwrap();
+    let job = OperationEngine::default()
+        .with_journal_directory(f.path().join("jobs"))
+        .spawn_copy(
+            vec![path(&src)],
+            path(&dst),
+            ScanOptions::default(),
+            TransferOptions {
+                conflict_policy: ConflictPolicy::Overwrite,
+                ..Default::default()
+            },
+        )
+        .join();
+    assert_eq!(
+        job.state,
+        JobState::Done,
+        "errors {:?}, backups {:?}, original still a file = {}",
+        job.outcome.errors,
+        job.outcome.backups,
+        dst.join("docs").is_file()
+    );
+    assert_eq!(fs::read(dst.join("docs/readme")).unwrap(), b"new");
+    let vfs = Arc::new(TestFs::new(f.path().join("trash")));
+    let engine = OperationEngine::new(vfs.clone());
+    let mut entry =
+        transfer_history_with_backups(job.kind, job.outcome.transfers, job.outcome.backups)
+            .unwrap();
+    apply_history(
+        engine.clone(),
+        vfs.as_ref(),
+        &mut entry,
+        HistoryDirection::Undo,
+    )
+    .unwrap();
+    assert_eq!(fs::read(dst.join("docs")).unwrap(), b"old");
+    apply_history(engine, vfs.as_ref(), &mut entry, HistoryDirection::Redo).unwrap();
+    assert_eq!(fs::read(dst.join("docs/readme")).unwrap(), b"new");
+}
+
+#[test]
+fn cleanup_keeps_modified_directory_backups_and_removes_verified_ones() {
+    let f = tempdir().unwrap();
+    let src = f.path().join("docs");
+    let dst = f.path().join("destination");
+    fs::create_dir_all(dst.join("docs")).unwrap();
+    fs::write(dst.join("docs/readme"), "old").unwrap();
+    fs::write(&src, "new").unwrap();
+    let job = OperationEngine::default()
+        .with_journal_directory(f.path().join("jobs"))
+        .spawn_copy(
+            vec![path(&src)],
+            path(&dst),
+            ScanOptions::default(),
+            TransferOptions {
+                conflict_policy: ConflictPolicy::Overwrite,
+                ..Default::default()
+            },
+        )
+        .join();
+    assert_eq!(job.state, JobState::Done, "errors {:?}", job.outcome.errors);
+    let backup = job.outcome.backups[0].backup.as_path();
+    let added = backup.join("unrelated");
+    fs::write(&added, "new file").unwrap();
+    assert_eq!(discard_backups(&LocalFs, &job.outcome.backups), 0);
+    assert_eq!(fs::read(&added).unwrap(), b"new file");
+    assert_eq!(fs::read(backup.join("readme")).unwrap(), b"old");
+    fs::remove_file(added).unwrap();
+
+    let mut legacy = job.outcome.backups.clone();
+    legacy[0].directory_fingerprint = None;
+    assert_eq!(discard_backups(&LocalFs, &legacy), 0);
+    assert_eq!(discard_backups(&LocalFs, &job.outcome.backups), 1);
+    assert!(!backup.exists());
+}
+
+#[test]
+fn direct_directory_move_checks_descendants_on_undo_and_redo() {
+    let f = tempdir().unwrap();
+    let src = f.path().join("docs");
+    let dst = f.path().join("destination");
+    fs::create_dir(&src).unwrap();
+    fs::create_dir(&dst).unwrap();
+    fs::write(src.join("readme"), "new").unwrap();
+    let engine = OperationEngine::default().with_journal_directory(f.path().join("jobs"));
+    let job = engine
+        .spawn_move(
+            vec![path(&src)],
+            path(&dst),
+            ScanOptions::default(),
+            TransferOptions::default(),
+        )
+        .join();
+    assert_eq!(job.state, JobState::Done);
+    let mut entry = transfer_history(JobKind::Move, job.outcome.transfers).unwrap();
+    fs::write(dst.join("docs/other"), "other app's file").unwrap();
+    let mut replay = |direction| apply_history(engine.clone(), &LocalFs, &mut entry, direction);
+    assert!(replay(HistoryDirection::Undo).is_err());
+    assert!(dst.join("docs/other").exists());
+    assert!(!src.exists());
+    fs::remove_file(dst.join("docs/other")).unwrap();
+    replay(HistoryDirection::Undo).unwrap();
+    replay(HistoryDirection::Redo).unwrap();
+    replay(HistoryDirection::Undo).unwrap();
+    fs::write(src.join("readme"), "edited after undo").unwrap();
+    assert!(replay(HistoryDirection::Redo).is_err());
+    assert_eq!(fs::read(src.join("readme")).unwrap(), b"edited after undo");
+}
+
+#[test]
+fn trash_redo_refuses_an_unrelated_replacement() {
+    let f = tempdir().unwrap();
+    let src = f.path().join("draft");
+    fs::write(&src, "old").unwrap();
+    let vfs = Arc::new(TestFs::new(f.path().join("trash")));
+    let engine = OperationEngine::new(vfs.clone());
+    let job = engine.spawn_trash(vec![path(&src)]).join();
+    assert_eq!(job.state, JobState::Done);
+    let mut entry = HistoryEntry::Trash {
+        records: job.outcome.trash_records,
+    };
+    apply_history(
+        engine.clone(),
+        vfs.as_ref(),
+        &mut entry,
+        HistoryDirection::Undo,
+    )
+    .unwrap();
+    fs::rename(&src, f.path().join("saved")).unwrap();
+    fs::write(&src, "new unrelated file").unwrap();
+    let result = apply_history(engine, vfs.as_ref(), &mut entry, HistoryDirection::Redo);
+    assert!(
+        result.is_err() && src.exists(),
+        "result {result:?}, new draft is still present = {}",
+        src.exists()
+    );
+}
+
+#[test]
+fn rename_undo_refuses_an_unrelated_replacement() {
+    let f = tempdir().unwrap();
+    let a = f.path().join("A");
+    let b = f.path().join("B");
+    fs::write(&a, "initial").unwrap();
+    let mut moves = rename_paths(&LocalFs, &[(path(&a), path(&b))], &CancelToken::new()).unwrap();
+    let mut entry = HistoryEntry::Rename(Box::new(moves.pop().unwrap()));
+    fs::rename(&b, f.path().join("saved")).unwrap();
+    fs::write(&b, "new unrelated file").unwrap();
+    let result = apply_history(
+        OperationEngine::default(),
+        &LocalFs,
+        &mut entry,
+        HistoryDirection::Undo,
+    );
+    assert!(
+        result.is_err() && b.exists(),
+        "result {result:?}, unrelated file moved to A = {}",
+        a.exists()
+    );
+}
+
+#[test]
+fn legacy_renames_deserialize_but_cannot_act_on_unverified_files() {
+    let f = tempdir().unwrap();
+    let from = path(f.path().join("old"));
+    let to = path(f.path().join("new"));
+    fs::write(to.as_path(), b"unrelated").unwrap();
+    for legacy in [
+        serde_json::json!({"Rename": {"from": from, "to": to}}),
+        serde_json::json!({"BatchRename": {"moves": [[from, to]]}}),
+    ] {
+        let mut entry: HistoryEntry = serde_json::from_value(legacy).unwrap();
+        let err = apply_history(
+            OperationEngine::default(),
+            &LocalFs,
+            &mut entry,
+            HistoryDirection::Undo,
+        )
+        .unwrap_err();
+        assert!(err.contains("Cannot verify"), "{err}");
+        assert!(!from.as_path().exists());
+        assert_eq!(fs::read(to.as_path()).unwrap(), b"unrelated");
+    }
+}
+
+#[test]
+fn batch_rename_rechecks_all_identities_before_moving_any_item() {
+    let f = tempdir().unwrap();
+    let a = path(f.path().join("a"));
+    let b = path(f.path().join("b"));
+    fs::write(a.as_path(), b"A").unwrap();
+    fs::write(b.as_path(), b"B").unwrap();
+    let moves = batch_rename(
+        &LocalFs,
+        &[(a.clone(), "b".into()), (b.clone(), "a".into())],
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let saved = serde_json::to_vec(&HistoryEntry::BatchRename { moves }).unwrap();
+    let mut entry = serde_json::from_slice(&saved).unwrap();
+    fs::rename(a.as_path(), f.path().join("saved")).unwrap();
+    fs::write(a.as_path(), b"C").unwrap();
+    assert!(
+        apply_history(
+            OperationEngine::default(),
+            &LocalFs,
+            &mut entry,
+            HistoryDirection::Undo
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(a.as_path()).unwrap(), b"C");
+    assert_eq!(fs::read(b.as_path()).unwrap(), b"A");
 }

@@ -27,7 +27,8 @@ fn click_result(app: &relm4::Controller<AppModel>, path: &VPath, kind: EntryKind
                 path: path.clone(),
                 kind,
                 size: 1,
-                content_match: false,
+                path_match: None,
+                content_match: None,
             }],
             ..SearchResults::default()
         }),
@@ -186,7 +187,8 @@ fn gtk_search_click_reveals_and_selects_in_every_view() {
             path: target,
             kind: EntryKind::File,
             size: 0,
-            content_match: false,
+            path_match: None,
+            content_match: None,
         }],
         pane: PaneId::Left,
         destination: VPath::from(fixture.path()),
@@ -220,14 +222,16 @@ fn exercise_large_results_and_cancellation(app: &relm4::Controller<AppModel>, ta
             ),
             kind: EntryKind::File,
             size: index,
-            content_match: true,
+            path_match: Some(0..1),
+            content_match: None,
         })
         .collect();
     hits.push(SearchHit {
         path: target.clone(),
         kind: EntryKind::File,
         size: 5,
-        content_match: false,
+        path_match: None,
+        content_match: None,
     });
     app.emit(AppMsg::SearchReady {
         generation: app.model().search_generation,
@@ -282,12 +286,23 @@ fn exercise_large_results_and_cancellation(app: &relm4::Controller<AppModel>, ta
         ..SearchOptions::default()
     }));
     app.emit(AppMsg::CancelSearch);
+    app.emit(AppMsg::SearchBatch {
+        generation,
+        hits: vec![SearchHit {
+            path: VPath::from("/stale"),
+            kind: EntryKind::File,
+            size: 0,
+            path_match: None,
+            content_match: None,
+        }],
+    });
     app.emit(AppMsg::SearchReady {
         generation,
         result: Err("stale completion".into()),
     });
     wait_until(|| app.model().search_generation > generation && !app.model().search_loading);
     assert!(app.model().search_open);
+    assert!(app.model().search_results.hits.is_empty());
     assert_ne!(
         app.model().search_error.as_deref(),
         Some("stale completion")
@@ -487,6 +502,7 @@ fn gtk_search_actionable_results_keep_targets_and_refresh_after_changes() {
         .emit_by_name::<()>("activate", &[]);
     wait_until(|| !app.model().search_loading && app.widgets().search.result_store.n_items() == 4);
     assert!(!app.widgets().search.results.is_single_click_activate());
+    assert!(!app.widgets().search.results.enables_rubberband());
     assert!(!app.widgets().search.actions.copy.is_sensitive());
     selected_results(&app, &[&alpha, &beta]);
     assert_eq!(app.widgets().search.actions.count.text(), "2 selected");
@@ -539,7 +555,7 @@ fn gtk_search_actionable_results_keep_targets_and_refresh_after_changes() {
             .unwrap();
         let ext_entry = find_widget(&dialog_root, &|w| {
             w.downcast_ref::<gtk::Entry>()
-                .is_some_and(|e| e.placeholder_text().as_deref() == Some("e.g. rs, pdf"))
+                .is_some_and(|e| e.placeholder_text().as_deref() == Some("e.g. rs"))
         })
         .unwrap()
         .downcast::<gtk::Entry>()
@@ -547,6 +563,11 @@ fn gtk_search_actionable_results_keep_targets_and_refresh_after_changes() {
         filters_chip.set_active(true);
         assert!(!reset_button.is_sensitive());
         ext_entry.set_text("rs");
+        let feedback = app.widgets().search.presentation.clone();
+        assert!(feedback.previous.is_visible());
+        assert_eq!(feedback.run.label().as_deref(), Some("Update results"));
+        assert!(!feedback.applied.text().contains("*.rs"));
+        assert!(feedback.applied.text().contains("“match”"));
         assert!(filters_chip.has_css_class("has-active-filters"));
         assert!(reset_button.is_sensitive());
         wait_until(|| {
@@ -561,6 +582,17 @@ fn gtk_search_actionable_results_keep_targets_and_refresh_after_changes() {
         assert!(!filters_chip.has_css_class("has-active-filters"));
         assert!(!reset_button.is_sensitive());
         assert!(ext_entry.text().is_empty());
+        assert!(!feedback.previous.is_visible());
+        let spin = find_widget(&dialog_root, &|w| w.is::<gtk::SpinButton>())
+            .unwrap()
+            .downcast::<gtk::SpinButton>()
+            .unwrap();
+        spin.set_text("2");
+        assert!(feedback.previous.is_visible());
+        spin.update();
+        reset_button.emit_clicked();
+        assert!(!feedback.previous.is_visible());
+        assert_eq!(feedback.run.label().as_deref(), Some("Search"));
         filters_chip.set_active(false);
     }
 
@@ -885,4 +917,224 @@ fn snapshot_search_menu(app: &relm4::Controller<AppModel>, menu: &gtk::Popover, 
         .render_texture(snapshot.to_node().unwrap(), None)
         .save_to_png(std::path::Path::new(&directory).join(format!("{name}.png")))
         .unwrap();
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_search_wildcards_stream_before_final_sort() {
+    let fixture = tempfile::tempdir().unwrap();
+    for index in 0..300 {
+        std::fs::write(fixture.path().join(format!("unit-{index:03}.rs")), "").unwrap();
+    }
+    std::fs::write(fixture.path().join("skip.rs.txt"), "").unwrap();
+    let app = crate::app::ux_tests::launch(fixture.path());
+    app.emit(AppMsg::OpenSearch(true));
+    wait_until(|| app.widgets().search.content.is_active());
+    let dialog = app.widgets().search.dialog.clone();
+    search_button(&dialog, "Wildcards").emit_clicked();
+    assert!(!app.widgets().search.content.is_active());
+    app.widgets().search.query.set_text("*.rs");
+    let store = app.widgets().search.result_store.clone();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let changes = Rc::clone(&seen);
+    store.connect_items_changed(move |store, _, _, _| changes.borrow_mut().push(store.n_items()));
+    search_button(&dialog, "Search").emit_clicked();
+    wait_until(|| store.n_items() == 300 && !app.model().search_loading);
+    assert!(seen.borrow().iter().any(|count| (1..300).contains(count)));
+    let hits = &app.model().search_results.hits;
+    assert!(hits.windows(2).all(|pair| pair[0].path < pair[1].path));
+    app.widget().close();
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_search_saved_filters_history_and_open_content_match() {
+    use crate::app::ux_tests::{button, descendant, launch};
+    let fixture = tempfile::tempdir().unwrap();
+    std::fs::write(
+        fixture.path().join("example.rs"),
+        "fn main() {\n    let café = \"<Needle> & thread\";\n}\n",
+    )
+    .unwrap();
+    let app = launch(fixture.path());
+    app.emit(AppMsg::OpenSearch(true));
+    wait_until(|| app.widgets().search.dialog.is_mapped());
+    let dialog = app.widgets().search.dialog.clone();
+    let query = app.widgets().search.query.clone();
+    let content = app.widgets().search.content.clone();
+    assert!(content.is_active());
+    query.set_text("needle");
+    query.emit_by_name::<()>("activate", &[]);
+    wait_until(|| !app.model().search_loading && app.widgets().search.result_store.n_items() == 1);
+    assert_eq!(app.model().searches.recent.len(), 1);
+    snapshot_search(&app, "search-content-excerpt");
+    app.widgets().search.actions.activate(0);
+    wait_until(|| {
+        app.widget()
+            .visible_dialog()
+            .is_some_and(|d| d.has_css_class("quick-edit-dialog"))
+    });
+    let edit = app.widget().visible_dialog().unwrap();
+    let buffer = descendant::<gtk::TextView>(&edit).unwrap().buffer();
+    wait_until(|| buffer.has_selection());
+    let (a, b) = buffer.selection_bounds().unwrap();
+    assert_eq!(a.line(), 1);
+    let prefix = buffer.text(&buffer.iter_at_line(1).unwrap(), &a, false);
+    assert_eq!(prefix, "    let café = \"<");
+    assert_eq!(buffer.text(&a, &b, false), "Needle");
+    snapshot_search(&app, "quick-edit-at-match");
+    edit.close();
+    wait_until(|| app.widget().visible_dialog().as_ref() == Some(&dialog));
+    let menu = descendant::<gtk::MenuButton>(&dialog).unwrap();
+    let pop = menu.popover().unwrap();
+    menu.popup();
+    wait_until(|| pop.is_mapped());
+    descendant::<gtk::Entry>(&pop).unwrap().set_text("Source");
+    button(&pop, "Save").unwrap().emit_clicked();
+    wait_until(|| !pop.is_visible() && app.model().searches.saved.contains_key("Source"));
+    let generation = app.model().search_generation;
+    query.set_text("other");
+    content.set_active(false);
+    assert!(app.widgets().search.presentation.previous.is_visible());
+    menu.popup();
+    wait_until(|| pop.is_mapped());
+    button(&pop, "run-saved-search").unwrap().emit_clicked();
+    wait_until(|| {
+        app.model().search_generation != generation
+            && !app.model().search_loading
+            && !pop.is_visible()
+    });
+    assert_eq!(query.text(), "needle");
+    assert!(content.is_active());
+    assert!(!app.widgets().search.presentation.previous.is_visible());
+    assert_eq!(app.model().searches.recent.len(), 1);
+    assert_eq!(app.model().search_results.hits.len(), 1);
+    menu.popup();
+    wait_until(|| pop.is_mapped());
+    button(&pop, "Clear search history").unwrap().emit_clicked();
+    wait_until(|| app.model().searches.recent.is_empty());
+    assert_eq!(app.model().searches.saved.len(), 1);
+    let generation = app.model().search_generation;
+    app.emit(AppMsg::RefreshSearch);
+    wait_until(|| app.model().search_generation != generation && !app.model().search_loading);
+    assert!(app.model().searches.recent.is_empty());
+    app.emit(AppMsg::RunSearch(SearchOptions {
+        query: "[".into(),
+        regex: true,
+        ..Default::default()
+    }));
+    wait_until(|| app.model().search_error.is_some());
+    assert!(app.model().searches.recent.is_empty());
+    app.state().get_mut().model.workflow.remember_recent = false;
+    query.emit_by_name::<()>("activate", &[]);
+    wait_until(|| !app.model().search_loading && app.widgets().search.result_store.n_items() == 1);
+    assert!(app.model().searches.recent.is_empty());
+    assert_eq!(app.model().searches.saved.len(), 1);
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_search_content_match_above_edit_limit_opens_bounded_read_only_excerpt() {
+    use crate::app::ux_tests::{descendant, launch};
+    let fixture = tempfile::tempdir().unwrap();
+    let path = fixture.path().join("needle.txt");
+    let mut source = "A fairly long line of source text.\n".repeat(130_000);
+    source.push_str("☕ Needle in a large text file.\n");
+    std::fs::write(&path, source).unwrap();
+    let app = launch(fixture.path());
+    app.emit(AppMsg::OpenSearch(true));
+    wait_until(|| app.widgets().search.dialog.is_mapped());
+    app.widgets().search.query.set_text("needle");
+    app.widgets()
+        .search
+        .query
+        .emit_by_name::<()>("activate", &[]);
+    wait_until(|| !app.model().search_loading && app.widgets().search.result_store.n_items() == 1);
+    app.widgets().search.actions.activate(0);
+    wait_until(|| {
+        app.widget()
+            .visible_dialog()
+            .is_some_and(|d| d.has_css_class("quick-edit-dialog"))
+    });
+    let edit = app.widget().visible_dialog().unwrap();
+    let view = descendant::<gtk::TextView>(&edit).unwrap();
+    let buffer = view.buffer();
+    wait_until(|| buffer.has_selection());
+    assert!(!view.is_editable());
+    assert!(buffer.char_count() <= 16384);
+    let (a, b) = buffer.selection_bounds().unwrap();
+    assert_eq!(buffer.text(&a, &b, false), "Needle");
+    assert!(edit.title().contains("130001"));
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_search_distinguishes_draft_refresh_and_empty_states() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("notes.rs"), "text").unwrap();
+    let app = ux_tests::launch(dir.path());
+    app.emit(AppMsg::OpenSearch(false));
+    wait_until(|| app.widgets().search.dialog.is_mapped());
+    let dialog = app.widgets().search.dialog.clone();
+    let query = app.widgets().search.query.clone();
+    let state = app.widgets().search.presentation.clone();
+    assert!(state.empty.is_visible());
+    assert!(!app.widgets().search.footer.is_visible());
+    assert!(!state.refresh.is_visible());
+    assert!(!state.previous.is_visible());
+    dialog.set_content_width(600);
+    dialog.set_content_height(510);
+    snapshot_search(&app, "search-start-compact-dark");
+    query.set_text("notes");
+    query.emit_by_name::<()>("activate", &[]);
+    wait_until(|| !app.model().search_loading && app.model().search_results.hits.len() == 1);
+    assert!(!state.empty.is_visible());
+    assert!(app.widgets().search.footer.is_visible());
+    assert!(!state.previous.is_visible());
+    let generation = app.model().search_generation;
+    query.set_text("missing");
+    assert!(state.previous.is_visible());
+    assert!(state.applied.text().contains("“notes”"));
+    assert_eq!(app.model().search_generation, generation);
+    state.refresh.emit_clicked();
+    wait_until(|| app.model().search_generation != generation && !app.model().search_loading);
+    assert_eq!(query.text(), "missing");
+    assert!(state.previous.is_visible());
+    assert_eq!(app.model().search_results.hits.len(), 1);
+    apply_appearance(AppearanceMode::Light);
+    app.widget().set_focus_visible(true);
+    assert!(state.run.grab_focus());
+    assert_eq!(
+        dialog.focus().as_ref(),
+        Some(state.run.upcast_ref()),
+        "keyboard target in the search dialog"
+    );
+    snapshot_search(&app, "search-previous-compact-light");
+    state.run.emit_clicked();
+    wait_until(|| {
+        !app.model().search_loading
+            && state.title.text() == "No matches found"
+            && state.empty.is_visible()
+    });
+    assert!(state.applied.text().contains("“missing”"));
+    assert!(!state.previous.is_visible());
+    assert_eq!(state.run.label().as_deref(), Some("Search"));
+    snapshot_search(&app, "search-empty-compact-light");
+    query.set_text("");
+    query.emit_by_name::<()>("activate", &[]);
+    wait_until(|| !app.model().search_loading && app.model().search_error.is_some());
+    assert_eq!(state.title.text(), "Couldn’t complete the search");
+    app.emit(AppMsg::BrowseTag("blue".to_owned()));
+    wait_until(|| !app.model().search_loading && state.title.text() == "No files with this tag");
+    assert!(state.applied.text().contains("blue"));
+    assert!(!state.refresh.is_visible());
+    assert!(!state.previous.is_visible());
+    app.widget().close();
+}
+
+#[test]
+fn highlights_escape_markup_and_preserve_unicode() {
+    let markup = highlight("<tag> ", "café & 米", " </tag>");
+    let (_, text, _) = gtk::pango::parse_markup(&markup, '\0').unwrap();
+    assert_eq!(text, "<tag> café & 米 </tag>");
 }

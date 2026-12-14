@@ -127,7 +127,7 @@ use crate::commands::{
 };
 use crate::features::{
     ImageOutputFormat, MAX_CONTENT_BYTES, SearchHit, SearchOptions, SearchResults, convert_image,
-    recursive_search, sha256, supports_image_conversion,
+    sha256, stream_search, supports_image_conversion,
 };
 use crate::list_model::{ListingListModel, RowReference};
 use crate::omarchy::{self, OmarchyPalette};
@@ -145,13 +145,13 @@ use self::context_menu::{
     pane_count_toggle_button, view_toggle_button,
 };
 use self::dialogs::{
-    reveal_in_file_manager, show_batch_rename_dialog, show_checksum_comparison,
-    show_checksum_result, show_conflict_dialog, show_create_archive_dialog,
-    show_delete_workspace_dialog, show_elevated_permissions_dialog, show_image_conversion_dialog,
-    show_new_directory_dialog, show_new_favorite_group_dialog, show_new_file_dialog,
-    show_open_with_dialog, show_pdf_tools_dialog, show_permanent_delete_dialog,
-    show_permissions_dialog, show_rename_dialog, show_rename_workspace_dialog,
-    show_save_workspace_dialog, show_shortcut_reference, show_update_workspace_dialog,
+    reveal_in_file_manager, show_checksum_comparison, show_checksum_result, show_conflict_dialog,
+    show_create_archive_dialog, show_delete_workspace_dialog, show_elevated_permissions_dialog,
+    show_image_conversion_dialog, show_new_directory_dialog, show_new_favorite_group_dialog,
+    show_new_file_dialog, show_open_with_dialog, show_pdf_tools_dialog,
+    show_permanent_delete_dialog, show_permissions_dialog, show_rename_dialog,
+    show_rename_workspace_dialog, show_save_workspace_dialog, show_shortcut_reference,
+    show_update_workspace_dialog,
 };
 use self::fileops::{apply_history, batch_rename, common_parent, set_mode_tree};
 use self::palette::{matching_commands, palette_match_score, palette_query_matches};
@@ -172,10 +172,9 @@ use self::theme::{
 
 use self::util::{
     display_name, estimated_grid_columns, format_mode, format_size, format_timestamp, home_path,
-    is_archive_path, job_kind_label, launch_custom_tool, local_trash_path, miller_scroll_target,
-    operation_log_label, overridden_session, permission_triplet, plural, preview_type_label,
-    relative_log_time, replace_text, split_extension, title_case, valid_file_name,
-    wildcard_matches,
+    is_archive_path, job_kind_label, launch_custom_tool, miller_scroll_target, operation_log_label,
+    overridden_session, permission_triplet, plural, preview_type_label, relative_log_time,
+    valid_file_name, wildcard_matches,
 };
 
 const METADATA_LOOKBEHIND: u32 = 64;
@@ -185,7 +184,9 @@ const SCROLL_ROWS_PER_STEP: u32 = 1;
 const PRESENTATION_ACK_TIMEOUT: Duration = Duration::from_millis(250);
 const GRID_THUMBNAIL_EDGE: u32 = 192;
 const THUMBNAIL_CACHE_BYTES: usize = 32 * 1_024 * 1_024;
-const SIDEBAR_WIDTH: i32 = 250;
+const SIDEBAR_WIDTH: i32 = crate::session::default_sidebar_width();
+const SIDEBAR_MIN_WIDTH: i32 = 190;
+const SIDEBAR_MAX_WIDTH: i32 = 420;
 const SIDEBAR_LABEL_WIDTH_CHARS: i32 = 16;
 const PREVIEW_DEFAULT_WIDTH: i32 = 340;
 const PREVIEW_MIN_WIDTH: i32 = 330;
@@ -400,6 +401,25 @@ enum JobBridgeCommand {
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RenameRecord {
+    pub(crate) from: VPath,
+    pub(crate) to: VPath,
+    // Legacy single renames were maps and batches were pairs. Both can
+    // still be loaded, but replay needs the original identity.
+    #[serde(default)]
+    pub(crate) metadata: Option<dualpane_core::Metadata>,
+}
+
+impl RenameRecord {
+    fn paths(&self, direction: HistoryDirection) -> (&VPath, &VPath) {
+        match direction {
+            HistoryDirection::Undo => (&self.to, &self.from),
+            HistoryDirection::Redo => (&self.from, &self.to),
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) enum HistoryEntry {
     Archive {
         change: dualpane_engine::journal::ArchiveChange,
@@ -417,12 +437,9 @@ pub(crate) enum HistoryEntry {
     Move {
         records: Vec<TransferRecord>,
     },
-    Rename {
-        from: VPath,
-        to: VPath,
-    },
+    Rename(Box<RenameRecord>),
     BatchRename {
-        moves: Vec<(VPath, VPath)>,
+        moves: Vec<RenameRecord>,
     },
     Trash {
         records: Vec<TrashRecord>,
@@ -442,45 +459,22 @@ struct PreviewState {
     content: Option<Preview>,
     error: Option<String>,
     loading: bool,
+    in_selection: bool,
     image_cache: VecDeque<Preview>,
 }
 
-#[derive(Clone, Debug, Default)]
-pub(crate) struct SelectionSummary {
-    count: usize,
-    files: usize,
-    folders: usize,
-    other: usize,
-    known_bytes: u64,
-    unknown_sizes: usize,
-    folder_paths: Vec<VPath>,
-    location: Option<VPath>,
-}
-
-struct InspectorSelectionState {
-    generation: u64,
-    loading: bool,
-    summary: Option<SelectionSummary>,
-}
-
-impl InspectorSelectionState {
-    const fn new() -> Self {
-        Self {
-            generation: 0,
-            loading: false,
-            summary: None,
-        }
-    }
-
-    fn reset(&mut self) {
-        self.generation = self.generation.wrapping_add(1);
-        self.loading = false;
-        self.summary = None;
-    }
+#[derive(Clone, Copy, Debug, Default)]
+struct FolderSubtotal {
+    bytes: u64,
+    items: u64,
+    skipped: u64,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct FolderMeasureResult {
+    // The inspector reuses the same traversal as the pane footer.
+    folders: BTreeMap<VPath, FolderSubtotal>,
+    files: usize,
     bytes: u64,
     items: u64,
     skipped: u64,
@@ -593,6 +587,15 @@ struct OperationLogEntry {
 }
 
 impl PreviewState {
+    fn clear(&mut self) {
+        self.cancel();
+        self.generation = self.generation.wrapping_add(1);
+        self.path = None;
+        self.content = None;
+        self.error = None;
+        self.in_selection = false;
+    }
+
     fn new() -> Self {
         Self {
             generation: 0,
@@ -601,6 +604,7 @@ impl PreviewState {
             content: None,
             error: None,
             loading: false,
+            in_selection: false,
             image_cache: VecDeque::new(),
         }
     }
@@ -963,6 +967,9 @@ struct PaneState {
     tabs_revision: u64,
     loading: bool,
     error: Option<String>,
+    // Folder failures have persistent recovery controls in the pane. Other
+    // operation errors continue to use transient notifications.
+    listing_error: Option<String>,
     listing_cancel: Option<CancelToken>,
     thumbnail_cancel: CancelToken,
     presentation_ack: Option<SyncSender<()>>,
@@ -980,7 +987,6 @@ struct PaneState {
     cursor_row: u32,
     grid_columns: u32,
     range_anchor: Option<u32>,
-    focus_filter_epoch: u64,
     focus_files_epoch: u64,
     typeahead_query: String,
     typeahead_updated: Option<Instant>,
@@ -1056,6 +1062,7 @@ impl PaneState {
             tabs_revision: 0,
             loading: false,
             error: None,
+            listing_error: None,
             listing_cancel: None,
             thumbnail_cancel: CancelToken::new(),
             presentation_ack: None,
@@ -1073,7 +1080,6 @@ impl PaneState {
             cursor_row: 0,
             grid_columns: 2,
             range_anchor: None,
-            focus_filter_epoch: 0,
             focus_files_epoch: 0,
             typeahead_query: String::new(),
             typeahead_updated: None,
@@ -1189,7 +1195,6 @@ impl PaneState {
                 kind: entry.kind(),
                 key: SelectionKey::for_entry(listing.parent(), entry),
                 source_index: Some(source_index),
-                metadata: listing.metadata(source_index).cloned(),
             });
         }
         let rows = crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion);
@@ -1212,7 +1217,6 @@ impl PaneState {
                         kind: entry.kind(),
                         key: SelectionKey::for_entry(listing.parent(), entry),
                         source_index: Some(source_index),
-                        metadata: listing.metadata(source_index).cloned(),
                     })
                 })
                 .collect();
@@ -1298,6 +1302,7 @@ impl PaneState {
     }
 
     fn reset_directory_view(&mut self) {
+        self.listing_error = None;
         self.pending_reveal = None;
         self.filter_generation = self.filter_generation.wrapping_add(1);
         self.miller_generation = self.miller_generation.wrapping_add(1);
@@ -1410,6 +1415,8 @@ struct TerminalTabState {
     id: u64,
     title: String,
     cwd: String,
+    local_cwd: Option<VPath>,
+    follow_shell: bool,
     starting: bool,
     exited: bool,
     session: Option<TerminalSession>,
@@ -1428,22 +1435,25 @@ pub struct AppModel {
     split_position: i32,
     keymap: Keymap,
     sidebar_visible: bool,
+    sidebar_width: i32,
     collapsed_sidebar_groups: BTreeSet<String>,
     preview_visible: bool,
     preview_floating: bool,
     preview_width: i32,
     quick_look_open: bool,
+    /// A tab menu previews the captured folder independently of the pane cursor.
+    quick_look_folder: Option<context_menu::TabFolderTarget>,
     inspector_page: InspectorPage,
     preview_state: PreviewState,
     /// Whether a preview started for the inspector or Quick Look since both last closed.
     preview_demand: bool,
-    inspector_selection: InspectorSelectionState,
     folder_measure: FolderMeasureState,
     inspector_git: InspectorGitState,
     bookmarks: Vec<VPath>,
     bookmark_labels: BTreeMap<String, String>,
     favorite_groups: Vec<FavoriteGroupSession>,
     recent: Vec<VPath>,
+    folder_visits: BTreeMap<String, u32>,
     window_width: i32,
     window_height: i32,
     workspaces: Vec<WorkspaceSession>,
@@ -1464,15 +1474,18 @@ pub struct AppModel {
     custom_tools_revision: u64,
     tags: BTreeMap<String, String>,
     tags_revision: u64,
+    compact_rows: bool,
     list_columns: crate::session::ListColumnSettings,
     folder_sizes: HashMap<VPath, u64>,
     folder_sizes_revision: u64,
     folder_sizes_cancel: Option<dualpane_engine::JobControl>,
     palette_open: bool,
+    folder_jumper: bool,
     palette_query: String,
     palette_selection: usize,
     recent_palette_commands: Vec<CommandId>,
     focus_location_epoch: u64,
+    focus_filter_epoch: u64,
     focus_sidebar_epoch: u64,
     focus_inspector_epoch: u64,
     vfs: Arc<dyn Vfs>,
@@ -1492,14 +1505,19 @@ pub struct AppModel {
     clipboard_cut_jobs: BTreeMap<JobId, u64>,
     clipboard_provider: Option<gdk::ContentProvider>,
     clipboard_generation: u64,
+    searches: crate::session::Searches,
+    sync_profiles: BTreeMap<String, crate::session::SyncProfile>,
+    rename_presets: BTreeMap<String, crate::features::rename_preview::Preset>,
     search_open: bool,
     search_content_preset: bool,
     search_generation: u64,
+    remember_search_generation: Option<u64>,
     search_cancel: Option<CancelToken>,
     search_loading: bool,
     search_results: SearchResults,
     search_error: Option<String>,
     search_session: Option<search_actions::Session>,
+    search_tag: Option<String>,
     tool_cancel: Option<CancelToken>,
     archive_mounts: archive_browser::ArchiveLocations,
     terminal_visible: bool,
@@ -1576,6 +1594,13 @@ pub struct FinishedOperation {
 }
 
 #[derive(Debug)]
+pub enum SelectionJump {
+    Previous,
+    Next,
+    File(VPath),
+}
+
+#[derive(Debug)]
 pub enum AppMsg {
     RequestClose,
     CloseDecision(bool),
@@ -1642,6 +1667,7 @@ pub enum AppMsg {
     ToggleDualPane,
     SetPaneFilter(PaneId, String),
     SetViewMode(PaneViewMode),
+    SetCompactRows(bool),
     SetSort(PaneId, SortKey),
     /// A column header picked both the field and its direction.
     SortBy(PaneId, SortKey, SortDirection),
@@ -1650,10 +1676,19 @@ pub enum AppMsg {
     TogglePreview,
     ToggleInspectorFloat,
     ToggleQuickLook,
+    BrowsePreview(preview::Step),
+    PreviewAction(u64, preview::Action),
     OpenSearch(bool),
     CloseSearch,
     CancelSearch,
     RunSearch(SearchOptions),
+    SaveSearch(String, SearchOptions),
+    RemoveSearch(String),
+    ClearSearchHistory,
+    SearchBatch {
+        generation: u64,
+        hits: Vec<SearchHit>,
+    },
     SearchReady {
         generation: u64,
         result: Result<SearchResults, String>,
@@ -1661,6 +1696,8 @@ pub enum AppMsg {
     SearchAction(search_actions::Request),
     SearchDeleteConfirmed(search_actions::Request),
     RefreshSearch,
+    SetSyncProfile(String, Option<crate::session::SyncProfile>),
+    SetRenamePreset(String, Option<crate::features::rename_preview::Preset>),
     SyncReady(Result<usize, String>),
     ChecksumReady {
         path: VPath,
@@ -1736,6 +1773,11 @@ pub enum AppMsg {
     },
     TerminalEvent(u64, TerminalEvent),
     TerminalInput(Vec<u8>),
+    TerminalFollow(bool),
+    TerminalInsertFolder,
+    TerminalDrop(u64, Vec<VPath>),
+    TerminalPath(u64, String),
+    TerminalPathReady(u64, PaneId, Result<(VPath, EntryKind), String>),
     ResizeTerminal {
         id: u64,
         rows: u16,
@@ -1744,6 +1786,7 @@ pub enum AppMsg {
     SetInspectorPage(InspectorPage),
     ClearOperationLog,
     DismissOperation(JobId),
+    ClearFinishedOperations(Vec<JobId>),
     RetryOperation(JobId),
     CreateDirectory(String),
     DirectoryCreated {
@@ -1758,9 +1801,7 @@ pub enum AppMsg {
     RenamePath(VPath, String),
     RenameFinished {
         pane: PaneId,
-        source: VPath,
-        destination: VPath,
-        result: Result<(), String>,
+        result: Result<RenameRecord, String>,
     },
     UpdateArchive {
         pane: PaneId,
@@ -1773,7 +1814,7 @@ pub enum AppMsg {
         result: Result<Option<dualpane_engine::journal::ArchiveChange>, String>,
     },
     BatchRename(Vec<(VPath, String)>),
-    BatchRenameFinished(Result<Vec<(VPath, VPath)>, String>),
+    BatchRenameFinished(Result<Vec<RenameRecord>, String>),
     DeletePermanentConfirmed {
         pane: PaneId,
         sources: Vec<VPath>,
@@ -1800,10 +1841,6 @@ pub enum AppMsg {
     LoadPreview {
         generation: u64,
         path: VPath,
-    },
-    SelectionSummaryReady {
-        generation: u64,
-        summary: SelectionSummary,
     },
     FolderMeasureReady {
         generation: u64,
@@ -1834,6 +1871,7 @@ pub enum AppMsg {
         action: Box<AppMsg>,
     },
     PasteInto(PaneId, VPath),
+    #[cfg(test)]
     MoveCursor(i32, bool),
     MoveCursorVertical(i32, bool),
     MoveCursorHorizontal(i32, bool),
@@ -1841,6 +1879,8 @@ pub enum AppMsg {
     ToggleCursor,
     SelectAllActive,
     ClearSelectionActive,
+    JumpSelection(PaneId, SelectionJump),
+    ClearPaneSelection(PaneId),
     InvertSelectionActive,
     OpenCursor,
     Navigate(PaneId, VPath),
@@ -1873,7 +1913,7 @@ pub enum AppMsg {
         x: bool,
         value: u32,
     },
-    MillerRetry(PaneId, usize, VPath),
+    RetryListing(PaneId, VPath),
     MillerActivateFile(PaneId, VPath, EntryKind),
     MillerRefreshed {
         pane: PaneId,
@@ -1885,6 +1925,7 @@ pub enum AppMsg {
     CloseTabAt(PaneId, usize),
     SelectTab(PaneId, usize),
     SplitPosition(i32),
+    SidebarWidth(i32),
     PreviewWidth(i32),
     ResetPreviewWidth,
     WindowSize(i32, i32),
@@ -2109,6 +2150,10 @@ pub struct AppWidgets {
     remote_connecting: [remote::requests::StatusWidgets; 2],
     paned: gtk::Paned,
     workspace_paned: gtk::Paned,
+    inspector_split: Rc<layout::PanelSplit>,
+    sidebar_paned: gtk::Paned,
+    sidebar_split: Rc<layout::PanelSplit>,
+    rendered_sidebar_width: i32,
     floating_inspector_slot: gtk::Box,
     floating_content_slot: gtk::Box,
     sidebar_revealer: gtk::Revealer,
@@ -2137,6 +2182,7 @@ pub struct AppWidgets {
     rendered_remotes: Vec<String>,
     rendered_remote_names: BTreeMap<String, String>,
     rendered_remote_devices: Option<u64>,
+    rendered_remote_requests: [Option<u64>; 2],
     palette_dialog: adw::Dialog,
     palette_parent: adw::ApplicationWindow,
     palette_entry: gtk::SearchEntry,
@@ -2146,7 +2192,7 @@ pub struct AppWidgets {
     palette_presented: Rc<Cell<bool>>,
     palette_input_active: Rc<Cell<bool>>,
     palette_pending_open: Rc<Cell<bool>>,
-    rendered_palette: Option<(String, KeymapProfile, usize, action_policy::Context)>,
+    rendered_palette: Option<(bool, String, KeymapProfile, usize, action_policy::Context)>,
     topbar: topbar::TopBarWidgets,
     #[cfg(test)]
     global_search: gtk::SearchEntry,
@@ -2218,15 +2264,14 @@ impl AppModel {
             vertical_split: Some(self.vertical_split),
             split_position: Some(self.split_position),
             sidebar_visible: Some(self.sidebar_visible),
+            sidebar_width: Some(self.sidebar_width),
             preview_visible: Some(self.preview_visible),
             preview_width: Some(self.preview_width),
         }
     }
 
     fn refresh_grid_column_estimates(&mut self) {
-        let reserved_width = i32::from(self.sidebar_visible) * SIDEBAR_WIDTH
-            + i32::from(self.preview_visible && !self.preview_floating) * self.preview_width;
-        let available_width = self.window_width.saturating_sub(reserved_width).max(1);
+        let available_width = self.file_area_width();
         let responsive_vertical = available_width < 840;
         if !self.dual_pane || self.vertical_split || responsive_vertical {
             let columns = estimated_grid_columns(available_width);
@@ -2247,6 +2292,12 @@ impl AppModel {
 
     fn palette_items(&self) -> Vec<PaletteItem> {
         let query = self.palette_query.as_str();
+        if self.folder_jumper {
+            let current = self
+                .archive_mounts
+                .display(self.pane(self.active_pane).current_directory());
+            return palette::folder_items(query, &current, &self.recent, &self.folder_visits);
+        }
         let query_empty = query.trim().is_empty();
         let context = self.action_context(self.active_pane);
         let mut scored: Vec<(i32, usize, PaletteItem)> = Vec::new();
@@ -2428,11 +2479,18 @@ impl AppModel {
             return;
         };
         match action {
+            PaletteAction::Command(CommandId::JumpFolder) => {
+                self.open_palette(true);
+                return;
+            }
             PaletteAction::Command(command) => {
                 self.recent_palette_commands.retain(|id| *id != command);
                 self.recent_palette_commands.insert(0, command);
                 self.recent_palette_commands.truncate(8);
                 self.execute_command(command, sender);
+            }
+            PaletteAction::Navigate(path) if self.folder_jumper => {
+                self.navigate_exact(self.active_pane, path, sender)
             }
             PaletteAction::Navigate(path) => self.navigate(self.active_pane, path, sender),
             PaletteAction::Workspace(index) => {

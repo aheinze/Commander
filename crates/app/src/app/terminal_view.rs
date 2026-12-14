@@ -2,6 +2,10 @@
 
 use super::*;
 
+#[path = "terminal_find.rs"]
+mod terminal_find;
+#[path = "terminal_paths.rs"]
+mod terminal_paths;
 #[path = "terminal_tabs.rs"]
 mod terminal_tabs;
 use terminal_tabs::TerminalTabs;
@@ -21,6 +25,7 @@ pub(super) struct TerminalSelection {
 pub(super) struct TerminalScreenState {
     pub(super) parser: vt100::Parser,
     pub(super) selection: Option<TerminalSelection>,
+    find: terminal_find::Matches,
     pub(super) revision: u64,
 }
 
@@ -29,12 +34,14 @@ impl TerminalScreenState {
         Self {
             parser: vt100::Parser::new(28, 120, 10_000),
             selection: None,
+            find: Default::default(),
             revision: 0,
         }
     }
 
     pub(super) fn process(&mut self, bytes: &[u8]) {
         self.parser.process(bytes);
+        self.find.dirty = true;
         self.revision = self.revision.wrapping_add(1);
     }
 
@@ -43,6 +50,7 @@ impl TerminalScreenState {
             return false;
         }
         self.parser.screen_mut().set_size(rows, cols);
+        self.find.dirty = true;
         self.selection = None;
         self.revision = self.revision.wrapping_add(1);
         true
@@ -295,6 +303,7 @@ pub(super) fn draw_terminal(
     let terminal = screen.parser.screen();
     let (rows, cols) = terminal.size();
     let selection = screen.selection;
+    let viewport = terminal.history_len().saturating_sub(terminal.scrollback());
     let cursor =
         (terminal.scrollback() == 0 && !terminal.hide_cursor()).then(|| terminal.cursor_position());
     let pango_context = area.pango_context();
@@ -315,6 +324,7 @@ pub(super) fn draw_terminal(
                 (col..col + columns)
                     .any(|col| terminal_point_selected(value, TerminalPoint { row, col }))
             });
+            let found = screen.find.contains(viewport + usize::from(row), col);
             let cursor_cell = cursor.is_some_and(|(cursor_row, cursor_col)| {
                 cursor_row == row && (col..col + columns).contains(&cursor_col)
             });
@@ -330,11 +340,11 @@ pub(super) fn draw_terminal(
                     accent.2 * 0.55 + background.2 * 0.45,
                 );
             }
-            if cursor_cell && area.has_focus() {
+            if found || (cursor_cell && area.has_focus()) {
                 cell_background = accent;
                 cell_foreground = background;
             }
-            if selected || cursor_cell || cell.bgcolor() != vt100::Color::Default {
+            if selected || found || cursor_cell || cell.bgcolor() != vt100::Color::Default {
                 context.set_source_rgb(cell_background.0, cell_background.1, cell_background.2);
                 context.rectangle(
                     TERMINAL_PADDING_X + f64::from(col) * TERMINAL_CELL_WIDTH,
@@ -612,6 +622,7 @@ pub(super) struct TerminalWidgets {
     pub(super) root: gtk::Paned,
     pub(super) panel: gtk::Revealer,
     tabs: TerminalTabs,
+    find: Rc<terminal_find::FindBar>,
     pub(super) surface: gtk::DrawingArea,
     pub(super) active_screen: ActiveTerminalScreen,
     pub(super) active_id: Rc<Cell<Option<u64>>>,
@@ -636,9 +647,9 @@ impl TerminalWidgets {
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
         panel.add_css_class("terminal-panel");
         panel.set_height_request(MIN_TERMINAL_HEIGHT);
-        let tabs = TerminalTabs::new(sender.input_sender());
-        panel.append(&tabs.root);
         let surface = gtk::DrawingArea::new();
+        let tabs = TerminalTabs::new(sender.input_sender(), &surface);
+        panel.append(&tabs.root);
         surface.update_property(&[gtk::accessible::Property::Label("Interactive terminal")]);
         surface.add_css_class("terminal-surface");
         surface.set_focusable(true);
@@ -648,6 +659,13 @@ impl TerminalWidgets {
         surface.set_cursor_from_name(Some("text"));
         let active_screen: ActiveTerminalScreen = Rc::new(RefCell::new(None));
         let active_id = Rc::new(Cell::new(None));
+        let find = terminal_find::FindBar::new(&surface, &active_screen);
+        panel.append(&find.root);
+        {
+            let find = Rc::clone(&find);
+            tabs.find.connect_clicked(move |_| find.open());
+        }
+        terminal_paths::install(&surface, &active_screen, &active_id, sender.input_sender());
         {
             let active_screen = Rc::clone(&active_screen);
             surface.set_draw_func(move |area, context, width, height| {
@@ -670,9 +688,18 @@ impl TerminalWidgets {
             let active_screen = Rc::clone(&active_screen);
             let input = sender.input_sender().clone();
             let surface = surface.clone();
+            let find = Rc::clone(&find);
             keys.connect_key_pressed(move |_, key, _, modifiers| {
                 let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
                 let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+                if control && shift && matches!(key, gdk::Key::F | gdk::Key::f) {
+                    find.open();
+                    return glib::Propagation::Stop;
+                }
+                if key == gdk::Key::Escape && find.root.is_visible() {
+                    find.close();
+                    return glib::Propagation::Stop;
+                }
                 if control && shift && key == gdk::Key::C {
                     copy_terminal_selection(&active_screen);
                     return glib::Propagation::Stop;
@@ -912,7 +939,9 @@ impl TerminalWidgets {
             let active_screen = Rc::clone(&active_screen);
             let surface = surface.clone();
             let context_menu = context_menu.clone();
+            let find = Rc::clone(&find);
             clear.connect_clicked(move |_| {
+                find.close();
                 if let Some(screen) = active_screen.borrow().as_ref() {
                     let mut screen = screen.borrow_mut();
                     let (rows, cols) = screen.parser.screen().size();
@@ -982,6 +1011,7 @@ impl TerminalWidgets {
             root,
             panel: panel_revealer,
             tabs,
+            find,
             surface,
             active_screen,
             active_id,
@@ -1011,8 +1041,11 @@ impl TerminalWidgets {
                     });
                 }
                 let surface = self.surface.clone();
+                let find = Rc::clone(&self.find);
                 glib::timeout_add_local_once(Duration::from_millis(220), move || {
-                    surface.grab_focus();
+                    if surface.is_mapped() && !find.root.is_visible() {
+                        surface.grab_focus();
+                    }
                 });
             } else {
                 let current_height = self.root.height().saturating_sub(self.root.position());
@@ -1045,6 +1078,9 @@ impl TerminalWidgets {
             .and_then(|id| model.terminal_tabs.iter().find(|tab| tab.id == id));
         let active_id = active.map(|tab| tab.id);
         let terminal_changed = self.rendered_terminal.replace(active_id) != active_id;
+        if terminal_changed || !model.terminal_visible {
+            self.find.close();
+        }
         self.active_id.set(active_id);
         let screen = active.map(|tab| Rc::clone(&tab.screen));
         let screen_revision = screen.as_ref().map_or(0, |screen| screen.borrow().revision);
@@ -1052,6 +1088,7 @@ impl TerminalWidgets {
         if terminal_changed
             || self.rendered_screen_revision.replace(screen_revision) != screen_revision
         {
+            self.find.refresh_later();
             self.surface.queue_draw();
         }
         if terminal_changed && model.terminal_visible {

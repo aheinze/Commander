@@ -6,6 +6,7 @@ pub(in crate::app) struct CollapsibleGroup {
     pub toggle: gtk::ToggleButton,
     pub content: gtk::Box,
     pub revealer: gtk::Revealer,
+    empty: gtk::Label,
     syncing: Rc<Cell<bool>>,
 }
 
@@ -27,6 +28,10 @@ impl CollapsibleGroup {
         label.set_max_width_chars(SIDEBAR_LABEL_WIDTH_CHARS);
         title.append(&icon);
         title.append(&label);
+        let empty = gtk::Label::new(Some("Empty"));
+        empty.add_css_class("sidebar-empty");
+        empty.set_visible(false);
+        title.append(&empty);
         toggle.set_child(Some(&title));
         toggle.update_property(&[gtk::accessible::Property::Label(name)]);
         heading.append(&toggle);
@@ -94,6 +99,7 @@ impl CollapsibleGroup {
             toggle,
             content,
             revealer,
+            empty,
             syncing,
         }
     }
@@ -112,6 +118,12 @@ impl CollapsibleGroup {
         }
         parent.append(&self.heading);
         parent.append(&self.revealer);
+    }
+
+    // Keep the add control and remembered expansion independent of row count.
+    pub fn set_empty(&self, empty: bool) {
+        self.empty.set_visible(empty && self.toggle.is_active());
+        self.revealer.set_visible(!empty);
     }
 
     pub fn set_expanded(&self, expanded: bool) {

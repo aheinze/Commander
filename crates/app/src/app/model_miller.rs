@@ -71,6 +71,7 @@ impl AppModel {
         state.loading = reload;
         state.filtering = !reload;
         state.error = None;
+        state.listing_error = None;
         let columns = state
             .miller_columns
             .iter_mut()
@@ -259,6 +260,7 @@ impl AppModel {
         if let Some(root) = state.miller_columns.first() {
             let base = root.base_listing.clone();
             let listing = root.listing.clone();
+            state.listing_error.clone_from(&root.error);
             state.active_mut().base_listing = base;
             state.active_mut().listing = listing;
         }

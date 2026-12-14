@@ -126,6 +126,7 @@ impl AppModel {
             }
             AppMsg::ToggleQuickLook => {
                 self.quick_look_open = true;
+                self.quick_look_folder = Some(target);
                 self.start_preview(sender);
             }
             AppMsg::CreateArchive {

@@ -11,7 +11,7 @@ const MAX_SEARCH_RESULTS: usize = 10_000;
 pub const MAX_CONTENT_BYTES: u64 = 64 * 1_024 * 1_024;
 const READ_BUFFER_SIZE: usize = 128 * 1_024;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SearchOptions {
     pub query: String,
     pub search_content: bool,
@@ -20,15 +20,17 @@ pub struct SearchOptions {
     pub max_depth: Option<usize>,
     pub max_content_bytes: u64,
     pub regex: bool,
+    pub wildcards: bool,
     pub extension: Option<String>,
     pub kind: Option<EntryKind>,
     pub min_size: Option<u64>,
     pub max_size: Option<u64>,
-    pub modified_after: Option<i64>,
+    pub modified_days: Option<i64>,
     /// Include link entries; directory links are never followed.
     pub include_symlinks: bool,
     pub include_ignored: bool,
     pub tag: Option<String>,
+    #[serde(skip)]
     pub tag_map: BTreeMap<String, String>,
 }
 
@@ -42,11 +44,12 @@ impl Default for SearchOptions {
             max_depth: None,
             max_content_bytes: 8 * 1_024 * 1_024,
             regex: false,
+            wildcards: false,
             extension: None,
             kind: None,
             min_size: None,
             max_size: None,
-            modified_after: None,
+            modified_days: None,
             include_symlinks: true,
             include_ignored: false,
             tag: None,
@@ -55,12 +58,60 @@ impl Default for SearchOptions {
     }
 }
 
+/// Zero-based character coordinates, as in GtkTextBuffer, even for
+/// multibyte matches. Only the displayed excerpt is retained.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ContentMatch {
+    pub line: i32,
+    pub column: i32,
+    pub length: i32,
+    pub before: String,
+    pub text: String,
+    pub after: String,
+}
+
+fn excerpt(text: &str, pattern: &Regex, first_line: i32) -> Option<std::sync::Arc<ContentMatch>> {
+    let hit = pattern.find(text)?;
+    let prefix = &text[..hit.start()];
+    let line = first_line + prefix.bytes().filter(|b| *b == b'\n').count() as i32;
+    let left = prefix.rsplit_once('\n').map_or(prefix, |(_, end)| end);
+    let column = left.chars().count() as i32;
+    let start = left.char_indices().rev().nth(47).map_or(0, |(i, _)| i);
+    let right = &text[hit.end()..];
+    let length = hit.as_str().chars().count() as i32;
+    let clean = |s: &str| {
+        s.chars()
+            .take_while(|c| !matches!(c, '\n' | '\r'))
+            .take(100)
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+    };
+    let mut matched = clean(hit.as_str());
+    if matched.chars().count() < length as usize {
+        matched.push('…');
+    }
+    let mut before = clean(&left[start..]);
+    if start > 0 {
+        before.insert(0, '…');
+    }
+    Some(std::sync::Arc::new(ContentMatch {
+        line,
+        column,
+        length,
+        before,
+        text: matched,
+        after: clean(right),
+    }))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchHit {
     pub path: VPath,
     pub kind: EntryKind,
     pub size: u64,
-    pub content_match: bool,
+    /// Byte range within the displayed path. A file can match both ways.
+    pub path_match: Option<std::ops::Range<usize>>,
+    pub content_match: Option<std::sync::Arc<ContentMatch>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -97,42 +148,104 @@ impl SearchResults {
     }
 }
 
-pub fn recursive_search(
+#[cfg(test)]
+pub(super) fn recursive_search(
     vfs: &dyn Vfs,
     root: &VPath,
     options: &SearchOptions,
     cancel: &CancelToken,
 ) -> Result<SearchResults, String> {
-    check_cancelled(cancel)?;
-    if options.query.trim().is_empty() && options.tag.is_none() {
-        return Err("Enter a name, path, or content query".to_owned());
+    stream_search(vfs, root, options, cancel, |_| {})
+}
+
+pub(super) fn wildcard_pattern(query: &str) -> String {
+    // Match whole path components. A pattern without / matches the basename.
+    let mut pattern = String::from(r"(?:^|/)");
+    let mut chars = query.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '*' if chars.next_if_eq(&'*').is_some() => {
+                if chars.next_if_eq(&'/').is_some() {
+                    pattern.push_str("(?:.*/)?");
+                } else {
+                    pattern.push_str(".*");
+                }
+            }
+            '*' => pattern.push_str("[^/]*"),
+            '?' => pattern.push_str("[^/]"),
+            c => pattern.push_str(&regex::escape(&c.to_string())),
+        }
     }
-    if options
-        .min_size
-        .zip(options.max_size)
-        .is_some_and(|(min, max)| min > max)
-    {
-        return Err("Minimum size must not exceed maximum size".to_owned());
-    }
-    if options.search_content && !(1..=MAX_CONTENT_BYTES).contains(&options.max_content_bytes) {
-        return Err("Content scan limit must be between 1 byte and 64 MiB".to_owned());
-    }
-    let regex = if options.regex {
-        Some(
-            regex::RegexBuilder::new(&options.query)
-                .case_insensitive(!options.case_sensitive)
+    pattern.push_str(r"\z");
+    pattern
+}
+
+fn wildcard_matcher(query: &str, case_sensitive: bool) -> Result<Regex, String> {
+    regex::RegexBuilder::new(&wildcard_pattern(query))
+        .case_insensitive(!case_sensitive)
+        .dot_matches_new_line(true)
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+impl SearchOptions {
+    pub fn pattern(&self) -> Result<Regex, String> {
+        if self.wildcards && (self.regex || self.search_content) {
+            return Err("Wildcards apply to file and folder names only".to_owned());
+        }
+        if self.query.trim().is_empty() && self.tag.is_none() {
+            return Err("Enter a name, path, or content query".to_owned());
+        }
+        if self
+            .min_size
+            .zip(self.max_size)
+            .is_some_and(|(min, max)| min > max)
+        {
+            return Err("Minimum size must not exceed maximum size".to_owned());
+        }
+        if self.search_content && !(1..=MAX_CONTENT_BYTES).contains(&self.max_content_bytes) {
+            return Err("Content scan limit must be between 1 byte and 64 MiB".to_owned());
+        }
+        if self.wildcards {
+            wildcard_matcher(&self.query, self.case_sensitive)
+        } else {
+            let pattern = if self.regex {
+                self.query.clone()
+            } else {
+                regex::escape(&self.query)
+            };
+            regex::RegexBuilder::new(&pattern)
+                .case_insensitive(!self.case_sensitive)
                 .build()
-                .map_err(|error| format!("Invalid regular expression: {error}"))?,
-        )
+                .map_err(|error| format!("Invalid regular expression: {error}"))
+        }
+    }
+}
+
+pub fn stream_search(
+    vfs: &dyn Vfs,
+    root: &VPath,
+    options: &SearchOptions,
+    cancel: &CancelToken,
+    mut publish: impl FnMut(&[SearchHit]),
+) -> Result<SearchResults, String> {
+    check_cancelled(cancel)?;
+    let pattern = options.pattern()?;
+    let modified_after = options.modified_days.map(|days| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        now.saturating_sub(days.saturating_mul(86400))
+    });
+    let mut results = SearchResults::default();
+    let mut content = if options.search_content && !options.query.trim().is_empty() {
+        Some(ContentSearch::new(options, &pattern)?)
     } else {
         None
     };
-    let query = if options.case_sensitive {
-        options.query.clone()
-    } else {
-        options.query.to_lowercase()
-    };
-    let mut results = SearchResults::default();
+    let mut sent = 0;
+    let mut last_batch = std::time::Instant::now();
     let mut pending = vec![(root.clone(), 0_usize)];
     'directories: while let Some((directory, depth)) = pending.pop() {
         check_cancelled(cancel)?;
@@ -149,6 +262,14 @@ pub fn recursive_search(
         };
         for entry in entries {
             check_cancelled(cancel)?;
+            if sent < results.hits.len()
+                && (results.hits.len() - sent >= 128 || last_batch.elapsed().as_millis() >= 60)
+            {
+                publish(&results.hits[sent..]);
+                sent = results.hits.len();
+                last_batch = std::time::Instant::now();
+                check_cancelled(cancel)?;
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -209,7 +330,7 @@ pub fn recursive_search(
             };
             if options.min_size.is_some_and(|min| metadata.size < min)
                 || options.max_size.is_some_and(|max| metadata.size > max)
-                || options.modified_after.is_some_and(|min| {
+                || modified_after.is_some_and(|min| {
                     metadata
                         .modified
                         .is_none_or(|modified| modified.seconds < min)
@@ -217,44 +338,38 @@ pub fn recursive_search(
             {
                 continue;
             }
-            let name_matches = text_matches(
-                &path.to_string(),
-                &query,
-                options.case_sensitive,
-                regex.as_ref(),
-            );
-            // A name/path match needs no content I/O. Apply all facets before
-            // opening files, and never read devices, sockets, or symbolic links.
-            let content_match = if !name_matches
-                && options.search_content
+            let path_match = pattern.find(&path.to_string()).map(|hit| {
+                let mut range = hit.range();
+                // The wildcard pattern consumes a leading path separator.
+                if options.wildcards && hit.as_str().starts_with('/') {
+                    range.start += 1;
+                }
+                range
+            });
+            // Check contents even if the filename matched. Keep the path hit
+            // when reading fails, and never open devices, sockets or symlinks.
+            let content_match = if let Some(search) = content.as_mut()
                 && metadata.kind == EntryKind::File
                 && entry.kind() == EntryKind::File
                 && metadata.size <= options.max_content_bytes
             {
-                match file_contains(
-                    vfs,
-                    &path,
-                    &query,
-                    options.case_sensitive,
-                    regex.as_ref(),
-                    options.max_content_bytes,
-                    cancel,
-                ) {
+                match search.contains(vfs, &path, options.max_content_bytes, cancel) {
                     Ok(found) => found,
                     Err(error) => {
                         check_cancelled(cancel)?;
                         results.skip(format!("Could not read {path}: {error}"));
-                        continue;
+                        None
                     }
                 }
             } else {
-                false
+                None
             };
-            if name_matches || content_match {
+            if path_match.is_some() || content_match.is_some() {
                 results.hits.push(SearchHit {
                     path,
                     kind: entry.kind(),
                     size: metadata.size,
+                    path_match,
                     content_match,
                 });
                 if results.hits.len() >= MAX_SEARCH_RESULTS {
@@ -265,6 +380,10 @@ pub fn recursive_search(
         }
     }
     check_cancelled(cancel)?;
+    if sent < results.hits.len() {
+        publish(&results.hits[sent..]);
+        check_cancelled(cancel)?;
+    }
     results
         .hits
         .sort_by(|left, right| left.path.cmp(&right.path));
@@ -288,7 +407,8 @@ pub fn search_tagged_files(
                 path,
                 kind: metadata.kind,
                 size: metadata.size,
-                content_match: false,
+                path_match: None,
+                content_match: None,
             }),
             Err(error) => results.skip(error),
         }
@@ -303,56 +423,102 @@ fn check_cancelled(cancel: &CancelToken) -> Result<(), String> {
     cancel.check().map_err(|_| "Search cancelled".to_owned())
 }
 
-fn file_contains(
-    vfs: &dyn Vfs,
-    path: &VPath,
-    query: &str,
-    case_sensitive: bool,
-    regex: Option<&Regex>,
-    max_bytes: u64,
-    cancel: &CancelToken,
-) -> Result<bool, String> {
-    check_cancelled(cancel)?;
-    let mut reader = vfs.open_read(path).map_err(|error| error.to_string())?;
-    let mut bytes = Vec::new();
-    let mut buffer = vec![0_u8; READ_BUFFER_SIZE];
-    let mut remaining = max_bytes;
-    while remaining > 0 {
-        check_cancelled(cancel)?;
-        let read_size = remaining.min(READ_BUFFER_SIZE as u64) as usize;
-        let count = match reader.read(&mut buffer[..read_size]) {
-            Ok(count) => count,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error.to_string()),
-        };
-        check_cancelled(cancel)?;
-        if count == 0 {
-            break;
-        }
-        let probe = count.min(8_192_usize.saturating_sub(bytes.len()));
-        if buffer[..probe].contains(&0) {
-            return Ok(false);
-        }
-        bytes.extend_from_slice(&buffer[..count]);
-        remaining -= count as u64;
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let found = text_matches(&text, query, case_sensitive, regex);
-    check_cancelled(cancel)?;
-    Ok(found)
+// Use ripgrep's streaming engine directly on the VFS reader, including
+// remote files. Keep whole-file matching for regex anchors and multiline input.
+struct ContentSearch<'a> {
+    searcher: grep_searcher::Searcher,
+    literal: Option<grep_regex::RegexMatcher>,
+    pattern: &'a Regex,
 }
 
-fn text_matches(text: &str, query: &str, case_sensitive: bool, regex: Option<&Regex>) -> bool {
-    regex.map_or_else(
-        || {
-            if case_sensitive {
-                text.contains(query)
-            } else {
-                text.to_lowercase().contains(query)
-            }
-        },
-        |regex| regex.is_match(text),
-    )
+impl<'a> ContentSearch<'a> {
+    fn new(options: &SearchOptions, pattern: &'a Regex) -> Result<Self, String> {
+        let literal = if !options.regex && !options.query.contains('\n') {
+            Some(
+                grep_regex::RegexMatcherBuilder::new()
+                    .case_insensitive(!options.case_sensitive)
+                    .fixed_strings(true)
+                    .build(&options.query)
+                    .map_err(|error| error.to_string())?,
+            )
+        } else {
+            None
+        };
+        Ok(Self {
+            searcher: grep_searcher::SearcherBuilder::new()
+                .line_number(true)
+                .bom_sniffing(false)
+                .build(),
+            literal,
+            pattern,
+        })
+    }
+
+    fn contains(
+        &mut self,
+        vfs: &dyn Vfs,
+        path: &VPath,
+        max_bytes: u64,
+        cancel: &CancelToken,
+    ) -> Result<Option<std::sync::Arc<ContentMatch>>, String> {
+        check_cancelled(cancel)?;
+        let mut reader = CheckedReader {
+            inner: vfs
+                .open_read(path)
+                .map_err(|error| error.to_string())?
+                .take(max_bytes),
+            cancel,
+        };
+        // Probe before returning an early match, even on a short network read.
+        let mut prefix = Vec::with_capacity(8192);
+        reader
+            .by_ref()
+            .take(8192)
+            .read_to_end(&mut prefix)
+            .map_err(|e| e.to_string())?;
+        if prefix.contains(&0) {
+            return Ok(None);
+        }
+        let found = if let Some(matcher) = &self.literal {
+            let mut found = None;
+            self.searcher
+                .search_reader(
+                    matcher,
+                    prefix.as_slice().chain(reader),
+                    grep_searcher::sinks::Bytes(|line, bytes| {
+                        found = excerpt(
+                            &String::from_utf8_lossy(bytes),
+                            self.pattern,
+                            line.saturating_sub(1) as i32,
+                        );
+                        Ok(false)
+                    }),
+                )
+                .map_err(|e| e.to_string())?;
+            found
+        } else {
+            reader.read_to_end(&mut prefix).map_err(|e| e.to_string())?;
+            let text = String::from_utf8_lossy(&prefix);
+            excerpt(&text, self.pattern, 0)
+        };
+        check_cancelled(cancel)?;
+        Ok(found)
+    }
+}
+
+struct CheckedReader<'a, R> {
+    inner: R,
+    cancel: &'a CancelToken,
+}
+
+impl<R: Read> Read for CheckedReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(std::io::Error::other("Search cancelled"));
+        }
+        let len = buf.len().min(READ_BUFFER_SIZE);
+        self.inner.read(&mut buf[..len])
+    }
 }
 
 #[cfg(test)]

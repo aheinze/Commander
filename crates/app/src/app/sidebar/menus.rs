@@ -161,9 +161,10 @@ pub(in crate::app) fn location_actions(
     bookmark: bool,
     input: &relm4::Sender<AppMsg>,
 ) {
+    let trash = crate::features::trash::trash_files_dir().as_ref() == Some(path);
     for (label, icon, action) in [
         (
-            "Open",
+            if trash { "Open Trash" } else { "Open" },
             "commander-folder-open-symbolic",
             LocationAction::Open,
         ),
@@ -273,6 +274,14 @@ impl AppModel {
         action: LocationAction,
         sender: &ComponentSender<Self>,
     ) {
+        // The pinned Trash may be opened in another pane before its first use.
+        if !matches!(action, LocationAction::CopyPath | LocationAction::Bookmark)
+            && crate::features::trash::trash_files_dir().as_ref() == Some(&path)
+            && let Err(error) = crate::features::trash::ensure_trash_files_dir()
+        {
+            self.pane_mut(self.active_pane).error = Some(error);
+            return;
+        }
         match action {
             LocationAction::Open => self.navigate(self.active_pane, path, sender),
             LocationAction::Terminal => {

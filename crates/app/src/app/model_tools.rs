@@ -36,6 +36,7 @@ impl AppModel {
         if let Some(cancel) = self.search_cancel.take() {
             cancel.cancel();
         }
+        self.search_tag = None;
         self.search_session = Some(session.clone());
         self.search_generation = self.search_generation.wrapping_add(1);
         let generation = self.search_generation;
@@ -47,12 +48,26 @@ impl AppModel {
         options.tag_map = self.tags.clone();
         let cancel = CancelToken::new();
         self.search_cancel = Some(cancel.clone());
+        // Preserve the selected paths during a refresh by replacing the old
+        // snapshot only once the new sorted result is complete.
+        let stream = self.search_results.hits.is_empty();
         let vfs = Arc::clone(&self.vfs);
         let input = sender.input_sender().clone();
         match thread::Builder::new()
             .name("dualpane-search".to_owned())
             .spawn(move || {
-                let result = recursive_search(vfs.as_ref(), &root, &options, &cancel);
+                let result = stream_search(vfs.as_ref(), &root, &options, &cancel, |batch| {
+                    if stream
+                        && input
+                            .send(AppMsg::SearchBatch {
+                                generation,
+                                hits: batch.to_vec(),
+                            })
+                            .is_err()
+                    {
+                        cancel.cancel();
+                    }
+                });
                 let _ = input.send(AppMsg::SearchReady { generation, result });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
@@ -76,6 +91,7 @@ impl AppModel {
         self.search_error = None;
         self.search_results = SearchResults::default();
         self.search_session = None;
+        self.search_tag = Some(color.clone());
         let vfs = Arc::clone(&self.vfs);
         let tags = self.tags.clone();
         let input = sender.input_sender().clone();
@@ -102,6 +118,7 @@ impl AppModel {
             self.operation_engine.clone(),
             self.pane(PaneId::Left).current_directory().clone(),
             self.pane(PaneId::Right).current_directory().clone(),
+            self.sync_profiles.clone(),
             sender.input_sender().clone(),
         );
     }
@@ -395,6 +412,8 @@ impl AppModel {
             id,
             title,
             cwd: display_cwd,
+            local_cwd: ssh_target.is_none().then(|| cwd.clone()),
+            follow_shell: false,
             starting: true,
             exited: false,
             session: None,
@@ -565,6 +584,18 @@ impl AppModel {
             self.search_cancel = None;
             match result {
                 Ok(results) => {
+                    if self.remember_search_generation.take() == Some(generation)
+                        && self.workflow.remember_recent
+                        && let Some(session) = &self.search_session
+                    {
+                        let options = &session.options;
+                        self.searches.recent.retain(|other| other != options);
+                        self.searches.recent.insert(0, options.clone());
+                        self.searches
+                            .recent
+                            .truncate(self.workflow.recent_limit.clamp(5, 100) as usize);
+                        self.persist_session();
+                    }
                     self.search_results = results;
                     self.search_error = None;
                 }
@@ -701,8 +732,29 @@ impl AppModel {
         }
     }
 
-    pub(super) fn on_terminal_event(&mut self, id: u64, event: TerminalEvent) {
+    pub(super) fn on_terminal_event(
+        &mut self,
+        id: u64,
+        event: TerminalEvent,
+        sender: &ComponentSender<Self>,
+    ) {
         match event {
+            TerminalEvent::Directory(path) => {
+                if let Some(tab) = self
+                    .terminal_tabs
+                    .iter_mut()
+                    .find(|tab| tab.id == id && tab.local_cwd.is_some())
+                {
+                    let path = VPath::from(path);
+                    tab.title = terminal_title(&path);
+                    tab.cwd = path.to_string();
+                    tab.local_cwd = Some(path);
+                    self.terminal_revision = self.terminal_revision.wrapping_add(1);
+                    if tab.follow_shell && self.active_terminal == Some(id) {
+                        self.follow_terminal_folder(sender);
+                    }
+                }
+            }
             TerminalEvent::Output(bytes) => {
                 if let Some(tab) = self.terminal_tabs.iter_mut().find(|tab| tab.id == id) {
                     tab.screen.borrow_mut().process(&bytes);

@@ -560,10 +560,13 @@ impl AppModel {
                         state.active_mut().listing = Some(update.visible);
                         state.clamp_cursor_and_prune_selection();
                         state.error = None;
+                        state.listing_error = None;
                     }
-                    Err(error) if stalled => state.error = Some(error.to_string()),
+                    Err(error) if stalled && state.active().listing.is_some() => {
+                        state.error = Some(error.to_string())
+                    }
                     Err(error) => {
-                        state.error = Some(error.to_string());
+                        state.listing_error = Some(error.to_string());
                         state.active_mut().base_listing = None;
                         state.active_mut().listing = None;
                         state.selection.clear();
@@ -593,6 +596,7 @@ impl AppModel {
             if let Some(root) = state.miller_columns.first() {
                 let base = root.base_listing.clone();
                 let visible = root.listing.clone();
+                state.listing_error = root.error.clone().filter(|_| visible.is_none());
                 state.active_mut().base_listing = base;
                 state.active_mut().listing = visible;
             }
@@ -620,10 +624,7 @@ impl AppModel {
             if let Some(dirty) = self.live_updates.preview_dirty.take()
                 && Some(&dirty) == self.preview_state.path.as_ref()
             {
-                self.preview_state.cancel();
-                self.preview_state.path = None;
-                self.preview_state.content = None;
-                self.preview_state.error = None;
+                self.preview_state.clear();
             }
             self.start_preview(sender);
         }

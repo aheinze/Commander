@@ -9,20 +9,33 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
+mod tools;
 
-const MAX_EDIT_BYTES: u64 = 4 * 1_024 * 1_024;
+pub(super) const MAX_EDIT_BYTES: u64 = 4 * 1_024 * 1_024;
 
-/// Reads a UTF-8 text file up to `MAX_EDIT_BYTES` along with its modification time.
-pub(super) fn load_editable_text(
-    vfs: &dyn Vfs,
-    path: &VPath,
-) -> Result<(String, Option<dualpane_core::Timestamp>), String> {
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Version {
+    id: Option<dualpane_core::FileIdentity>,
+    size: u64,
+    modified: Option<dualpane_core::Timestamp>,
+}
+fn version(vfs: &dyn Vfs, path: &VPath) -> Result<Version, String> {
     let meta = vfs
         .stat(path, false)
-        .map_err(|error| format!("Could not inspect {}: {error}", path.as_path().display()))?;
+        .map_err(|e| format!("Cannot check {path}. {e}"))?;
     if meta.kind != EntryKind::File {
-        return Err("Only regular files can be opened in Quick Edit".to_owned());
+        return Err("Only regular files can be opened in Quick Edit".into());
     }
+    Ok(Version {
+        id: meta.identity,
+        size: meta.size,
+        modified: meta.modified,
+    })
+}
+
+/// Reads a UTF-8 text file up to `MAX_EDIT_BYTES` along with its modification time.
+fn load_editable_text(vfs: &dyn Vfs, path: &VPath) -> Result<(String, Version), String> {
+    let meta = version(vfs, path)?;
     if meta.size > MAX_EDIT_BYTES {
         return Err(format!(
             "File exceeds the {} MiB Quick Edit limit",
@@ -42,22 +55,25 @@ pub(super) fn load_editable_text(
         return Err("Binary files cannot be opened in Quick Edit".to_owned());
     }
     let text = String::from_utf8(bytes).map_err(|_| "File is not valid UTF-8 text".to_owned())?;
-    Ok((text, meta.modified))
+    if version(vfs, path)? != meta {
+        return Err("File changed while loading. Reload to try again.".into());
+    }
+    Ok((text, meta))
 }
 
 /// Saves text back to `path` safely: atomic temp-file rename on local storage,
 /// or direct `vfs.rewrite` on GVfs/SFTP so no dot backup files are left behind.
 /// Refuses to overwrite if the file's modification time changed since load.
-pub(super) fn save_editable_text(
+fn save_editable_text(
     vfs: &dyn Vfs,
     path: &VPath,
-    expected_mtime: Option<dualpane_core::Timestamp>,
+    expected_version: Version,
     content: &str,
-) -> Result<Option<dualpane_core::Timestamp>, String> {
-    if let Ok(current) = vfs.stat(path, false)
-        && expected_mtime.is_some()
-        && current.modified != expected_mtime
-    {
+) -> Result<Version, String> {
+    if content.len() as u64 > MAX_EDIT_BYTES {
+        return Err("The edited text exceeds the 4 MiB limit.".into());
+    }
+    if version(vfs, path)? != expected_version {
         return Err(
             "File changed on disk since it was opened. Reload before saving to avoid overwriting external edits."
                 .to_owned(),
@@ -77,33 +93,40 @@ pub(super) fn save_editable_text(
         let parent = path
             .parent()
             .ok_or_else(|| "File has no parent directory".to_owned())?;
-        let name = path
-            .file_name()
-            .map_or_else(|| "file".to_owned(), display_name);
-        let tmp = parent.join_name(&OsString::from(format!(
-            ".{name}.commander-edit-{}.tmp",
-            std::process::id()
-        )));
-        let mut file = fs::File::create(tmp.as_path())
-            .map_err(|error| format!("Could not create temp file: {error}"))?;
+        let mut file = tempfile::Builder::new()
+            .prefix(".commander-edit-")
+            .tempfile_in(parent.as_path())
+            .map_err(|e| e.to_string())?;
         file.write_all(content.as_bytes())
-            .map_err(|error| format!("Could not write temp file: {error}"))?;
-        file.sync_all()
-            .map_err(|error| format!("Could not sync temp file: {error}"))?;
-        if let Ok(existing_meta) = fs::metadata(path.as_path()) {
-            let _ = fs::set_permissions(tmp.as_path(), existing_meta.permissions());
+            .map_err(|e| e.to_string())?;
+        file.as_file()
+            .set_permissions(
+                fs::metadata(path.as_path())
+                    .map_err(|e| e.to_string())?
+                    .permissions(),
+            )
+            .map_err(|e| e.to_string())?;
+        file.as_file().sync_all().map_err(|e| e.to_string())?;
+        if version(vfs, path)? != expected_version {
+            return Err("File changed on disk. Reload before saving.".into());
         }
-        fs::rename(tmp.as_path(), path.as_path()).map_err(|error| {
-            let _ = fs::remove_file(tmp.as_path());
-            format!("Could not publish saved file: {error}")
-        })?;
+        file.persist(path.as_path())
+            .map_err(|e| format!("Could not publish saved file. {e}"))?;
     }
-    let updated_mtime = vfs.stat(path, false).ok().and_then(|meta| meta.modified);
-    Ok(updated_mtime)
+    version(vfs, path)
 }
 
 /// Opens the lightweight Quick Edit dialog for `path`.
 pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppModel>) {
+    show_at(vfs, path, sender, None);
+}
+
+fn show_at(
+    vfs: Arc<dyn Vfs>,
+    path: VPath,
+    sender: &ComponentSender<AppModel>,
+    mut focus: Option<(i32, i32, i32)>,
+) {
     let Some(window) = relm4::main_application().active_window() else {
         return;
     };
@@ -176,12 +199,34 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
     find_bar.append(&find_count);
     find_bar.append(&find_prev);
     find_bar.append(&find_next);
+    let replace_toggle = gtk::ToggleButton::with_label("Replace");
+    replace_toggle.set_tooltip_text(Some("Show replacement options · Ctrl+H"));
+    find_bar.append(&replace_toggle);
     find_bar.append(&find_close);
-    find_revealer.set_child(Some(&find_bar));
+    let search_rows = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    search_rows.append(&find_bar);
+    let replace_bar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    replace_bar.add_css_class("quick-edit-find-bar");
+    let replacement = gtk::Entry::new();
+    replacement.set_placeholder_text(Some("Replace with…"));
+    replacement.set_hexpand(true);
+    let replace = gtk::Button::with_label("Replace next");
+    let replace_all = gtk::Button::with_label("Replace all");
+    replace_bar.append(&replacement);
+    replace_bar.append(&replace);
+    replace_bar.append(&replace_all);
+    replace_toggle
+        .bind_property("active", &replace_bar, "visible")
+        .sync_create()
+        .build();
+    search_rows.append(&replace_bar);
+    find_revealer.set_child(Some(&search_rows));
     root.append(&find_revealer);
 
-    let text_view = gtk::TextView::new();
-    text_view.add_css_class("quick-edit-textview");
+    let text_view = preview::text::new_view("quick-edit-textview");
+    text_view.set_cursor_visible(true);
+    text_view.buffer().set_enable_undo(true);
+    tools::highlight(&text_view, path.clone());
     text_view.set_monospace(true);
     text_view.set_wrap_mode(gtk::WrapMode::None);
     text_view.set_top_margin(10);
@@ -199,6 +244,14 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
         .build();
     scroller.add_css_class("quick-edit-surface");
     root.append(&scroller);
+    tools::line_numbers(&text_view);
+    let external = gtk::Label::new(Some(
+        "File changed or disappeared on disk. Reload to review the latest version.",
+    ));
+    external.add_css_class("warning");
+    external.set_wrap(true);
+    external.set_visible(false);
+    root.append(&external);
 
     let status_bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     status_bar.add_css_class("quick-edit-status-bar");
@@ -214,13 +267,35 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
 
     view.set_content(Some(&root));
 
-    let mtime_state: Rc<Cell<Option<dualpane_core::Timestamp>>> = Rc::new(Cell::new(None));
+    let version_state: Rc<Cell<Option<Version>>> = Rc::new(Cell::new(None));
     let loaded = Rc::new(Cell::new(false));
     let dirty = Rc::new(Cell::new(false));
+    let revision = Rc::new(Cell::new(0_u64));
+    let saving = Rc::new(Cell::new(false));
+
+    let close_after_save = Rc::new(Cell::new(false));
+    let quit_after_close = Rc::new(Cell::new(false));
+    {
+        let quit = quit_after_close.clone();
+        let input = sender.input_sender().clone();
+        dialog.connect_closed(move |_| {
+            if quit.get() {
+                let _ = input.send(AppMsg::RequestClose);
+            }
+        });
+    }
+    tools::watch(
+        &dialog,
+        external.clone(),
+        vfs.clone(),
+        path.clone(),
+        version_state.clone(),
+        saving.clone(),
+    );
 
     enum EditorReply {
-        Loaded(Result<(String, Option<dualpane_core::Timestamp>), String>),
-        Saved(Result<Option<dualpane_core::Timestamp>, String>),
+        Loaded(Result<(String, Version), String>),
+        Saved(u64, Result<Version, String>),
     }
     let (tx, rx) = mpsc::channel::<EditorReply>();
 
@@ -230,17 +305,28 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
         let tx = tx.clone();
         let status = status.clone();
         let save_btn = save_btn.clone();
+        let reload_btn = reload_btn.downgrade();
+        let text_view = text_view.clone();
         move || {
+            let Some(reload_btn) = reload_btn.upgrade() else {
+                return;
+            };
+            reload_btn.set_sensitive(false);
+            text_view.set_editable(false);
             save_btn.set_sensitive(false);
             status.set_text("Loading file…");
             let vfs = Arc::clone(&vfs);
             let path = path.clone();
             let tx = tx.clone();
-            let _ = thread::Builder::new()
+            let reply = tx.clone();
+            if let Err(error) = thread::Builder::new()
                 .name("commander-editor-load".to_owned())
                 .spawn(move || {
                     let _ = tx.send(EditorReply::Loaded(load_editable_text(vfs.as_ref(), &path)));
-                });
+                })
+            {
+                let _ = reply.send(EditorReply::Loaded(Err(error.to_string())));
+            }
         }
     };
     trigger_load();
@@ -249,33 +335,49 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
         let vfs = Arc::clone(&vfs);
         let path = path.clone();
         let buffer = text_view.buffer();
-        let mtime_state = Rc::clone(&mtime_state);
-        let save_btn = save_btn.clone();
+        let version_state = Rc::clone(&version_state);
+        let save_btn = save_btn.downgrade();
         let status = status.clone();
         let tx = tx.clone();
+        let revision = Rc::clone(&revision);
+        let saving = Rc::clone(&saving);
+        let reload_btn = reload_btn.downgrade();
         move || {
+            // The button and Ctrl+S must serialize writes to the same file.
+            let (Some(save_btn), Some(reload_btn)) = (save_btn.upgrade(), reload_btn.upgrade())
+            else {
+                return;
+            };
+            if !save_btn.is_sensitive() || saving.replace(true) {
+                return;
+            }
+            reload_btn.set_sensitive(false);
+            let saved_revision = revision.get();
             let text = buffer
                 .text(&buffer.start_iter(), &buffer.end_iter(), true)
                 .to_string();
-            let expected = mtime_state.get();
+            let expected = version_state.get().expect("loaded editor");
             save_btn.set_sensitive(false);
             status.set_text("Saving…");
             let vfs = Arc::clone(&vfs);
             let path = path.clone();
             let tx = tx.clone();
-            let _ = thread::Builder::new()
+            let reply = tx.clone();
+            if let Err(error) = thread::Builder::new()
                 .name("commander-editor-save".to_owned())
                 .spawn(move || {
                     let result = save_editable_text(vfs.as_ref(), &path, expected, &text);
-                    let _ = tx.send(EditorReply::Saved(result));
-                });
+                    let _ = tx.send(EditorReply::Saved(saved_revision, result));
+                })
+            {
+                let _ = reply.send(EditorReply::Saved(saved_revision, Err(error.to_string())));
+            }
         }
     };
 
     let update_cursor_pos = {
-        let buffer = text_view.buffer();
         let cursor_pos = cursor_pos.clone();
-        move || {
+        move |buffer: &gtk::TextBuffer| {
             let iter = buffer.iter_at_mark(&buffer.get_insert());
             let line = iter.line() + 1;
             let col = iter.line_offset() + 1;
@@ -285,60 +387,40 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
     };
     {
         let update = update_cursor_pos.clone();
-        text_view
-            .buffer()
-            .connect_cursor_position_notify(move |_| update());
+        text_view.buffer().connect_cursor_position_notify(update);
     }
 
     let find_match = {
         let text_view = text_view.clone();
-        let find_entry = find_entry.clone();
+        let find_entry = find_entry.downgrade();
         let find_count = find_count.clone();
         Rc::new(move |forward: bool, advance: bool| {
+            let Some(find_entry) = find_entry.upgrade() else {
+                return;
+            };
             let query = find_entry.text().to_string();
             if query.is_empty() {
                 find_count.set_text("");
                 return;
             }
             let buffer = text_view.buffer();
-            let full = buffer
-                .text(&buffer.start_iter(), &buffer.end_iter(), true)
-                .to_string();
-            let needle = query.to_lowercase();
-            let hay = full.to_lowercase();
-            let mut offsets = Vec::new();
-            let mut search_from = 0;
-            while let Some(pos) = hay[search_from..].find(&needle) {
-                let byte_start = search_from + pos;
-                let char_start = full[..byte_start].chars().count();
-                let char_len = query.chars().count();
-                offsets.push((char_start, char_start + char_len));
-                search_from = byte_start + needle.len().max(1);
-            }
-            if offsets.is_empty() {
-                find_count.set_text("No matches");
-                return;
-            }
-            let cursor = buffer.iter_at_mark(&buffer.get_insert()).offset() as usize;
-            let chosen = if forward {
-                let target = if advance {
-                    offsets.iter().position(|(start, _)| *start > cursor)
-                } else {
-                    offsets.iter().position(|(start, _)| *start >= cursor)
+            let (start_off, end_off, index, count) =
+                match tools::find(&buffer, &query, forward, advance) {
+                    Ok(Some(range)) => range,
+                    Ok(None) => {
+                        find_count.set_text("No matches");
+                        return;
+                    }
+                    Err(message) => {
+                        find_count.set_text(message);
+                        return;
+                    }
                 };
-                target.unwrap_or(0)
-            } else {
-                offsets
-                    .iter()
-                    .rposition(|(_, end)| *end < cursor)
-                    .unwrap_or(offsets.len() - 1)
-            };
-            let (start_off, end_off) = offsets[chosen];
-            let mut start_iter = buffer.iter_at_offset(start_off as i32);
-            let end_iter = buffer.iter_at_offset(end_off as i32);
+            let mut start_iter = buffer.iter_at_offset(start_off);
+            let end_iter = buffer.iter_at_offset(end_off);
             buffer.select_range(&start_iter, &end_iter);
             text_view.scroll_to_iter(&mut start_iter, 0.15, false, 0.0, 0.5);
-            find_count.set_text(&format!("{} of {}", chosen + 1, offsets.len()));
+            find_count.set_text(&format!("{index} of {count}"));
         })
     };
 
@@ -370,8 +452,12 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
         find_entry.connect_activate(move |_| find_match(true, true));
     }
     {
-        let find_toggle = find_toggle.clone();
-        find_entry.connect_stop_search(move |_| find_toggle.set_active(false));
+        let find_toggle = find_toggle.downgrade();
+        find_entry.connect_stop_search(move |_| {
+            if let Some(toggle) = find_toggle.upgrade() {
+                toggle.set_active(false);
+            }
+        });
     }
     {
         let find_match = Rc::clone(&find_match);
@@ -391,9 +477,86 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
             });
         });
     }
+    for (button, all) in [(&replace, false), (&replace_all, true)] {
+        let find = find_match.clone();
+        let entry = find_entry.clone();
+        let replacement = replacement.clone();
+        let view = text_view.clone();
+        let status = status.clone();
+        button.connect_clicked(move |_| {
+            if !view.is_editable() {
+                return;
+            }
+            let n = match tools::replace(&view.buffer(), &entry.text(), &replacement.text(), all) {
+                Ok(n) => n,
+                Err(message) => {
+                    status.set_text(message);
+                    return;
+                }
+            };
+            find(true, false);
+            if n > 0 {
+                status.set_text(&format!("Replaced {n} · Ctrl+Z to undo"));
+            }
+        });
+    }
+    let replace = replace.downgrade();
+    replacement.connect_activate(move |_| {
+        if let Some(replace) = replace.upgrade() {
+            replace.emit_clicked();
+        }
+    });
     {
-        let reload = trigger_load;
-        reload_btn.connect_clicked(move |_| reload());
+        let dirty = dirty.clone();
+        let weak = dialog.downgrade();
+        reload_btn.connect_clicked(move |_| {
+            if dirty.get() {
+                let Some(parent) = weak.upgrade() else { return };
+                let reload = trigger_load.clone();
+                tools::confirm_discard(&parent, false, move |_| reload());
+            } else {
+                trigger_load();
+            }
+        });
+    }
+    {
+        let saving = saving.clone();
+        let close = close_after_save.clone();
+        let save = trigger_save.clone();
+        let quit = quit_after_close.clone();
+        let weak = dialog.downgrade();
+        let reload = reload_btn.downgrade();
+        let attempt = move |quitting: bool| {
+            let Some(dialog) = weak.upgrade() else { return };
+            if saving.get() {
+                close.set(true);
+                quit.set(quitting);
+                return;
+            }
+            if !reload.upgrade().is_some_and(|b| b.is_sensitive()) {
+                return;
+            }
+            let weak = dialog.downgrade();
+            let save = save.clone();
+            let close = close.clone();
+            let quit = quit.clone();
+            tools::confirm_discard(&dialog, true, move |commit| {
+                quit.set(quitting);
+                if commit {
+                    close.set(true);
+                    save();
+                } else if let Some(dialog) = weak.upgrade() {
+                    dialog.force_close();
+                }
+            });
+        };
+        let close = attempt.clone();
+        dialog.connect_close_attempt(move |_| close(false));
+        let actions = gio::SimpleActionGroup::new();
+        let quit = gio::SimpleAction::new("quit", None);
+        quit.connect_activate(move |_, _| attempt(true));
+        actions.add_action(&quit);
+        dialog.insert_action_group("editor", Some(&actions));
     }
     {
         let save = trigger_save.clone();
@@ -402,17 +565,23 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
     {
         let dirty = Rc::clone(&dirty);
         let loaded = Rc::clone(&loaded);
-        let save_btn = save_btn.clone();
+        let save_btn = save_btn.downgrade();
         let status = status.clone();
         let modified_pill = modified_pill.clone();
         let weak_dialog = dialog.downgrade();
         let base_title = base_title.clone();
+        let revision = Rc::clone(&revision);
+        let saving = Rc::clone(&saving);
         text_view.buffer().connect_changed(move |_| {
             if loaded.get() {
+                revision.set(revision.get().wrapping_add(1));
                 dirty.set(true);
-                save_btn.set_sensitive(true);
+                if let Some(save_btn) = save_btn.upgrade() {
+                    save_btn.set_sensitive(!saving.get());
+                }
                 modified_pill.set_visible(true);
                 if let Some(d) = weak_dialog.upgrade() {
+                    d.set_can_close(false);
                     d.set_title(&format!("● {base_title}"));
                 }
                 status.set_text("Unsaved changes · Ctrl+S to save");
@@ -434,8 +603,20 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
                     }
                     return glib::Propagation::Stop;
                 }
+                if matches!(key, gdk::Key::h | gdk::Key::H) {
+                    find_toggle.set_active(true);
+                    replace_toggle.set_active(true);
+                    if find_entry.text().is_empty() {
+                        find_entry.grab_focus();
+                    } else {
+                        replacement.grab_focus();
+                    }
+                    return glib::Propagation::Stop;
+                }
                 if matches!(key, gdk::Key::f | gdk::Key::F) {
                     find_toggle.set_active(true);
+                    find_entry.grab_focus();
+                    find_entry.select_region(0, -1);
                     return glib::Propagation::Stop;
                 }
             }
@@ -444,9 +625,7 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
                     find_toggle.set_active(false);
                     return glib::Propagation::Stop;
                 }
-                if !dirty_key.get()
-                    && let Some(win) = weak_dialog.upgrade()
-                {
+                if let Some(win) = weak_dialog.upgrade() {
                     win.close();
                     return glib::Propagation::Stop;
                 }
@@ -464,34 +643,71 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
             return glib::ControlFlow::Break;
         };
         while let Ok(reply) = rx.try_recv() {
+            reload_btn.set_sensitive(true);
+            saving.set(false);
             match reply {
                 EditorReply::Loaded(Ok((text, mtime))) => {
                     loaded.set(false);
-                    text_view.buffer().set_text(&text);
+                    let buffer = text_view.buffer();
+                    buffer.begin_irreversible_action();
+                    buffer.set_text(&text);
+                    buffer.end_irreversible_action();
+                    dlg.set_can_close(true);
+                    external.set_visible(false);
+                    if let Some((line, col, len)) = focus.take()
+                        && let Some(mut start) = buffer.iter_at_line(line)
+                    {
+                        let mut limit = start;
+                        if !limit.ends_line() {
+                            limit.forward_to_line_end();
+                        }
+                        start.forward_chars(col.clamp(0, limit.offset() - start.offset()));
+                        let mut end = start;
+                        end.forward_chars(len);
+                        buffer.select_range(&start, &end);
+                        text_view.scroll_to_mark(&buffer.get_insert(), 0.15, true, 0.0, 0.4);
+                    }
                     text_view.set_editable(true);
-                    mtime_state.set(mtime);
+                    version_state.set(Some(mtime));
                     loaded.set(true);
                     dirty.set(false);
                     save_btn.set_sensitive(false);
                     modified_pill.set_visible(false);
                     dlg.set_title(&base_title);
                     status.set_text("Ready · Ctrl+S to save · Ctrl+F to find");
-                    update_cursor_pos();
+                    update_cursor_pos(&buffer);
                     text_view.grab_focus();
                 }
                 EditorReply::Loaded(Err(error)) => {
+                    text_view.set_editable(loaded.get());
+                    save_btn.set_sensitive(dirty.get());
                     status.set_text(&error);
                 }
-                EditorReply::Saved(Ok(new_mtime)) => {
-                    mtime_state.set(new_mtime);
-                    dirty.set(false);
-                    save_btn.set_sensitive(false);
-                    modified_pill.set_visible(false);
-                    dlg.set_title(&base_title);
-                    status.set_text(&format!("Saved {path_display}"));
+                EditorReply::Saved(saved_revision, Ok(new_mtime)) => {
+                    version_state.set(Some(new_mtime));
+                    external.set_visible(false);
+                    let close = close_after_save.replace(false);
+                    if revision.get() == saved_revision {
+                        dirty.set(false);
+                        save_btn.set_sensitive(false);
+                        modified_pill.set_visible(false);
+                        dlg.set_title(&base_title);
+                        status.set_text(&format!("Saved {path_display}"));
+                        dlg.set_can_close(true);
+                        if close {
+                            dlg.close();
+                        }
+                    } else {
+                        quit_after_close.set(false);
+                        save_btn.set_sensitive(true);
+                        status.set_text("Unsaved changes · Ctrl+S to save");
+                    }
                     let _ = app_input.send(AppMsg::RefreshActive);
+                    let _ = app_input.send(AppMsg::RefreshSearch);
                 }
-                EditorReply::Saved(Err(error)) => {
+                EditorReply::Saved(_, Err(error)) => {
+                    close_after_save.set(false);
+                    quit_after_close.set(false);
                     save_btn.set_sensitive(true);
                     status.set_text(&error);
                 }
@@ -501,6 +717,98 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, path: VPath, sender: &ComponentSender<AppM
     });
 
     dialog.present(Some(&window));
+}
+
+/// Search results open in place. Never edit a transient archive extraction,
+/// or feed an oversized file to the editable buffer.
+pub(super) fn open_match(
+    model: &AppModel,
+    hit: &SearchHit,
+    focus: (i32, i32, i32),
+    sender: &ComponentSender<AppModel>,
+) {
+    let path = hit.path.clone();
+    let vfs = model.vfs.clone();
+    if hit.size <= MAX_EDIT_BYTES && !model.is_archive_browse_path(&path) {
+        show_at(vfs, path, sender, Some(focus));
+        return;
+    }
+    let Some(parent) = relm4::main_application().active_window() else {
+        return;
+    };
+    let (line, col, len) = focus;
+    let (dialog, view) = dialogs::utility_dialog(
+        &format!("Line {} · Read only", line + 1),
+        820,
+        540,
+        "quick-edit-dialog",
+    );
+    let text = preview::text::new_view("quick-edit-textview");
+    text.set_wrap_mode(gtk::WrapMode::WordChar);
+    text.set_left_margin(12);
+    text.set_top_margin(10);
+    text.buffer().set_text("Reading match…");
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&text)
+        .vexpand(true)
+        .build();
+    view.set_content(Some(&scroll));
+    dialog.present(Some(&parent));
+    let cancel = CancelToken::new();
+    let stop = cancel.clone();
+    dialog.connect_closed(move |_| stop.cancel());
+    power_tools::background(
+        cancel.clone(),
+        move || {
+            let mut bytes = Vec::new();
+            let mut reader = vfs
+                .open_read(&path)
+                .map_err(|e| e.to_string())?
+                .take(MAX_CONTENT_BYTES);
+            let mut chunk = vec![0u8; 65536];
+            loop {
+                cancel.check().map_err(|_| "Cancelled".to_string())?;
+                let n = reader.read(&mut chunk).map_err(|e| e.to_string())?;
+                if n == 0 {
+                    break;
+                }
+                bytes.extend_from_slice(&chunk[..n]);
+            }
+            let source = String::from_utf8_lossy(&bytes);
+            let start = source
+                .split_inclusive('\n')
+                .take(line as usize)
+                .map(str::len)
+                .sum::<usize>();
+            let at = start
+                + source[start..]
+                    .char_indices()
+                    .nth(col as usize)
+                    .map_or(0, |(i, _)| i);
+            let before = source[..at]
+                .char_indices()
+                .rev()
+                .nth(4095)
+                .map_or(0, |(i, _)| i);
+            let excerpt = source[before..]
+                .chars()
+                .take(16384)
+                .collect::<String>()
+                .replace('\0', "�");
+            Ok((excerpt, source[before..at].chars().count() as i32))
+        },
+        move |result| match result {
+            Ok((content, start)) => {
+                let buffer = text.buffer();
+                buffer.set_text(&content);
+                let a = buffer.iter_at_offset(start);
+                let b = buffer.iter_at_offset((start + len).min(buffer.char_count()));
+                buffer.select_range(&a, &b);
+                text.scroll_to_mark(&buffer.get_insert(), 0.15, true, 0.0, 0.4);
+            }
+            Err(error) => text.buffer().set_text(&error),
+        },
+    );
 }
 
 #[cfg(test)]
@@ -519,13 +827,16 @@ mod tests {
 
         let updated = save_editable_text(&LocalFs, &vpath, mtime, "key = 2\n").unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), "key = 2\n");
-        assert!(updated.is_some());
+        assert_eq!(updated.size, 8);
 
         // Stale mtime is rejected cleanly.
-        let stale = Some(dualpane_core::Timestamp {
-            seconds: 1,
-            nanoseconds: 0,
-        });
+        let stale = Version {
+            modified: Some(dualpane_core::Timestamp {
+                seconds: 1,
+                nanoseconds: 0,
+            }),
+            ..updated
+        };
         assert!(save_editable_text(&LocalFs, &vpath, stale, "key = 3\n").is_err());
         assert_eq!(fs::read_to_string(&file).unwrap(), "key = 2\n");
     }

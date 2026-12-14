@@ -241,8 +241,10 @@ impl AppModel {
         {
             column.error = None;
             column.loading = true;
+            state.miller_revision = state.miller_revision.wrapping_add(1);
         }
         if &state.active().path == path || state.current_directory() == path {
+            state.listing_error = None;
             state.error = None;
             state.loading = true;
         }
@@ -304,12 +306,16 @@ impl AppModel {
             {
                 column.loading = false;
                 column.error = Some(message.to_owned());
+                state.miller_revision = state.miller_revision.wrapping_add(1);
                 shown = true;
             }
             if state.active().path == reopen.path || state.current_directory() == &reopen.path {
-                // Notices with the same text collapse, so these share one.
                 state.loading = false;
-                state.error = Some(message.to_owned());
+                // The connection dialog can close while the folder is still
+                // unavailable. Keep its recovery actions beside the affected path.
+                if state.active().path == reopen.path {
+                    state.listing_error = Some(message.to_owned());
+                }
                 shown = true;
             }
         }
@@ -349,7 +355,6 @@ impl AppModel {
             }
             Err(error) => {
                 self.push_operation_log(format!("Could not connect to {}: {error}", request.uri));
-                // Identical to the connection notice, which suppresses this duplicate.
                 self.leave_reopen(&request, &connection_failure(&error));
                 show_remote_error(pane, request.tab, request.uri.clone(), error, sender);
             }
@@ -597,8 +602,9 @@ mod tests {
         let shown = |app: &relm4::Controller<AppModel>| {
             app.model().pane(PaneId::Left).active().path.clone()
         };
-        let error =
-            |app: &relm4::Controller<AppModel>| app.model().pane(PaneId::Left).error.clone();
+        let error = |app: &relm4::Controller<AppModel>| {
+            app.model().pane(PaneId::Left).listing_error.clone()
+        };
         let uri = "sftp://files.example/projects".to_owned();
         let old_root = fixture.path().join("old-mount");
         let gone = VPath::from(old_root.join("reports"));
@@ -631,6 +637,9 @@ mod tests {
             app.model().remote_reconnected[0].as_deref(),
             Some(uri.as_str())
         );
+
+        assert!(app.model().pane(PaneId::Left).error.is_none());
+        assert!(button(&app.widgets().panes[0].root, "Try Again").is_some());
 
         // Retrying the folder does not reconnect again until a listing succeeds.
         let serial = app.model().remote_serial;
@@ -760,7 +769,10 @@ mod tests {
         wait(|| {
             let model = app.model();
             let right = model.pane(PaneId::Right);
-            !right.loading && right.error.is_none() && right.active().listing.is_some()
+            !right.loading
+                && right.error.is_none()
+                && right.listing_error.is_none()
+                && right.active().listing.is_some()
         });
         assert!(error(&app).is_none());
         assert_eq!(

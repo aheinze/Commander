@@ -244,6 +244,7 @@ impl AppModel {
             right: self.archive_mounts.session(self.panes[1].to_session()),
             keymap_profile: self.keymap.profile(),
             sidebar_visible: self.sidebar_visible,
+            sidebar_width: self.sidebar_width,
             collapsed_sidebar_groups: self.collapsed_sidebar_groups.clone(),
             preview_visible: self.preview_visible,
             preview_floating: self.preview_floating,
@@ -255,6 +256,10 @@ impl AppModel {
                 .collect(),
             bookmark_labels: self.bookmark_labels.clone(),
             favorite_groups: self.favorite_groups.clone(),
+            folder_visits: self.folder_visits.clone(),
+            searches: self.searches.clone(),
+            sync_profiles: self.sync_profiles.clone(),
+            rename_presets: self.rename_presets.clone(),
             recent: self.recent.iter().map(VPath::to_storage_string).collect(),
             window_width: self.window_width,
             window_height: self.window_height,
@@ -271,6 +276,7 @@ impl AppModel {
             parallel_transfers: self.parallel_transfers,
             custom_tools: self.custom_tools.clone(),
             tags: self.tags.clone(),
+            compact_rows: self.compact_rows,
             list_columns: self.list_columns.clone(),
         });
     }

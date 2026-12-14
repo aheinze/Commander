@@ -27,15 +27,22 @@ nested folders visible as you explore.
 Type to filter a folder, use the command palette to find an action, and work through
 selections with familiar shortcuts. Choose the Classic or Modern keymap, then make
 it your own in Settings with searchable commands, shortcut capture, and conflict
-handling. Search names, paths, and file contents beyond the current folder, then
-select results to copy, move, rename, or trash them directly. Open results or reveal
-them in their containing folders.
+handling. Press **Ctrl+K** to jump to a recent folder. Folders you visit often
+rise in the list. Use **Ctrl+P** to search under the current folder, turn on
+**Wildcards** for patterns like `*.rs`, or search file contents with **Ctrl+Shift+F**.
+Open a highlighted content match to jump to its line. Save searches with their
+filters or rerun a recent query in the active folder. Select files across
+folders to copy, move, rename, or trash them directly.
 
 ### Bring the terminal to your files
 
 Click the console icon at the right of a file panel's status bar to open a terminal
 in that folder. The embedded terminal supports multiple sessions, so you can keep a
-shell alongside each task. Hiding the terminal panel keeps those sessions running.
+shell alongside each task. Press **Ctrl+Shift+F** in the terminal to search its
+scrollback. In a local shell, drop files to insert their quoted paths or Ctrl+click
+a path in the output to reveal it. On Linux, enable **Follow shell folder in active
+pane** in the terminal options to browse alongside your shell. Hiding the terminal
+panel keeps its sessions running.
 
 ### See what is inside before opening it
 
@@ -51,9 +58,13 @@ background as you browse.
 
 ### Know what your file operations are doing
 
+Press **Ctrl+Shift+D** to [compare and sync two folders](docs/REFERENCE.md#compare-and-sync-folders).
+Review differences side by side, exclude paths, and check just the files and
+folders you want to sync. The space estimate updates as you select changes.
+Save a profile to compare the same folders again.
+
 Track transfers in the activity strip, pause or cancel work, and inspect or retry
-failed jobs. Regular-file copies are verified before publication, and folder
-synchronization presents its planned changes for review before you apply them.
+failed jobs. Regular-file copies are verified before publication.
 Low-space pauses explain what is needed and offer a free-space recheck. After a
 restart, Recovery lets you review and retry unfinished copies and moves while
 reusing verified completed files. Undo history and recovery records help you
@@ -70,9 +81,12 @@ Settings also includes an About page with version information, release notes,
 update checks, verified downloads from signed releases, and copyable details for
 troubleshooting.
 
-Preview batch renames before applying them, find duplicate files by content, compare
-files side by side, and manage archive contents directly in your file panels. There is more
-built in: archive browsing, creation and extraction, password-protected ZIP and 7z
+Quick Edit includes line numbers, syntax highlighting, find and replace, and
+warnings about external changes. Preview duplicates and choose copies to keep
+by age or folder before moving extras to Trash. In [Batch Rename](docs/REFERENCE.md#batch-rename-preview),
+chain steps, insert metadata, adjust numbering by reordering files, and save
+presets. You can also compare files side by side and manage archives in your panels.
+Commander supports archive browsing, creation and extraction, password-protected ZIP and 7z
 archives, SHA-256 checksums, image conversion, PDF tools, and file tags. Reach
 network folders through GVfs-backed connections such as SFTP, SMB, FTP, and WebDAV, with the
 corresponding GVfs backends and the GVfs FUSE bridge (`gvfs-fuse`) installed.
@@ -126,7 +140,10 @@ them, or press **F1** for the searchable shortcut reference.
 | Switch file panes | Tab |
 | Find a command | Ctrl+Shift+P |
 | Filter the current folder | Ctrl+F |
-| Search file contents | Ctrl+Shift+F |
+| Jump to a recent folder | Ctrl+K |
+| Search names and paths recursively | Ctrl+P |
+| Search file contents | Ctrl+Shift+F in a file pane |
+| Find in terminal scrollback | Ctrl+Shift+F in the terminal |
 | Preview a file | Space |
 | Rename | F2 |
 | Copy / move to the other pane | F5 / F6 |

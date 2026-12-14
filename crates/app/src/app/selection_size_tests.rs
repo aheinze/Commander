@@ -196,15 +196,21 @@ fn gtk_selection_totals_update_in_every_view() {
         assert!(model.select_item(1, true)); // a (folders first)
         wait_status(&app, "1 selected · 4 B");
         assert!(model.select_item(2, false)); // add b
-        wait_status(&app, "2 selected · 10 B");
+        wait_status(&app, "2 marked · 10 B");
         assert!(model.unselect_item(1));
-        wait_status(&app, "1 selected · 6 B");
+        wait_status(&app, "1 marked · 6 B");
         assert!(model.unselect_all());
-        wait_status(&app, "0 selected");
+        wait_until(|| {
+            let status = app.widgets().panes[0].status.text();
+            status == "3 items" || status.starts_with("3 items · Focus on ")
+        });
         app.emit(AppMsg::SelectAllActive);
-        wait_status(&app, "3 selected · 20 B");
+        wait_status(&app, "3 marked · 20 B");
         app.emit(AppMsg::ClearSelectionActive);
-        wait_status(&app, "0 selected");
+        wait_until(|| {
+            let status = app.widgets().panes[0].status.text();
+            status == "3 items" || status.starts_with("3 items · Focus on ")
+        });
     }
     app.emit(AppMsg::MillerOpen(PaneId::Left, 0, 0));
     wait_until(|| {
@@ -220,7 +226,8 @@ fn gtk_selection_totals_update_in_every_view() {
             path: VPath::from(dir.path().join("a")),
             kind: EntryKind::File,
             size: 0,
-            content_match: false,
+            path_match: None,
+            content_match: None,
         }],
         pane: PaneId::Left,
         destination: VPath::from(dir.path()),
@@ -242,7 +249,7 @@ fn gtk_selection_totals_update_in_every_view() {
         PaneId::Left,
         VPath::from(dir.path().join("folder/nested")),
     ));
-    wait_status(&app, "0 selected");
+    wait_status(&app, "1 item · Focus on content");
     let right_listing = app
         .model()
         .pane(PaneId::Right)
@@ -265,7 +272,7 @@ fn gtk_selection_totals_update_in_every_view() {
         app.widgets().panes[0]
             .status
             .label()
-            .ends_with("0 selected")
+            .ends_with("1 item · Focus on content")
     );
     app.widget().close();
 }

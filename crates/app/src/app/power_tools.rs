@@ -12,6 +12,7 @@ pub(super) fn text_table(store: &gio::ListStore, titles: &[&str]) -> gtk::Column
     let is_group_table = titles.first().is_some_and(|t| *t == "Group");
     for (index, title) in titles.iter().enumerate() {
         let is_code_col = matches!(*title, "Left contents" | "Right contents");
+        let duplicate_path = is_group_table && *title == "File path";
         let is_gutter_col = matches!(*title, "Group" | "Left line" | "Right line");
         let is_right_aligned = matches!(*title, "Group" | "Left line" | "Right line" | "Size");
         let factory = gtk::SignalListItemFactory::new();
@@ -23,6 +24,13 @@ pub(super) fn text_table(store: &gio::ListStore, titles: &[&str]) -> gtk::Column
                 label.set_ellipsize(gtk::pango::EllipsizeMode::None);
             } else {
                 label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            }
+            if duplicate_path {
+                // Leave enough room to distinguish copies in neighboring folders.
+                label.set_wrap(true);
+                label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                label.set_lines(2);
+                label.set_width_chars(1);
             }
             label.add_css_class("power-tools-cell");
             if is_gutter_col {
@@ -86,8 +94,11 @@ pub(super) fn text_table(store: &gio::ListStore, titles: &[&str]) -> gtk::Column
         let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
         column.set_resizable(true);
         let width = match *title {
-            "Group" | "Left line" | "Right line" => Some(64),
+            "Group" => Some(60),
+            "Left line" | "Right line" => Some(64),
+            "Size" if is_group_table => Some(78),
             "Size" => Some(92),
+            "Modified" => Some(142),
             "Difference" => Some(84),
             "Status" | "Pending change" => Some(120),
             _ => None,
@@ -203,310 +214,8 @@ pub(super) fn background<T: Send + 'static>(
     });
 }
 
-pub(super) fn duplicates(vfs: Arc<dyn Vfs>, folder: VPath, input: relm4::Sender<AppMsg>) {
-    let Some(parent) = relm4::main_application().active_window() else {
-        return;
-    };
-    let (dialog, view) =
-        dialogs::utility_dialog("Find Duplicate Files", 860, 620, "duplicates-dialog");
-    let (root, actions) = layout(&view);
-    let feedback = notifications::Feedback::default();
-
-    let controls_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    controls_card.add_css_class("dialog-card");
-
-    let location_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let location = gtk::Entry::new();
-    location.set_text(&folder.to_string());
-    location.set_hexpand(true);
-    let browse = gtk::Button::from_icon_name("commander-folder-open-symbolic");
-    browse.add_css_class("flat");
-    browse.add_css_class("disk-usage-up");
-    browse.set_tooltip_text(Some("Choose folder…"));
-    {
-        let location = location.clone();
-        let parent_weak = parent.downgrade();
-        browse.connect_clicked(move |_| {
-            let Some(window) = parent_weak.upgrade() else {
-                return;
-            };
-            let picker = gtk::FileDialog::builder()
-                .title("Choose Folder to Scan")
-                .build();
-            let current = std::path::PathBuf::from(location.text().as_str());
-            if current.is_dir() {
-                picker.set_initial_folder(Some(&gio::File::for_path(&current)));
-            }
-            let location = location.clone();
-            picker.select_folder(Some(&window), gio::Cancellable::NONE, move |res| {
-                if let Ok(file) = res
-                    && let Some(path) = file.path()
-                {
-                    location.set_text(&path.display().to_string());
-                }
-            });
-        });
-    }
-    location_row.append(&location);
-    location_row.append(&browse);
-    controls_card.append(&field("Folder", &location_row));
-
-    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let hidden = gtk::CheckButton::with_label("Include hidden files and folders");
-    hidden.set_hexpand(true);
-    toolbar.append(&hidden);
-    let spinner = gtk::Spinner::new();
-    spinner.set_visible(false);
-    toolbar.append(&spinner);
-    let scan = button("Scan folder");
-    scan.add_css_class("suggested-action");
-    dialog.set_default_widget(Some(&scan));
-    toolbar.append(&scan);
-    let stop = button("Stop");
-    stop.set_sensitive(false);
-    stop.set_visible(false);
-    toolbar.append(&stop);
-    controls_card.append(&toolbar);
-    root.append(&controls_card);
-
-    let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-    let table = text_table(&store, &["Group", "Size", "File path"]);
-    let selection = gtk::SingleSelection::new(Some(store.clone()));
-    selection.set_autoselect(false);
-    table.set_model(Some(&selection));
-    root.append(&table_scroll(&table, "File results"));
-    let status = summary(Some(
-        "Scan compares file contents using SHA-256. Links are excluded. No files are deleted automatically.",
-    ));
-    status.set_xalign(0.0);
-    status.set_wrap(true);
-    root.append(&status);
-
-    let trash_btn = button("Move to Trash");
-    trash_btn.add_css_class("destructive-action");
-    trash_btn.set_sensitive(false);
-    let reveal = button("Show folder");
-    reveal.set_sensitive(false);
-    let close = button("Close");
-    actions.prepend(&trash_btn);
-    actions.append(&reveal);
-    actions.append(&close);
-
-    let paths = Rc::new(RefCell::new(Vec::<(VPath, u64)>::new()));
-    let cancel = Rc::new(RefCell::new(CancelToken::new()));
-    let closed = Rc::new(Cell::new(false));
-    {
-        let cancel = cancel.clone();
-        let status = status.clone();
-        stop.connect_clicked(move |_| {
-            status.set_text("Stopping scan…");
-            cancel.borrow().cancel();
-        });
-    }
-    {
-        let dialog_weak = dialog.downgrade();
-        close.connect_clicked(move |_| {
-            if let Some(dialog) = dialog_weak.upgrade() {
-                dialog.close();
-            }
-        });
-    }
-    {
-        let cancel = cancel.clone();
-        let closed = closed.clone();
-        dialog.connect_closed(move |_| {
-            closed.set(true);
-            cancel.borrow().cancel();
-        });
-    }
-    {
-        let reveal = reveal.clone();
-        let trash_btn = trash_btn.clone();
-        selection.connect_selected_notify(move |s| {
-            let has = s.selected() != gtk::INVALID_LIST_POSITION;
-            reveal.set_sensitive(has);
-            trash_btn.set_sensitive(has);
-        });
-    }
-    {
-        let selection = selection.clone();
-        let paths = paths.clone();
-        let input = input.clone();
-        reveal.connect_clicked(move |_| {
-            if let Some((path, _)) = paths.borrow().get(selection.selected() as usize)
-                && let Some(parent) = path.parent()
-            {
-                let _ = input.send(AppMsg::NavigateActive(parent));
-            }
-        });
-    }
-    {
-        let paths = paths.clone();
-        let input = input.clone();
-        table.connect_activate(move |_, pos| {
-            if let Some((path, _)) = paths.borrow().get(pos as usize)
-                && let Some(parent) = path.parent()
-            {
-                let _ = input.send(AppMsg::NavigateActive(parent));
-            }
-        });
-    }
-    {
-        let selection = selection.clone();
-        let paths = paths.clone();
-        let store = store.clone();
-        let input = input.clone();
-        let dialog_weak = dialog.downgrade();
-        trash_btn.connect_clicked(move |_| {
-            let pos = selection.selected();
-            if pos == gtk::INVALID_LIST_POSITION {
-                return;
-            }
-            let Some((path, size)) = paths.borrow().get(pos as usize).cloned() else {
-                return;
-            };
-            let confirm = AlertSheet::new(
-                Some("Move Duplicate to Trash?"),
-                Some("The selected duplicate file will be moved to Trash."),
-            );
-            confirm.set_extra_child(Some(&dialogs::build_item_list_card(&[path.to_string()], 1)));
-            confirm.add_response("cancel", "Cancel");
-            confirm.add_response("trash", "Move to Trash");
-            confirm.set_close_response("cancel");
-            confirm.set_default_response(Some("cancel"));
-            confirm.set_response_appearance("trash", adw::ResponseAppearance::Destructive);
-            let paths = paths.clone();
-            let store = store.clone();
-            let input = input.clone();
-            confirm.connect_response(Some("trash"), move |_, _| {
-                let destination = path.parent().unwrap_or_else(|| path.clone());
-                let _ = input.send(AppMsg::SearchAction(search_actions::Request {
-                    command: CommandId::Trash,
-                    hits: vec![SearchHit {
-                        path: path.clone(),
-                        kind: EntryKind::File,
-                        size,
-                        content_match: false,
-                    }],
-                    pane: PaneId::Left,
-                    destination,
-                }));
-                if (pos as usize) < paths.borrow().len() {
-                    paths.borrow_mut().remove(pos as usize);
-                    store.remove(pos);
-                }
-            });
-            confirm.present(dialog_weak.upgrade().as_ref());
-        });
-    }
-    dialogs::focus_dialog_entry(&location, None);
-    scan.connect_clicked(move |scan| {
-        let folder = VPath::from(location.text().as_str());
-        if !folder.as_path().is_absolute() {
-            location.add_css_class("error");
-            feedback.error("Enter an absolute folder path.");
-            return;
-        }
-        location.remove_css_class("error");
-        feedback.clear();
-        store.remove_all();
-        paths.borrow_mut().clear();
-        scan.set_sensitive(false);
-        stop.set_sensitive(true);
-        stop.set_visible(true);
-        spinner.set_visible(true);
-        spinner.start();
-        location.set_sensitive(false);
-        browse.set_sensitive(false);
-        hidden.set_sensitive(false);
-        status.set_text("Scanning folders and comparing contents…");
-        let token = CancelToken::new();
-        *cancel.borrow_mut() = token.clone();
-        let work_token = token.clone();
-        let cancelled_check = token.clone();
-        let vfs = vfs.clone();
-        let include_hidden = hidden.is_active();
-        let store = store.clone();
-        let paths = paths.clone();
-        let status = status.clone();
-        let scan = scan.clone();
-        let stop = stop.clone();
-        let spinner = spinner.clone();
-        let closed = closed.clone();
-        let feedback = feedback.clone();
-        let location = location.clone();
-        let browse = browse.clone();
-        let hidden = hidden.clone();
-        background(
-            token,
-            move || {
-                crate::features::duplicates::find(
-                    vfs.as_ref(),
-                    &folder,
-                    include_hidden,
-                    &work_token,
-                )
-            },
-            move |result| {
-                if closed.get() {
-                    return;
-                }
-                scan.set_sensitive(true);
-                stop.set_sensitive(false);
-                stop.set_visible(false);
-                spinner.stop();
-                spinner.set_visible(false);
-                location.set_sensitive(true);
-                browse.set_sensitive(true);
-                hidden.set_sensitive(true);
-                match result {
-                    Ok(result) => {
-                        let summary = format!(
-                            "Groups: {} · Files scanned: {} · Reclaimable: {} · Skipped: {}{}",
-                            result.groups.len(),
-                            result.scanned,
-                            format_size(result.reclaimable(), EntryKind::File),
-                            result.skipped,
-                            if result.groups.is_empty() {
-                                " · No duplicates found in scanned files"
-                            } else {
-                                ""
-                            }
-                        );
-                        status.set_text(&summary);
-                        if result.warnings.is_empty() {
-                            status.set_tooltip_text(None);
-                        } else {
-                            status.set_tooltip_text(Some(&result.warnings.join("\n")));
-                        }
-                        for (index, group) in result.groups.iter().enumerate() {
-                            let size_text = format_size(group.size, EntryKind::File);
-                            for path in &group.paths {
-                                store.append(&glib::BoxedAnyObject::new(vec![
-                                    format!("#{}", index + 1),
-                                    size_text.clone(),
-                                    path.to_string(),
-                                ]));
-                                paths.borrow_mut().push((path.clone(), group.size));
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        if cancelled_check.is_cancelled() {
-                            status.set_text("Scan cancelled.");
-                        } else {
-                            status.set_text(
-                                "No results available. Adjust the options and try again.",
-                            );
-                            feedback.error(&error);
-                        }
-                    }
-                }
-            },
-        );
-    });
-    dialog.present(Some(&parent));
-}
+mod duplicate_view;
+pub(super) use duplicate_view::duplicates;
 
 pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
     let Some(parent) = relm4::main_application().active_window() else {
@@ -527,6 +236,9 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
     paths_col.append(&field("Left file", &left_path));
     let right_path = gtk::Entry::new();
     right_path.set_text(&right.to_string());
+    // Folder review passes native paths. A lossy name displayed by GTK can
+    // also be the literal name of a different file on the same filesystem.
+    let originals = Rc::new(RefCell::new([left, right]));
     paths_col.append(&field("Right file", &right_path));
 
     let swap = gtk::Button::with_label("⇄");
@@ -696,7 +408,9 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
         let left_path = left_path.clone();
         let right_path = right_path.clone();
         let run = run.clone();
+        let originals = originals.clone();
         swap.connect_clicked(move |_| {
+            originals.borrow_mut().swap(0, 1);
             let l = left_path.text().to_string();
             let r = right_path.text().to_string();
             left_path.set_text(&r);
@@ -718,8 +432,17 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
         let table = table.clone();
         let hunk_counter = hunk_counter.clone();
         run.connect_clicked(move |run| {
-            let left = VPath::from(left_path.text().as_str());
-            let right = VPath::from(right_path.text().as_str());
+            let path = |entry: &gtk::Entry, index: usize| {
+                let text = entry.text();
+                let original = &originals.borrow()[index];
+                if text.as_str() == original.to_string() {
+                    original.clone()
+                } else {
+                    VPath::from(text.as_str())
+                }
+            };
+            let left = path(&left_path, 0);
+            let right = path(&right_path, 1);
             for (path, entry) in [(&left, &left_path), (&right, &right_path)] {
                 if !path.as_path().is_absolute() {
                     entry.add_css_class("error");

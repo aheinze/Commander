@@ -215,8 +215,10 @@ impl AppModel {
         }
         if settings.clear_recent || !self.workflow.remember_recent {
             self.recent.clear();
+            self.searches.recent.clear();
+            self.remember_search_generation = None;
         }
-        self.recent.truncate(self.workflow.recent_limit as usize);
+        self.trim_recent();
         apply_appearance(self.appearance);
         apply_color_theme(self.color_theme, self.appearance);
         if sort_changed {
@@ -226,9 +228,7 @@ impl AppModel {
             }
         }
         if inspector_changed {
-            self.preview_state.cancel();
-            self.preview_state.path = None;
-            self.preview_state.content = None;
+            self.preview_state.clear();
             self.folder_measure.reset();
             self.inspector_git.reset();
             self.start_preview(sender);

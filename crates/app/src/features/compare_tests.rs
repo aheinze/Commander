@@ -385,3 +385,245 @@ fn mirror_cannot_trash_a_folder_containing_excluded_recovery_backups() {
         b"recoverable original"
     );
 }
+
+#[test]
+fn mirror_rechecks_missing_source_before_trash() {
+    let (f, left, right) = folders();
+    write(&left, "first", "one");
+    write(&right, "late", "old destination");
+    let p = plan(&left, &right, true, true);
+    let vfs = Arc::new(FaultFs::new(
+        left.join_name("unused".as_ref()),
+        f.path().join("trash"),
+    ));
+    let engine = OperationEngine::new(vfs.clone()).with_journal_directory(f.path().join("jobs"));
+    let result = execute_sync_plan(vfs.as_ref(), &engine, &p, &CancelToken::new(), |done, _| {
+        if done == 1 {
+            write(&left, "late", "new source")
+        }
+    });
+    assert!(
+        result.is_err() && right.as_path().join("late").exists(),
+        "result {result:?}, destination exists = {}",
+        right.as_path().join("late").exists()
+    );
+}
+
+#[test]
+fn sync_reports_insufficient_space_without_waiting_for_external_cancellation() {
+    let (f, left, right) = folders();
+    write(&left, "first", "one");
+    let p = plan(&left, &right, false, true);
+    let mut faults = FaultFs::new(left.join_name("unused".as_ref()), f.path().join("trash"));
+    faults.available_bytes = Some(Arc::new(std::sync::atomic::AtomicU64::new(0)));
+    let vfs = Arc::new(faults);
+    let engine = OperationEngine::new(vfs.clone()).with_journal_directory(f.path().join("jobs"));
+    let cancel = CancelToken::new();
+    let timeout = cancel.clone();
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if rx.recv_timeout(Duration::from_secs(2)).is_err() {
+            timeout.cancel();
+        }
+    });
+    let result = execute_sync_plan(vfs.as_ref(), &engine, &p, &cancel, |_, _| {});
+    let _ = tx.send(());
+    watchdog.join().unwrap();
+    assert!(!cancel.is_cancelled(), "sync needed external cancellation");
+    let error = result.unwrap_err();
+    assert!(
+        error.contains("Insufficient space") && error.contains("3 bytes, 0 available"),
+        "{error}"
+    );
+    assert!(!right.as_path().join("first").exists());
+}
+
+fn review(left: &VPath, right: &VPath, patterns: &str, mirror: bool) -> Review {
+    let exclusions = Exclusions::parse(patterns).unwrap();
+    let entries = compare_filtered(
+        &LocalFs,
+        left,
+        right,
+        true,
+        &exclusions,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    Review::new(
+        left.clone(),
+        right.clone(),
+        entries,
+        SyncDirection::LeftToRight,
+        mirror,
+        true,
+        exclusions,
+    )
+    .unwrap()
+}
+
+fn index(review: &Review, name: &str) -> usize {
+    review
+        .snapshot()
+        .entries
+        .iter()
+        .position(|e| e.relative_path == Path::new(name))
+        .unwrap()
+}
+
+#[test]
+fn selective_sync_filters_keep_dependencies_and_skip_conflicting_trees() {
+    let (fixture, left, right) = folders();
+    write(&left, "new/a", "abc");
+    write(&left, "new/b", "two");
+    write(&left, "changed", "hello");
+    write(&right, "changed", "old");
+    write(&left, "equal", "same");
+    write(&right, "equal", "same");
+    write(&left, "conflict/nested/child", "never");
+    write(&right, "conflict", "keep");
+    let mut r = review(&left, &right, "", false);
+    assert_eq!(r.totals().bytes, 11);
+    assert!(r.totals().conflicts > 0);
+    assert_eq!(
+        r.rows
+            .iter()
+            .filter(|row| Filter::Identical.includes(row))
+            .count(),
+        1
+    );
+    r.set_filter_checked(Filter::Conflicts, false);
+    r.set_filter_checked(Filter::Modified, false);
+    r.set_checked(index(&r, "new"), false);
+    assert_eq!(r.totals().changes(), 0);
+    r.set_checked(index(&r, "new/b"), true);
+    assert!(r.rows[index(&r, "new")].partial());
+    assert_eq!(r.totals().bytes, 3);
+    assert_eq!(r.totals().new, 2);
+    r.configure(SyncDirection::LeftToRight, true);
+    assert_eq!(r.totals().changes(), 2);
+    let p = r.into_plan();
+    assert!(!p.blocked());
+    let engine = OperationEngine::default().with_journal_directory(fixture.path().join("jobs"));
+    execute_sync_plan(&LocalFs, &engine, &p, &CancelToken::new(), |_, _| {}).unwrap();
+    assert!(!right.as_path().join("new/a").exists());
+    assert_eq!(fs::read(right.as_path().join("new/b")).unwrap(), b"two");
+    assert_eq!(fs::read(right.as_path().join("changed")).unwrap(), b"old");
+    assert_eq!(fs::read(right.as_path().join("conflict")).unwrap(), b"keep");
+}
+
+#[test]
+fn exclusions_and_partial_mirror_keep_unselected_descendants_in_both_directions() {
+    for reverse in [false, true] {
+        let (fixture, left, right) = folders();
+        let (src, dst) = if reverse {
+            (&right, &left)
+        } else {
+            (&left, &right)
+        };
+        write(src, "app/.git/objects/id", "private");
+        write(src, "app/node_modules/pkg/data", "ignored");
+        write(src, "app/source", "new");
+        write(src, "app/build/debug/binary", "generated");
+        write(dst, "extra/keep.log", "excluded");
+        write(dst, "extra/clean", "trash");
+        write(dst, "manual/nested/keep", "safe");
+        write(dst, "manual/nested/remove", "trash");
+        write(dst, "only-ignored/.git/config", "safe");
+        let mut r = review(
+            &left,
+            &right,
+            "*.log, .git; node_modules, app/build/**",
+            true,
+        );
+        if reverse {
+            r.configure(SyncDirection::RightToLeft, true);
+        }
+        assert!(
+            !r.snapshot()
+                .entries
+                .iter()
+                .any(|e| e.relative_path.ends_with("keep.log")
+                    || e.relative_path.ends_with("node_modules")
+                    || e.relative_path.ends_with(".git")
+                    || e.relative_path.ends_with("binary"))
+        );
+        r.set_checked(index(&r, "manual/nested/keep"), false);
+        assert!(r.rows[index(&r, "manual")].partial());
+        assert_eq!(r.totals().trash, 2);
+        let p = r.into_plan();
+        let vfs = Arc::new(FaultFs::new(src.clone(), fixture.path().join("trash")));
+        let engine =
+            OperationEngine::new(vfs.clone()).with_journal_directory(fixture.path().join("jobs"));
+        execute_sync_plan(vfs.as_ref(), &engine, &p, &CancelToken::new(), |_, _| {}).unwrap();
+        for path in [
+            "extra/keep.log",
+            "manual/nested/keep",
+            "only-ignored/.git/config",
+            "app/source",
+        ] {
+            assert!(dst.as_path().join(path).is_file(), "{path}");
+        }
+        for path in [
+            "extra/clean",
+            "manual/nested/remove",
+            "app/.git",
+            "app/node_modules",
+            "app/build/debug",
+        ] {
+            assert!(!dst.as_path().join(path).exists(), "{path}");
+        }
+    }
+}
+
+#[test]
+fn new_excluded_child_after_review_prevents_whole_directory_removal() {
+    let (fixture, left, right) = folders();
+    write(&right, "extra/file", "old");
+    let p = review(&left, &right, "*.log", true).into_plan();
+    write(&right, "extra/new.log", "preserve");
+    let vfs = Arc::new(FaultFs::new(left, fixture.path().join("trash")));
+    let engine =
+        OperationEngine::new(vfs.clone()).with_journal_directory(fixture.path().join("jobs"));
+    assert!(
+        execute_sync_plan(vfs.as_ref(), &engine, &p, &CancelToken::new(), |_, _| {})
+            .unwrap_err()
+            .contains("no changes were applied")
+    );
+    assert!(right.as_path().join("extra/new.log").exists());
+}
+
+#[test]
+fn partial_mirror_rechecks_the_missing_source_parent_after_preflight() {
+    let (fixture, left, right) = folders();
+    write(&right, "extra/keep", "safe");
+    write(&right, "extra/remove", "old");
+    let mut r = review(&left, &right, "", true);
+    r.set_checked(index(&r, "extra/keep"), false);
+    let p = r.into_plan();
+    assert_eq!(p.actions.len(), 1);
+    assert_eq!(p.actions[0].relative_path, Path::new("extra/remove"));
+    let vfs = Arc::new(FaultFs::new(left.clone(), fixture.path().join("trash")));
+    let engine =
+        OperationEngine::new(vfs.clone()).with_journal_directory(fixture.path().join("jobs"));
+    let err = execute_sync_plan(
+        vfs.as_ref(),
+        &engine,
+        &p,
+        &CancelToken::new(),
+        |_, message| {
+            if message.starts_with("Move to Trash:") {
+                write(&left, "extra/remove", "appeared");
+            }
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("since review"));
+    assert_eq!(
+        fs::read(right.as_path().join("extra/remove")).unwrap(),
+        b"old"
+    );
+    assert_eq!(
+        fs::read(right.as_path().join("extra/keep")).unwrap(),
+        b"safe"
+    );
+}

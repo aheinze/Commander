@@ -166,7 +166,8 @@ separator {
 
 .toolbar-search text placeholder,
 .toolbar-search placeholder {
-  color: @carelo_faint;
+  color: @carelo_muted;
+  opacity: 1;
 }
 
 .toolbar-search:hover {
@@ -191,6 +192,12 @@ separator {
   border-radius: 4px;
 }
 .toolbar-location:hover { background: @carelo_hover; }
+.toolbar-edit-icon {
+  -gtk-icon-size: 12px;
+  color: @carelo_muted;
+}
+.toolbar-location:hover .toolbar-edit-icon,
+.toolbar-location:focus-visible .toolbar-edit-icon { color: @carelo_accent; }
 .toolbar-filter-row { padding: 0 10px 8px; }
 .toolbar-primary .toolbar-search { min-width: 180px; margin: 7px 6px; }
 .toolbar-search.has-filter { box-shadow: inset 0 0 0 1px alpha(@carelo_accent, 0.65); }
@@ -259,15 +266,24 @@ menubutton.topbar-segment > button:hover {
   margin: 0;
   border-radius: 7px;
 }
+.topbar-filter-button.has-filter {
+  background: alpha(@carelo_accent, 0.14);
+  color: @carelo_accent;
+}
+.topbar-filter-button.has-filter:hover { background: alpha(@carelo_accent, 0.22); }
+.topbar-search-button label {
+  margin-right: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: @carelo_text;
+}
+.topbar-search-button image { -gtk-icon-size: 15px; }
 menubutton.topbar-more-menu > button {
   min-width: 30px;
   padding: 0;
 }
 .compact-topbar .toolbar-primary {
   padding: 0 4px;
-}
-.compact-topbar .toolbar-window-controls {
-  margin: 0;
 }
 .compact-topbar .toolbar-icon,
 .compact-topbar menubutton.topbar-menu > button {
@@ -284,18 +300,15 @@ menubutton.topbar-more-menu > button {
 .topbar-menu > button:checked image.topbar-menu-chevron {
   color: @carelo_muted;
 }
-.topbar-menu label,
-.sort-dropdown popover label { font-size: 12px; font-weight: 500; }
+.topbar-menu label { font-size: 12px; font-weight: 500; }
 popover contents {
   border: 1px solid @carelo_menu_border;
   border-radius: 6px;
   background: @carelo_menu;
   box-shadow: none;
 }
-.topbar-popover,
-.sort-dropdown popover { font-family: "Inter", "Cantarell", sans-serif; }
-.topbar-popover contents,
-.sort-dropdown popover contents {
+.topbar-popover { font-family: "Inter", "Cantarell", sans-serif; }
+.topbar-popover contents {
   padding: 7px;
   border-radius: 10px;
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.34), 0 2px 6px rgba(0, 0, 0, 0.16);
@@ -312,8 +325,7 @@ popover separator.vertical { margin: 6px 4px; }
   font-size: 11px;
   font-weight: 600;
 }
-.topbar-option,
-.sort-dropdown popover row {
+.topbar-option {
   min-height: 32px;
   padding: 4px 9px;
   border-radius: 4px;
@@ -321,23 +333,23 @@ popover separator.vertical { margin: 6px 4px; }
   background: transparent;
   box-shadow: none;
 }
-.topbar-option:hover,
-.sort-dropdown popover row:hover { background: @carelo_hover; }
-.topbar-option:checked,
-.sort-dropdown popover row:selected {
+.topbar-option:hover { background: @carelo_hover; }
+.topbar-option:checked {
   background: alpha(@carelo_accent, 0.12);
   color: @carelo_text;
 }
-.topbar-option image,
-.sort-dropdown popover row image { -gtk-icon-size: 16px; }
+.topbar-option image { -gtk-icon-size: 16px; }
+.topbar-popover .context-menu-item { font-size: 12px; }
+.topbar-popover .context-menu-item:focus-visible,
+.toolbar-icon:focus-visible,
 .topbar-option:focus-visible,
-.sort-dropdown popover row:focus-visible,
 menubutton.topbar-menu > button:focus-visible,
 .toolbar-location:focus-visible { outline: 2px solid alpha(@carelo_accent, 0.55); outline-offset: -2px; }
 
 .toolbar-spinner {
-  margin-left: 6px;
-  color: @carelo_faint;
+  min-width: 16px;
+  min-height: 16px;
+  color: @carelo_accent;
 }
 
 .workspace {
@@ -355,8 +367,6 @@ paned > separator:hover {
    --------------------------------------------------------------------------- */
 
 .sidebar-surface {
-  min-width: 250px;
-  border-right: 1px solid @carelo_separator;
   background: @carelo_sidebar;
 }
 
@@ -414,8 +424,12 @@ paned > separator:hover {
   padding-right: 5px;
 }
 
-.sidebar-section-card .sidebar-empty {
-  margin: 4px 5px 6px;
+#sidebar-split > separator {
+  background: @carelo_separator;
+}
+
+#sidebar-split > separator:hover {
+  background: @carelo_accent;
 }
 
 /* Slim overlay scrollbar: the sidebar is narrow, the track should not cost width. */
@@ -427,36 +441,22 @@ paned > separator:hover {
 /* Recolour only. The platform slider stays thin by painting inside a transparent
    border (`background-clip: padding-box`); the `background` shorthand would reset that
    clip and fatten the bar, so set the colour alone. */
-.sidebar-scroller scrollbar slider {
+.sidebar-scroller scrollbar slider,
+dialog scrolledwindow scrollbar slider {
   background-color: alpha(@carelo_text, 0.16);
 }
 
-.sidebar-scroller scrollbar slider:hover {
+.sidebar-scroller scrollbar slider:hover,
+dialog scrolledwindow scrollbar slider:hover {
   background-color: alpha(@carelo_text, 0.3);
 }
 
 .sidebar-heading-row {
-  margin: 11px 0 1px 0;
+  margin: 10px 0 1px;
 }
 
-.sidebar-heading {
-  min-height: 22px;
-  margin: 12px 0 2px;
-  padding: 0 9px;
-  color: @carelo_muted;
-  font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0;
-}
-
-.sidebar-heading-row .sidebar-heading {
-  margin: 0;
-}
-
-/* The first section sits directly under the header; it needs no leading air. */
-.sidebar-scroll-content > .sidebar-heading:first-child,
 .sidebar-scroll-content > .sidebar-heading-row:first-child {
-  margin-top: 2px;
+  margin-top: 0;
 }
 
 /* Section actions are always present but nearly silent until you reach for them. */
@@ -476,8 +476,8 @@ paned > separator:hover {
 }
 
 .sidebar-group-toggle {
-  min-height: 24px;
-  padding: 0 9px;
+  min-height: 27px;
+  padding: 0 8px;
   border-radius: 4px;
   color: @carelo_muted;
   font-size: 11px;
@@ -488,18 +488,71 @@ paned > separator:hover {
 .sidebar-group-toggle:checked { background: transparent; color: @carelo_muted; }
 .sidebar-group-toggle:hover { background: @carelo_hover; color: @carelo_text; }
 .sidebar-group-toggle image { color: @carelo_faint; }
-.favorite-group-heading .sidebar-group-toggle { padding: 0; font-size: 10px; }
+.sidebar-current-group .sidebar-group-toggle:not(:checked) {
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.1);
+}
+.sidebar-current-group .sidebar-group-toggle:not(:checked) image { color: @carelo_accent; }
+.favorite-group-heading .sidebar-group-toggle { padding: 0; font-size: 11px; }
 
 .sidebar-row {
-  min-height: 32px;
-  padding: 0 9px;
-  border-radius: 4px;
-  color: @carelo_muted;
+  min-height: 30px;
+  padding: 0 8px;
+  border-radius: 5px;
+  color: mix(@carelo_text, @carelo_muted, 0.35);
   font-size: 12px;
   font-weight: 400;
   background: transparent;
   box-shadow: none;
 }
+
+.sidebar-row-detailed {
+  padding: 5px 8px;
+}
+
+.sidebar-caption {
+  font-size: 11px;
+  font-weight: 400;
+  color: @carelo_muted;
+}
+
+.sidebar-connection {
+  min-width: 6px;
+  min-height: 6px;
+  border-radius: 50%;
+  border: 1px solid @carelo_faint;
+}
+
+.sidebar-connection.connected {
+  background: #45ac78;
+  border-color: transparent;
+}
+
+.sidebar-remote-pending:disabled,
+.sidebar-remote-pending:disabled label,
+.sidebar-remote-pending:disabled image {
+  opacity: 1;
+  color: @carelo_muted;
+}
+
+.sidebar-connecting {
+  min-width: 12px;
+  min-height: 12px;
+  color: @carelo_accent;
+}
+
+progressbar.sidebar-capacity,
+progressbar.sidebar-capacity > trough,
+progressbar.sidebar-capacity > trough > progress {
+  min-width: 0;
+  min-height: 3px;
+  border: 0;
+  border-radius: 2px;
+}
+
+progressbar.sidebar-capacity > trough { background: alpha(@carelo_text, 0.14); }
+progressbar.sidebar-capacity > trough > progress { background: @carelo_icon; }
+progressbar.sidebar-capacity.low-space > trough > progress { background: #db893a; }
 
 .sidebar-row image {
   color: alpha(@carelo_icon, 0.9);
@@ -556,7 +609,8 @@ paned > separator:hover {
 }
 
 .sidebar-empty {
-  margin: 1px 9px 3px 9px;
+  font-weight: 400;
+  margin-right: 4px;
   color: @carelo_muted;
   font-size: 11px;
 }
@@ -586,8 +640,8 @@ paned > separator:hover {
 .pane-inactive .file-list row:selected,
 .pane-inactive .column-browser row:selected,
 .pane-inactive .file-grid child:selected {
-  color: @carelo_muted;
-  background: alpha(@carelo_accent, 0.22);
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.14);
 }
 
 .pane-tabs {
@@ -599,6 +653,7 @@ paned > separator:hover {
 
 /* Keep the active pane visible when focus moves to search or other controls. */
 .pane-active .pane-tabs {
+  background: alpha(@carelo_accent, 0.045);
   box-shadow: inset 0 2px @carelo_accent;
 }
 
@@ -627,7 +682,10 @@ paned > separator:hover {
   box-shadow: none;
 }
 
-.pane-active .pane-tab-active { border-color: alpha(@carelo_text, 0.18); }
+.pane-active .pane-tab-active {
+  background: alpha(@carelo_accent, 0.14);
+  border-color: alpha(@carelo_accent, 0.42);
+}
 
 .pane-tab-tagged {
   color: @carelo_muted;
@@ -772,6 +830,18 @@ paned > separator:hover {
   font-size: 13px;
 }
 
+.sidebar-favorite { padding: 1px 0; }
+.sidebar-favorite.favorite-before { box-shadow: inset 0 2px @carelo_accent; }
+.sidebar-favorite.favorite-after { box-shadow: inset 0 -2px @carelo_accent; }
+
+.sidebar-favorite .sidebar-remove,
+.favorite-group-heading .favorite-group-action { opacity: 0; }
+
+.sidebar-favorite:hover .sidebar-remove,
+.sidebar-favorite:focus-within .sidebar-remove,
+.favorite-group-heading:hover .favorite-group-action,
+.favorite-group-heading:focus-within .favorite-group-action { opacity: 1; }
+
 .sidebar-remove {
   min-width: 24px;
   min-height: 30px;
@@ -822,15 +892,16 @@ paned > separator:hover {
 
 .favorite-group-heading {
   min-height: 27px;
-  margin-top: 4px;
-  padding: 0 7px 0 10px;
+  margin-top: 3px;
+  padding: 0 1px 0 8px;
   color: @carelo_muted;
   font-size: 10px;
   font-weight: 600;
 }
 
+.favorite-group-action:hover { color: @carelo_text; background: @carelo_hover; }
 .favorite-group-action {
-  min-width: 22px;
+  min-width: 24px;
   min-height: 24px;
   padding: 0;
   color: @carelo_faint;
@@ -859,78 +930,22 @@ paned > separator:hover {
   box-shadow: none;
 }
 
-.sort-control {
-  min-height: 26px;
-  padding: 0;
-  border-radius: 6px;
-  background: transparent;
-}
-
-.sort-dropdown {
-  min-width: 70px;
-  min-height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  box-shadow: none;
-}
-
-.sort-dropdown > button {
-  min-height: 26px;
-  padding: 0 5px 0 8px;
-  border: 0;
-  border-radius: 6px;
+.sort-menu > button {
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 5px;
+  border-radius: 5px;
   color: @carelo_muted;
-  font-size: 11px;
-  font-weight: 600;
   background: transparent;
   box-shadow: none;
+  font-size: 12px;
 }
 
-.sort-dropdown > button:hover {
-  color: @carelo_text;
-  background: @carelo_hover;
-}
-
-.sort-dropdown > button:focus-visible {
-  color: @carelo_text;
-  background: alpha(@carelo_accent, 0.09);
-  box-shadow: inset 0 0 0 1px alpha(@carelo_accent, 0.35);
-}
-
-.sort-dropdown arrow {
-  min-width: 10px;
-  margin-left: 3px;
-  color: @carelo_faint;
-  -gtk-icon-size: 10px;
-}
-
-.sort-dropdown popover listview {
-  padding: 0;
-  background: transparent;
-}
-
-.sort-dropdown popover row + row { margin-top: 2px; }
-
-.sort-direction {
-  min-width: 24px;
-  min-height: 26px;
-  padding: 0;
-  border-radius: 6px;
-  color: @carelo_icon;
-  background: transparent;
-  box-shadow: none;
-}
-
-.sort-direction image {
-  -gtk-icon-size: 12px;
-}
-
-.sort-direction:hover {
-  color: @carelo_text;
-  background: @carelo_hover;
-}
+.sort-menu > button image { -gtk-icon-size: 15px; }
+.sort-menu > button:hover,
+.sort-menu > button:checked { color: @carelo_text; background: @carelo_hover; }
+.sort-menu > button:focus-visible { outline: 2px solid @carelo_accent; outline-offset: -2px; }
+.sort-menu popover contents { min-width: 152px; }
 
 .file-view-scroller,
 .file-list,
@@ -1022,7 +1037,7 @@ paned > separator:hover {
   padding: 0 8px;
   border-bottom: 1px solid @carelo_separator;
   color: @carelo_muted;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   background: @carelo_pane;
   box-shadow: none;
@@ -1030,7 +1045,7 @@ paned > separator:hover {
 
 .file-list header label {
   color: @carelo_muted;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
 }
 .file-grid child { border-radius: 4px; }
@@ -1049,8 +1064,24 @@ paned > separator:hover {
 }
 
 .file-list row:hover,
-.column-browser row:hover {
-  background: @carelo_hover;
+.column-browser row:hover,
+.file-grid child:hover {
+  background: alpha(@carelo_text, 0.085);
+}
+
+/* Retain the grid's column widths and thumbnail sizes for keyboard navigation. */
+.compact-files .file-list row,
+.compact-files .column-browser-row { min-height: 26px; }
+.compact-files .file-list row cell {
+  padding-top: 0;
+  padding-bottom: 0;
+}
+.compact-files .file-card {
+  min-height: 96px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  margin-top: 2px;
+  margin-bottom: 2px;
 }
 
 .file-drop-target {
@@ -1091,9 +1122,27 @@ paned > separator:hover {
 .pane-active .column-browser row:focus-within,
 .pane-active .file-grid child:focus,
 .pane-active .file-grid child:focus-within {
-  outline: 2px solid alpha(@carelo_accent, 0.88);
+  outline: 2px solid @carelo_accent;
   outline-offset: -2px;
-  background: alpha(@carelo_accent, 0.12);
+}
+
+/* Selection owns the fill, focus owns the outline. Batch marks persist when
+   focus moves. Paint the check only on selected rows, including recycled ones. */
+.pane-marked .file-list row:selected .file-name-cell,
+.pane-marked .column-browser row:selected .column-browser-row,
+.pane-marked .file-grid child:selected .file-card {
+  background-image: -gtk-icontheme("commander-check-symbolic");
+  background-position: right center;
+  background-repeat: no-repeat;
+  background-size: 16px 16px;
+}
+.pane-marked .file-list row:selected .file-name-cell { padding-right: 19px; }
+.pane-marked .column-browser row:selected .column-browser-row {
+  padding-right: 30px;
+  background-position: calc(100% - 8px) center;
+}
+.pane-marked .file-grid child:selected .file-card {
+  background-position: right top;
 }
 
 .file-name-cell image,
@@ -1147,9 +1196,8 @@ paned > separator:hover {
 }
 
 .sidebar-tag-dot {
-  min-width: 14px;
-  min-height: 14px;
-  margin: 0 1px;
+  min-width: 10px;
+  min-height: 10px;
   border-radius: 999px;
   box-shadow: inset 0 0 0 1px alpha(@carelo_text, 0.14);
 }
@@ -1337,31 +1385,31 @@ button.context-menu-item:active {
   color: @carelo_menu_muted;
 }
 
-button.context-menu-item.destructive-action {
-  color: #ff6b66;
+button.context-menu-item.destructive-action:not(:disabled),
+button.context-menu-item.destructive-action:not(:disabled) .context-menu-icon {
+  color: var(--destructive-color);
 }
 
-button.context-menu-item.destructive-action .context-menu-icon {
-  color: #ff6b66;
-}
-
-button.context-menu-item.destructive-action:hover {
+button.context-menu-item.destructive-action:hover:not(:disabled) {
   color: #ffffff;
   background: #bc3543;
 }
 
-button.context-menu-item.destructive-action:hover .context-menu-icon {
+button.context-menu-item.destructive-action:hover:not(:disabled) .context-menu-icon {
   color: #ffffff;
 }
 
-.context-menu-item:disabled {
-  color: @carelo_menu_faint;
+/* Adwaita also dims flat buttons through a filter. Apply the muted
+   foreground only once, including on shortcut labels and symbolic icons. */
+button.flat.context-menu-item:disabled:not(:checked) {
   background: transparent;
-  opacity: 0.55;
+  filter: none;
+  opacity: 1;
 }
-
-.context-menu-item:disabled .context-menu-icon {
-  color: @carelo_menu_faint;
+.context-menu-item:disabled,
+.context-menu-item:disabled .context-menu-icon,
+.context-menu-item:disabled .context-menu-shortcut {
+  color: mix(@carelo_menu, @carelo_menu_text, 0.57);
 }
 
 .context-menu-empty {
@@ -1486,11 +1534,7 @@ button.context-menu-item.destructive-action:hover .context-menu-icon {
   color: @carelo_faint;
 }
 
-.miller-error-message {
-  color: @carelo_muted;
-}
-
-.miller-error-details {
+.pane-error-details {
   color: @carelo_muted;
   background: transparent;
   font-size: 12px;
@@ -1501,9 +1545,48 @@ button.context-menu-item.destructive-action:hover .context-menu-icon {
   padding: 2px 12px;
   border-top: 1px solid @carelo_separator;
   color: @carelo_muted;
-  font-size: 11px;
+  font-size: 12px;
   background: @carelo_pane;
 }
+
+.pane-active .pane-status {
+  color: @carelo_text;
+  background: alpha(@carelo_accent, 0.035);
+}
+
+menubutton.pane-summary > button {
+  min-height: 24px;
+  min-width: 0;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  box-shadow: none;
+  font-size: 12px;
+  font-weight: 500;
+}
+/* The idle summary is still readable status text. Adwaita otherwise
+   dims the whole content box inside an insensitive button. */
+menubutton.pane-summary:disabled,
+menubutton.pane-summary:disabled > button,
+menubutton.pane-summary:disabled > button > box,
+menubutton.pane-summary:disabled label {
+  opacity: 1;
+  filter: none;
+  color: @carelo_muted;
+}
+menubutton.pane-summary > button:hover:not(:disabled),
+menubutton.pane-summary > button:checked { background: alpha(@carelo_text, 0.09); }
+menubutton.pane-summary .pane-total { color: @carelo_muted; }
+menubutton.pane-summary image { color: @carelo_muted; }
+.selection-review contents { padding: 6px; }
+.selection-items { background: transparent; }
+.selection-items row {
+  padding: 7px 9px;
+  border-radius: 4px;
+  font-size: 13px;
+}
+.selection-items row:hover { background: alpha(@carelo_text, 0.085); }
 
 .pane-status-action {
   min-width: 24px;
@@ -1520,8 +1603,8 @@ button.context-menu-item.destructive-action:hover .context-menu-icon {
 .pane-free-space {
   margin-left: 4px;
   margin-right: 4px;
-  color: @carelo_faint;
-  font-size: 11px;
+  color: @carelo_muted;
+  font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -1575,8 +1658,7 @@ button.context-menu-item.destructive-action:hover .context-menu-icon {
 
 .preview-hero {
   min-height: 180px;
-  margin: 20px 20px 0;
-  padding: 10px;
+  margin: 14px 16px 0;
   border-radius: 0;
   color: @carelo_icon;
   background: transparent;
@@ -1688,58 +1770,75 @@ button.context-menu-item.destructive-action:hover .context-menu-icon {
   font-size: 11px;
 }
 
-.selection-stack-art {
-  min-width: 104px;
-  min-height: 92px;
-  border: 0;
-  border-radius: 0;
-  color: @carelo_icon;
-  background: transparent;
-  box-shadow: none;
-}
-
 .file-identity {
-  padding: 15px 20px 18px 20px;
+  padding: 14px 16px 8px;
 }
 
 .preview-name {
   color: @carelo_text;
-  font-size: 15px;
-  font-weight: 600;
+  font-size: 16px;
+  font-weight: 650;
 }
 
 .preview-meta {
-  color: @carelo_faint;
-  font-size: 11.5px;
-  font-weight: 500;
+  color: @carelo_muted;
+  font-size: 12px;
 }
 
-.inspector-section {
-  margin: 0 12px 12px;
-  padding: 0 12px 8px;
-  border: 1px solid @carelo_separator;
-  border-radius: 12px;
-  background: mix(@carelo_pane, @carelo_control, 0.35);
+.inspector-actions {
+  margin: 0 12px 10px;
 }
 
-.inspector-section > .section-title,
-.inspector-section-header {
-  min-height: 40px;
-  margin-bottom: 4px;
+.inspector-actions button {
+  min-width: 32px;
+  min-height: 30px;
   padding: 0;
-  border-bottom: 1px solid @carelo_separator;
+  color: @carelo_icon;
+  border-radius: 6px;
+}
+
+.inspector-actions button:hover {
+  background: @carelo_hover;
+  color: @carelo_text;
+}
+
+.inspector-marks {
+  margin: 0 0 8px;
+  padding: 10px 16px;
+  background: alpha(@carelo_accent, 0.09);
+}
+
+.inspector-total {
   color: @carelo_text;
   font-size: 12px;
   font-weight: 600;
+}
+
+.inspector-section {
+  margin: 0 16px;
+  border-top: 1px solid @carelo_separator;
+  color: @carelo_muted;
+}
+
+.inspector-section > title {
+  min-height: 36px;
+}
+
+.inspector-section > title:hover {
+  color: @carelo_accent;
 }
 
 .inspector-section-header .section-title {
   min-height: 34px;
-  padding: 0;
+  padding: 0 4px;
   border-bottom: 0;
   color: @carelo_text;
   font-size: 12px;
   font-weight: 600;
+}
+
+.inspector-fields {
+  padding-bottom: 8px;
 }
 
 .inspector-row.git-commit-row {
@@ -1911,152 +2010,182 @@ button.context-menu-item.destructive-action:hover .context-menu-icon {
   color: @carelo_icon;
 }
 
-.operation-progress {
-  min-width: 0;
-  min-height: 3px;
-}
-
+/* File operations share state colours and controls across the strip, Jobs and Work. */
 .job-activity {
-  min-height: 24px;
-  padding: 3px 12px;
+  min-height: 28px;
+  padding: 2px 10px 2px 12px;
   background: @carelo_footer;
   border-top: 1px solid @carelo_separator;
   color: @carelo_muted;
 }
 
-.job-activity-title {
+.job-activity-title,
+.operation-title {
+  color: @carelo_text;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.job-activity-metrics,
+.operation-detail,
+.operation-message,
+.operation-key,
+.operation-path {
   color: @carelo_muted;
   font-size: 11px;
-  font-weight: 400;
 }
 
-.job-activity-state,
-.job-activity spinner { color: @carelo_faint; }
-
-.job-activity-attention .job-activity-title,
-.job-activity-attention .job-activity-state { color: @carelo_text; }
-
-.job-activity-attention .job-activity-title { font-weight: 500; }
-
-.job-activity-progress {
-  min-width: 72px;
-  min-height: 2px;
+.job-activity-metrics,
+.operation-detail,
+.operation-state {
+  font-variant-numeric: tabular-nums;
 }
 
+.job-activity-progress,
+.job-activity-progress trough {
+  min-width: 84px;
+}
+
+.operation-progress,
+.operation-progress trough {
+  min-width: 0;
+}
+
+.operation-progress trough,
+.operation-progress progress,
 .job-activity-progress trough,
 .job-activity-progress progress {
-  min-height: 2px;
-  border-radius: 1px;
+  min-height: 4px;
+  border-radius: 2px;
+  background: alpha(@carelo_text, 0.1);
 }
 
-.job-activity-progress trough {
-  min-width: 72px;
-  background: alpha(@carelo_text, 0.07);
-}
-
+.operation-progress progress,
 .job-activity-progress progress {
-  background: alpha(@carelo_accent, 0.65);
+  background: @carelo_accent;
 }
 
+.job-paused progress,
+.job-cancelled progress {
+  background: @carelo_muted;
+}
+
+.operation-action,
+.operation-clear,
 .job-activity-action,
 menubutton.job-activity-menu > button {
-  min-width: 24px;
-  min-height: 24px;
+  min-width: 26px;
+  min-height: 26px;
   padding: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   color: @carelo_muted;
   background: transparent;
   box-shadow: none;
   font-size: 11px;
-  font-weight: 400;
+  font-weight: 500;
 }
 
-menubutton.job-activity-menu > button { padding: 0 6px; }
+.operation-action.text-button,
+.operation-clear,
+.job-activity-action.text-button,
+menubutton.job-activity-menu > button {
+  padding: 0 6px;
+}
 
+.operation-action image,
 .job-activity-action image,
-menubutton.job-activity-menu image { -gtk-icon-size: 12px; }
+menubutton.job-activity-menu image { -gtk-icon-size: 14px; }
 
+.operation-clear,
+.operation-retry,
+.job-attention .operation-action.text-button,
+.job-attention .job-activity-action.text-button {
+  color: @carelo_text;
+  font-weight: 600;
+}
+
+.operation-retry,
+.job-attention .operation-recheck {
+  background: alpha(@carelo_accent, 0.12);
+}
+
+.operation-action:hover,
+.operation-clear:hover,
 .job-activity-action:hover,
-menubutton.job-activity-menu > button:hover {
+menubutton.job-activity-menu > button:hover,
+menubutton.job-activity-menu > button:checked {
   color: @carelo_text;
   background: @carelo_hover;
 }
 
-.job-popover contents,
-.job-popover .operation-list {
+.operation-retry:hover,
+.job-attention .operation-recheck:hover {
+  background: alpha(@carelo_accent, 0.22);
+}
+
+.operation-action-danger:hover {
+  color: @error_color;
+  background: alpha(@error_color, 0.10);
+}
+
+.job-popover contents {
+  padding: 0;
   background: @carelo_toolbar;
   color: @carelo_text;
 }
 
-.job-popover .operation-path,
-.job-popover .operation-state {
-  color: @carelo_muted;
-}
-
-.operation-progress trough {
-  min-height: 3px;
-  border-radius: 1px;
-  background: alpha(@carelo_text, 0.07);
-}
-
-.operation-progress progress {
-  min-height: 3px;
-  border-radius: 1px;
-  background: alpha(@carelo_accent, 0.65);
-}
-
-.operation-path {
-  color: @carelo_faint;
-  font-size: 11px;
-}
-
-.operation-message {
-  color: @carelo_muted;
-  font-size: 11px;
-  font-weight: 400;
-}
-
-.operation-message-error {
-  color: mix(@carelo_text, #dd5b57, 0.75);
-}
-
-.operation-action {
-  min-width: 24px;
-  min-height: 24px;
-  padding: 0;
-  border-radius: 4px;
-  color: @carelo_muted;
-  background: transparent;
-  box-shadow: none;
-}
-
-.operation-action image { -gtk-icon-size: 12px; }
-
-.operation-action:hover {
-  color: @carelo_text;
-  background: @carelo_hover;
-}
-
-.operation-action-danger:hover {
-  color: #ff6961;
-}
-
 .operation-list {
-  padding: 4px 8px;
+  padding: 8px 10px 12px;
+}
+
+.operation-section {
+  min-height: 26px;
+  padding-left: 2px;
+  color: @carelo_muted;
+  font-size: 11px;
+  font-weight: 600;
 }
 
 .operation-card {
-  padding: 6px 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
+  padding: 6px 10px 10px;
+  border: 1px solid @carelo_separator;
+  border-radius: 9px;
+  background: mix(@carelo_toolbar, @carelo_control, 0.56);
 }
 
-.operation-card + .operation-card {
-  border-top: 1px solid @carelo_separator;
+.operation-key {
+  font-size: 10.5px;
+  font-weight: 500;
 }
 
-.operation-card spinner { color: @carelo_faint; }
+.operation-path {
+  color: @carelo_text;
+}
+
+.operation-message {
+  margin-top: 2px;
+}
+
+.operation-state {
+  color: @carelo_muted;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.job-running .operation-icon,
+.job-running spinner { color: @carelo_accent; }
+.job-running .operation-state { color: @carelo_text; }
+.job-cancelled .operation-icon { color: @carelo_muted; }
+.job-done .operation-icon,
+.job-done .operation-state { color: mix(@carelo_text, @success_color, 0.8); }
+.job-paused .operation-icon,
+.job-paused .operation-state,
+.job-attention .operation-icon,
+.job-attention .operation-state { color: mix(@carelo_text, @warning_color, 0.75); }
+.job-failed .operation-icon,
+.job-failed .operation-state,
+.job-failed .operation-message,
+.job-failed .job-activity-metrics { color: mix(@carelo_text, @error_color, 0.8); }
 
 .inspector-log-list {
   padding: 10px 18px 24px 18px;
@@ -2101,17 +2230,6 @@ menubutton.job-activity-menu > button:hover {
 .inspector-log-detail {
   color: @carelo_muted;
   font-size: 10.5px;
-}
-
-.operation-title {
-  color: @carelo_text;
-  font-size: 11px;
-  font-weight: 500;
-}
-
-.operation-state {
-  color: @carelo_faint;
-  font-size: 10px;
 }
 
 .command-palette-dialog {
@@ -2296,9 +2414,13 @@ dialog.command-palette-dialog sheet {
   background: transparent;
 }
 
-.preview-content-status {
-  padding: 24px;
-  color: @carelo_faint;
+.preview-feedback {
+  padding: 12px;
+}
+
+.preview-explanation {
+  color: @carelo_muted;
+  font-size: 12px;
 }
 
 /* Markdown previews share the native document typography in both preview surfaces. */
@@ -2355,13 +2477,13 @@ dialog.command-palette-dialog sheet {
 }
 
 .quick-look-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
 .quick-look-detail {
-  color: color-mix(in srgb, currentColor 50%, transparent);
+  color: @carelo_muted;
   font-size: 11px;
 }
 
@@ -2380,9 +2502,11 @@ dialog.command-palette-dialog sheet {
   background: transparent;
 }
 
-.quick-look-dialog .quick-look-status {
-  padding: 24px;
-  color: color-mix(in srgb, currentColor 50%, transparent);
+.preview-position {
+  margin: 0 6px;
+  color: @carelo_muted;
+  font-size: 12px;
+  font-feature-settings: "tnum";
 }
 
 /* --- Connect to Server ------------------------------------------------- */
@@ -2572,7 +2696,7 @@ dialog.command-palette-dialog sheet {
 }
 
 .search-facets {
-  padding: 10px 20px 6px;
+  padding: 10px 22px 6px;
 }
 
 .search-chip {
@@ -2603,11 +2727,6 @@ dialog.command-palette-dialog sheet {
   background: alpha(@carelo_accent, 0.11);
 }
 
-.search-chip:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px alpha(@carelo_accent, 0.45);
-}
-
 .search-filters-badge {
   min-width: 16px;
   min-height: 16px;
@@ -2620,24 +2739,8 @@ dialog.command-palette-dialog sheet {
   font-variant-numeric: tabular-nums;
 }
 
-.search-run {
-  min-height: 30px;
-  padding: 0 14px;
-  border: 0;
-  border-radius: 6px;
-  color: @carelo_action_text;
-  background: @carelo_action;
-  box-shadow: none;
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.search-run:hover {
-  background: @carelo_action_hover;
-}
-
 .search-filters-card {
-  margin: 6px 20px 4px;
+  margin: 6px 22px 4px;
   padding: 12px 14px 14px;
   border: 0;
   border-radius: 10px;
@@ -2703,18 +2806,43 @@ dialog.command-palette-dialog sheet {
   font-weight: 500;
 }
 
-.search-status {
-  padding: 8px 20px 6px;
-  color: @carelo_muted;
-  font-size: 12.5px;
-}
-
-.search-status.warning {
-  color: var(--warning-color);
-}
-
 .search-summary {
-  padding-right: 12px;
+  padding: 4px 14px 4px 22px;
+  min-height: 32px;
+}
+
+.search-status {
+  color: @carelo_text;
+  font-size: 13px;
+  font-weight: 600;
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.search-applied {
+  color: @carelo_muted;
+  font-size: 12px;
+}
+
+.search-previous {
+  color: mix(@carelo_accent, @carelo_text, 0.55);
+  background: alpha(@carelo_accent, 0.10);
+  font-size: 13px;
+  font-weight: 600;
+  padding: 7px 12px;
+  margin: 0 10px 6px;
+  border-radius: 6px;
+}
+
+.search-empty {
+  color: @carelo_muted;
+  padding: 10px 22px;
+}
+
+.search-empty-title {
+  color: @carelo_text;
+  font-size: 15px;
+  font-weight: 600;
 }
 
 .search-result-menu .context-menu-item:focus {
@@ -2787,7 +2915,13 @@ dialog.command-palette-dialog sheet {
 .search-result-path,
 .search-result-detail {
   color: @carelo_muted;
-  font-size: 11px;
+  font-size: 12px;
+}
+
+.search-result-snippet {
+  color: @carelo_text;
+  font-family: monospace;
+  font-size: 12px;
 }
 
 .terminal-split > separator {
@@ -2802,6 +2936,12 @@ dialog.command-palette-dialog sheet {
 .terminal-panel {
   color: @carelo_text;
   background: @carelo_void;
+}
+
+.terminal-find {
+  padding: 4px 10px;
+  background: @carelo_pane;
+  border-bottom: 1px solid @carelo_separator;
 }
 
 .terminal-header {
@@ -2947,17 +3087,6 @@ dialog scrolledwindow scrollbar {
   margin: 2px;
 }
 
-dialog scrolledwindow scrollbar slider {
-  min-width: 6px;
-  min-height: 6px;
-  border-radius: 999px;
-  background: alpha(@carelo_text, 0.16);
-}
-
-dialog scrolledwindow scrollbar slider:hover {
-  background: alpha(@carelo_text, 0.30);
-}
-
 /* --- Alert sheets --------------------------------------------------------- */
 
 .alert-sheet-content {
@@ -2978,7 +3107,7 @@ dialog scrolledwindow scrollbar slider:hover {
 
 .alert-body {
   color: @carelo_muted;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 1.45;
 }
 
@@ -3094,15 +3223,7 @@ dialog dropdown > button arrow {
 
 dialog checkbutton {
   padding: 2px 0;
-  font-size: 12.5px;
-}
-
-dialog checkbutton:focus-visible {
-  outline: none;
-}
-
-dialog checkbutton:focus-visible check {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent-bg-color) 45%, transparent);
+  font-size: 13px;
 }
 
 dialog check {
@@ -3121,6 +3242,7 @@ dialog check:hover {
   background: color-mix(in srgb, var(--dialog-fg-color) 16%, transparent);
 }
 
+.compare-sync-dialog checkbutton:indeterminate check,
 dialog check:checked {
   color: var(--accent-fg-color);
   background: var(--accent-bg-color);
@@ -3158,13 +3280,14 @@ dialog .dialog-hint {
 }
 
 .utility-dialog headerbar .title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
 }
 
 .dialog-body {
-  padding: 12px 22px 20px;
+  padding: 14px 22px 16px;
+  font-size: 13px;
 }
 
 .dialog-eyebrow {
@@ -3177,14 +3300,12 @@ dialog .dialog-hint {
 }
 
 .dialog-actions {
-  padding: 14px 22px 18px;
+  padding: 14px 22px 16px;
 }
 
 .utility-dialog .dialog-actions {
-  padding-top: 14px;
-  border-top: 0;
-  background: alpha(#000000, 0.14);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
+  border-top: 1px solid @carelo_separator;
+  background: alpha(#000000, 0.12);
 }
 
 .dialog-actions-stacked {
@@ -3205,7 +3326,7 @@ dialog .dialog-hint {
   color: currentColor;
   background: linear-gradient(to bottom, alpha(@carelo_text, 0.10), alpha(@carelo_text, 0.06));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.18);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 600;
   transition: background 90ms ease-out, box-shadow 90ms ease-out;
 }
@@ -3219,7 +3340,8 @@ dialog .dialog-hint {
 .dialog-actions button:not(.context-menu-item):disabled,
 .utility-dialog .dialog-button:disabled,
 .tools-dialog .tool-button:disabled {
-  opacity: 0.42;
+  filter: none;
+  opacity: 0.58;
   box-shadow: none;
 }
 
@@ -3229,7 +3351,7 @@ button.suggested-action,
 .tools-dialog .tool-button.suggested-action,
 .utility-dialog .file-tools button.suggested-action {
   color: @carelo_action_text;
-  background: linear-gradient(to bottom, mix(@carelo_accent, #000000, 0.12), mix(@carelo_accent, #000000, 0.28));
+  background: linear-gradient(to bottom, mix(@carelo_accent, #000000, 0.23), mix(@carelo_accent, #000000, 0.34));
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22), 0 1px 3px rgba(0, 0, 0, 0.28);
 }
 
@@ -3238,17 +3360,17 @@ button.suggested-action:hover:not(:disabled),
 .utility-dialog .dialog-button.suggested-action:hover:not(:disabled),
 .tools-dialog .tool-button.suggested-action:hover:not(:disabled),
 .utility-dialog .file-tools button.suggested-action:hover:not(:disabled) {
-  background: linear-gradient(to bottom, mix(@carelo_accent, #000000, 0.05), mix(@carelo_accent, #000000, 0.22));
+  background: linear-gradient(to bottom, mix(@carelo_accent, #000000, 0.18), mix(@carelo_accent, #000000, 0.28));
 }
 
 .dialog-actions button:not(.context-menu-item).destructive-action {
   color: #ffffff;
-  background: linear-gradient(to bottom, #e54d52, #c9373d);
+  background: linear-gradient(to bottom, #c73940, #af2c36);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.20), 0 1px 3px rgba(0, 0, 0, 0.28);
 }
 
 .dialog-actions button:not(.context-menu-item).destructive-action:hover:not(:disabled) {
-  background: linear-gradient(to bottom, #ee5b60, #d44147);
+  background: #c93942;
 }
 
 .settings-link {
@@ -3403,8 +3525,9 @@ button.suggested-action:hover:not(:disabled),
   color: @carelo_faint;
 }
 
-.dup-group-alt {
-  background: alpha(@carelo_text, 0.035);
+.dup-group-alt.diff-cell-gutter {
+  color: @carelo_text;
+  font-weight: 600;
 }
 
 .quick-look-action {
@@ -3510,7 +3633,7 @@ button.suggested-action:hover:not(:disabled),
 }
 
 .dialog-search-bar {
-  padding: 0 12px 0 20px;
+  padding: 4px 14px 4px 22px;
   border-bottom: 1px solid @carelo_separator;
 }
 
@@ -3908,7 +4031,7 @@ image.commander-file-icon.icon-muted { color: @carelo_icon; }
 
 /* File tools extend the shared utility controls and native panel rows. */
 .file-tools { font-size: 13px; }
-.file-tool-field > label { font-size: 12.5px; }
+.file-tool-field > label { font-size: 13px; }
 .file-tool-summary, .power-tools-note {
   color: @carelo_muted;
   font-size: 12px;
@@ -3922,8 +4045,18 @@ image.commander-file-icon.icon-muted { color: @carelo_icon; }
 .power-tools-table row:nth-child(even) { background: @carelo_zebra; }
 .power-tools-table row:hover { background: @carelo_hover; }
 .power-tools-table row:selected { color: @carelo_selected_text; background: @carelo_selected; }
-.power-tools-table row:focus-visible { outline: 1px solid @carelo_accent; outline-offset: -1px; }
-.power-tools-cell { padding: 6px 10px; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.power-tools-table row:focus-visible,
+.power-tools-table row:focus-within { outline: 2px solid @carelo_accent; outline-offset: -2px; }
+.power-tools-cell { padding: 6px 10px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.power-tools-cell.duplicate-action {
+  padding: 6px 4px;
+  font-weight: 600;
+}
+.duplicate-keep { color: var(--success-color); }
+.duplicate-trash { color: var(--destructive-color); }
+.file-tool-summary.duplicate-summary { color: @carelo_text; font-size: 13px; font-weight: 500; }
+.file-tool-summary.duplicate-summary.warning { color: var(--destructive-color); }
+
 .file-compare-table .power-tools-cell { font-family: monospace; font-size: 12px; }
 .power-tools-changed { background: alpha(@carelo_accent, 0.10); }
 .power-tools-conflict {
@@ -4225,6 +4358,13 @@ image.commander-file-icon.icon-muted { color: @carelo_icon; }
   font-variant-numeric: tabular-nums;
 }
 
+.quick-edit-lines {
+  background: @carelo_pane;
+  color: @carelo_text;
+  border-right: 1px solid @carelo_separator;
+  font-size: 13px;
+}
+
 .quick-edit-surface {
   background: @carelo_pane;
 }
@@ -4297,4 +4437,26 @@ image.commander-file-icon.icon-muted { color: @carelo_icon; }
 .floating-inspector-resize-handle {
   min-width: 6px;
   background: transparent;
+}
+
+/* Give keyboard navigation the same clear focus treatment across sheets.
+   Use an inset ring on rows so scrolled containers cannot cut it off. */
+dialog button:focus-visible,
+dialog dropdown > button:focus-visible,
+dialog checkbutton:focus-visible,
+dialog switch:focus-visible,
+dialog list row:focus-visible,
+dialog listview row:focus-visible {
+  outline: 2px solid @carelo_accent;
+  outline-offset: -2px;
+}
+
+dialog button.suggested-action:focus-visible,
+dialog button.destructive-action:focus-visible {
+  outline-color: currentColor;
+  outline-offset: -4px;
+}
+
+dialog .dialog-search:focus-within {
+  box-shadow: inset 0 -2px @carelo_accent;
 }

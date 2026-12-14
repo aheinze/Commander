@@ -159,6 +159,8 @@ pub struct WorkspaceSession {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_visible: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_visible: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_width: Option<i32>,
@@ -212,8 +214,32 @@ impl Default for WorkflowPreferences {
     }
 }
 
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Searches {
+    pub saved: BTreeMap<String, crate::features::SearchOptions>,
+    pub recent: Vec<crate::features::SearchOptions>,
+}
+
+/// A named pair of locations and comparison options. Never persist reviewed
+/// changes or file selections: a profile always produces a fresh comparison.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct SyncProfile {
+    pub left: String,
+    pub right: String,
+    pub reverse: bool,
+    pub mirror: bool,
+    pub verify: bool,
+    pub exclusions: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct SessionState {
+    #[serde(default)]
+    pub searches: Searches,
+    #[serde(default)]
+    pub sync_profiles: BTreeMap<String, SyncProfile>,
+    #[serde(default)]
+    pub rename_presets: BTreeMap<String, crate::features::rename_preview::Preset>,
     #[serde(default)]
     pub workflow: WorkflowPreferences,
     #[serde(default)]
@@ -230,6 +256,8 @@ pub struct SessionState {
     pub keymap_profile: KeymapProfile,
     #[serde(default = "default_sidebar_visible")]
     pub sidebar_visible: bool,
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: i32,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub collapsed_sidebar_groups: BTreeSet<String>,
     #[serde(default = "default_preview_visible")]
@@ -246,6 +274,8 @@ pub struct SessionState {
     pub favorite_groups: Vec<FavoriteGroupSession>,
     #[serde(default)]
     pub recent: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub folder_visits: BTreeMap<String, u32>,
     #[serde(default = "default_window_width")]
     pub window_width: i32,
     #[serde(default = "default_window_height")]
@@ -271,6 +301,8 @@ pub struct SessionState {
     pub tags: BTreeMap<String, String>,
     #[serde(default)]
     pub list_columns: ListColumnSettings,
+    #[serde(default)]
+    pub compact_rows: bool,
 }
 
 impl Default for SessionState {
@@ -284,6 +316,7 @@ impl Default for SessionState {
             right: PaneSession::default(),
             keymap_profile: KeymapProfile::default(),
             sidebar_visible: true,
+            sidebar_width: default_sidebar_width(),
             collapsed_sidebar_groups: BTreeSet::new(),
             preview_visible: true,
             preview_floating: default_preview_floating(),
@@ -291,7 +324,11 @@ impl Default for SessionState {
             bookmarks: Vec::new(),
             bookmark_labels: BTreeMap::new(),
             favorite_groups: Vec::new(),
+            searches: Searches::default(),
+            sync_profiles: BTreeMap::new(),
+            rename_presets: BTreeMap::new(),
             recent: Vec::new(),
+            folder_visits: BTreeMap::new(),
             window_width: default_window_width(),
             window_height: default_window_height(),
             workspaces: Vec::new(),
@@ -304,6 +341,7 @@ impl Default for SessionState {
             custom_tools: Vec::new(),
             tags: BTreeMap::new(),
             list_columns: ListColumnSettings::default(),
+            compact_rows: false,
         }
     }
 }
@@ -314,6 +352,10 @@ const fn default_split_position() -> i32 {
 
 const fn default_dual_pane() -> bool {
     true
+}
+
+pub(crate) const fn default_sidebar_width() -> i32 {
+    250
 }
 
 const fn default_sidebar_visible() -> bool {
@@ -609,12 +651,23 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use super::{
-        AppearanceMode, ColorTheme, CustomToolSession, FavoriteGroupSession, PaneSession,
+        AppearanceMode, ColorTheme, CustomToolSession, FavoriteGroupSession, PaneSession, Searches,
         SessionState, WorkspaceSession,
     };
 
     #[test]
     fn session_round_trips_through_toml_edit() {
+        let options = crate::features::SearchOptions {
+            query: "project.*".into(),
+            search_content: true,
+            regex: true,
+            modified_days: Some(7),
+            tag: Some("red".into()),
+            max_depth: Some(3),
+            extension: Some("rs".into()),
+            kind: Some(dualpane_core::EntryKind::File),
+            ..Default::default()
+        };
         let state = SessionState {
             workflow: super::WorkflowPreferences::default(),
             vertical_split: true,
@@ -640,6 +693,7 @@ mod tests {
             },
             keymap_profile: Default::default(),
             sidebar_visible: true,
+            sidebar_width: 285,
             collapsed_sidebar_groups: BTreeSet::from([
                 "devices".to_owned(),
                 "favorite:Projects".to_owned(),
@@ -654,7 +708,42 @@ mod tests {
                 paths: vec!["/home/project".to_owned()],
                 labels: BTreeMap::from([("/home/project".to_owned(), "Work / API".to_owned())]),
             }],
+            rename_presets: BTreeMap::from([(
+                "Photos v1.2".into(),
+                crate::features::rename_preview::Preset {
+                    keep_extensions: true,
+                    steps: vec![
+                        crate::features::rename_preview::Step::Replace {
+                            find: "IMG_".into(),
+                            replacement: String::new(),
+                            match_case: false,
+                            regex: false,
+                        },
+                        crate::features::rename_preview::Step::Number {
+                            template: "{parent}-{n}-{name}".into(),
+                            start: 5,
+                            padding: 3,
+                        },
+                    ],
+                },
+            )]),
+            sync_profiles: BTreeMap::from([(
+                "Work v1.2".into(),
+                super::SyncProfile {
+                    left: "/work".into(),
+                    right: "/backup".into(),
+                    reverse: true,
+                    mirror: false,
+                    verify: true,
+                    exclusions: "*.log, .git".into(),
+                },
+            )]),
+            searches: Searches {
+                saved: BTreeMap::from([("Source v1.2".to_owned(), options.clone())]),
+                recent: vec![options],
+            },
             recent: vec!["/tmp".to_owned()],
+            folder_visits: BTreeMap::from([("/tmp".to_owned(), 3)]),
             window_width: 1_440,
             window_height: 880,
             workspaces: vec![WorkspaceSession {
@@ -676,6 +765,7 @@ mod tests {
                 vertical_split: Some(false),
                 split_position: Some(560),
                 sidebar_visible: Some(true),
+                sidebar_width: Some(308),
                 preview_visible: Some(false),
                 preview_width: Some(340),
             }],
@@ -699,6 +789,7 @@ mod tests {
                 enabled: true,
             }],
             tags: BTreeMap::from([("/tmp".to_owned(), "blue".to_owned())]),
+            compact_rows: true,
             list_columns: super::ListColumnSettings {
                 permissions: true,
                 owner: true,
@@ -752,7 +843,9 @@ mod tests {
         )
         .expect("legacy session");
 
+        assert!(decoded.rename_presets.is_empty());
         assert!(decoded.sidebar_visible);
+        assert_eq!(decoded.sidebar_width, 250);
         assert!(decoded.collapsed_sidebar_groups.is_empty());
         assert!(decoded.dual_pane);
         assert!(decoded.preview_visible);

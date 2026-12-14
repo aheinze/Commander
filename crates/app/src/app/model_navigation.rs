@@ -2,6 +2,13 @@
 
 use super::*;
 
+#[derive(PartialEq)]
+enum NavigationMode {
+    RestoreBranch,
+    Exact,
+    FollowShell,
+}
+
 impl AppModel {
     pub(super) fn create_directory(&mut self, name: String, sender: &ComponentSender<Self>) {
         if self.history_busy {
@@ -110,25 +117,27 @@ impl AppModel {
             self.archive_rename(pane, source, destination, sender);
             return;
         }
+        if source == destination {
+            return;
+        }
         let vfs = Arc::clone(&self.vfs);
         let input = sender.input_sender().clone();
         let worker = thread::Builder::new()
             .name("dualpane-rename".to_owned())
             .spawn(move || {
-                let result = if source == destination {
-                    Ok(())
-                } else {
-                    vfs.rename_noreplace(&source, &destination)
-                        .map_err(|error| {
-                            format!("Could not rename {source} to {destination}: {error}")
-                        })
-                };
-                let _ = input.send(AppMsg::RenameFinished {
-                    pane,
-                    source,
-                    destination,
-                    result,
-                });
+                let result = vfs
+                    .stat(&source, false)
+                    .and_then(|metadata| {
+                        vfs.rename_noreplace(&source, &destination)?;
+                        Ok(metadata)
+                    })
+                    .map_err(|error| format!("Could not rename {source} to {destination}: {error}"))
+                    .map(|metadata| RenameRecord {
+                        from: source,
+                        to: destination,
+                        metadata: Some(metadata),
+                    });
+                let _ = input.send(AppMsg::RenameFinished { pane, result });
             });
         match worker {
             Ok(worker) => self.aux_workers.push(worker),
@@ -169,6 +178,7 @@ impl AppModel {
             state.thumbnail_cancel = CancelToken::new();
             state.generation = state.generation.wrapping_add(1);
             state.loading = true;
+            state.listing_error = None;
             state.error = None;
             state.active_mut().base_listing = None;
             state.active_mut().listing = None;
@@ -176,17 +186,16 @@ impl AppModel {
             (state.active().path.clone(), state.sort, state.generation)
         };
         if pane == self.active_pane {
-            self.preview_state.cancel();
-            self.preview_state.path = None;
-            self.preview_state.content = None;
-            self.preview_state.error = None;
+            self.preview_state.clear();
         }
+        self.sync_miller_root(pane);
         let task = match ListingTask::spawn(Arc::clone(&self.vfs), ListingRequest { path, sort }) {
             Ok(task) => task,
             Err(error) => {
                 let state = self.pane_mut(pane);
                 state.loading = false;
-                state.error = Some(error.to_string());
+                state.listing_error = Some(error.to_string());
+                self.sync_miller_root(pane);
                 return;
             }
         };
@@ -248,13 +257,15 @@ impl AppModel {
                     cancel.cancel();
                 }
                 self.pane_mut(pane).loading = false;
-                self.pane_mut(pane).error = Some(format!("failed to bridge listing: {error}"));
+                self.pane_mut(pane).listing_error =
+                    Some(format!("failed to bridge listing: {error}"));
+                self.sync_miller_root(pane);
             }
         }
     }
 
     pub(super) fn navigate(&mut self, pane: PaneId, path: VPath, sender: &ComponentSender<Self>) {
-        self.navigate_to(pane, path, None, true, sender);
+        self.navigate_to(pane, path, None, NavigationMode::RestoreBranch, sender);
     }
 
     pub(super) fn navigate_exact(
@@ -268,7 +279,28 @@ impl AppModel {
             self.focus_active_files();
             return;
         }
-        self.navigate_to(pane, path, None, false, sender);
+        self.navigate_to(pane, path, None, NavigationMode::Exact, sender);
+    }
+
+    pub(super) fn follow_terminal_folder(&mut self, sender: &ComponentSender<Self>) {
+        if self.terminal_visible
+            && let Some(tab) = self
+                .terminal_tabs
+                .iter()
+                .find(|t| Some(t.id) == self.active_terminal)
+            && tab.follow_shell
+            && !tab.exited
+            && let Some(path) = &tab.local_cwd
+            && self.pane(self.active_pane).current_directory() != path
+        {
+            self.navigate_to(
+                self.active_pane,
+                path.clone(),
+                None,
+                NavigationMode::FollowShell,
+                sender,
+            );
+        }
     }
 
     pub(super) fn reveal_path(
@@ -278,7 +310,7 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         if let Some(parent) = path.parent() {
-            self.navigate_to(pane, parent, Some(path), false, sender);
+            self.navigate_to(pane, parent, Some(path), NavigationMode::Exact, sender);
         } else {
             self.navigate(pane, path, sender);
         }
@@ -289,12 +321,15 @@ impl AppModel {
         pane: PaneId,
         path: VPath,
         reveal: Option<VPath>,
-        restore_branch: bool,
+        mode: NavigationMode,
         sender: &ComponentSender<Self>,
     ) {
         let path = self.archive_mounts.resolve(&path);
-        self.active_pane = pane;
-        self.focus_active_files();
+        let restore_branch = mode == NavigationMode::RestoreBranch;
+        if mode != NavigationMode::FollowShell {
+            self.active_pane = pane;
+            self.focus_active_files();
+        }
         self.record_recent(path.clone());
         let state = self.pane_mut(pane);
         state.remember_navigation();
@@ -391,10 +426,24 @@ impl AppModel {
             return;
         }
         let path = self.archive_mounts.display(&path);
+        let visits = self
+            .folder_visits
+            .entry(path.to_storage_string())
+            .or_default();
+        *visits = visits.saturating_add(1);
         self.recent.retain(|candidate| candidate != &path);
         self.recent.insert(0, path);
+        self.trim_recent();
+    }
+
+    pub(super) fn trim_recent(&mut self) {
+        self.searches
+            .recent
+            .truncate(self.workflow.recent_limit.clamp(5, 100) as usize);
         self.recent
             .truncate(self.workflow.recent_limit.clamp(5, 100) as usize);
+        let retained: HashSet<_> = self.recent.iter().map(VPath::to_storage_string).collect();
+        self.folder_visits.retain(|key, _| retained.contains(key));
     }
 
     pub(super) fn open_row(&mut self, pane: PaneId, row: u32, sender: &ComponentSender<Self>) {
@@ -454,7 +503,7 @@ impl AppModel {
             // A selected folder may not be present in an early listing batch yet.
             if state.loading && root.listing.is_some() {
                 root.loading = true;
-                root.error.clone_from(&state.error);
+                root.error.clone_from(&state.listing_error);
                 state.miller_revision = state.miller_revision.wrapping_add(1);
                 return;
             }
@@ -480,7 +529,7 @@ impl AppModel {
             root.base_listing = state.tabs[state.active_tab].base_listing.clone();
             root.listing = listing;
             root.loading = state.loading;
-            root.error.clone_from(&state.error);
+            root.error.clone_from(&state.listing_error);
         } else {
             let saved_width = state
                 .folder_views
@@ -495,7 +544,7 @@ impl AppModel {
                 listing,
                 selected_row: None,
                 loading: state.loading,
-                error: state.error.clone(),
+                error: state.listing_error.clone(),
                 width: saved_width,
             });
             state.miller_focus = None;
@@ -729,7 +778,22 @@ impl AppModel {
             ListingEvent::Failed(error) => {
                 state.loading = false;
                 state.listing_cancel = None;
-                state.error = Some(error.to_string());
+                if matches!(error, IndexError::ListingTimeout { .. })
+                    && state
+                        .active()
+                        .listing
+                        .as_ref()
+                        .is_some_and(|listing| listing.is_complete())
+                {
+                    // As with stalled live updates, keep a complete snapshot usable.
+                    state.error = Some(error.to_string());
+                } else {
+                    // A failed stream may already have published a partial listing.
+                    state.listing_error = Some(error.to_string());
+                    state.active_mut().listing = None;
+                    state.active_mut().base_listing = None;
+                    state.revision = state.revision.wrapping_add(1);
+                }
             }
         }
         let should_filter = state
@@ -764,27 +828,18 @@ impl AppModel {
     pub(super) fn on_rename_finished(
         &mut self,
         pane: PaneId,
-        source: VPath,
-        destination: VPath,
-        result: Result<(), String>,
+        result: Result<RenameRecord, String>,
         sender: &ComponentSender<Self>,
     ) {
-        self.refresh_search(sender);
         match result {
-            Ok(()) => {
-                if let Some(color) = self.tags.remove(&source.to_storage_string()) {
-                    self.tags.insert(destination.to_storage_string(), color);
-                    self.tags_revision = self.tags_revision.wrapping_add(1);
-                    self.persist_session();
-                }
-                self.record_history(HistoryEntry::Rename {
-                    from: source,
-                    to: destination,
-                });
+            Ok(record) => {
+                self.move_rename_tags(std::slice::from_ref(&record), HistoryDirection::Redo);
+                self.record_history(HistoryEntry::Rename(Box::new(record)));
                 self.start_listing(pane, sender);
             }
             Err(error) => self.pane_mut(pane).error = Some(error),
         }
+        self.refresh_search(sender);
     }
 
     pub(super) fn on_open_cursor(&mut self, sender: &ComponentSender<Self>) {
@@ -950,6 +1005,9 @@ impl AppModel {
             }
             if let Some(preview_visible) = workspace.preview_visible {
                 self.preview_visible = preview_visible;
+            }
+            if let Some(width) = workspace.sidebar_width {
+                self.sidebar_width = width.clamp(SIDEBAR_MIN_WIDTH, SIDEBAR_MAX_WIDTH);
             }
             if let Some(preview_width) = workspace.preview_width {
                 self.preview_width = preview_width.clamp(PREVIEW_MIN_WIDTH, PREVIEW_MAX_WIDTH);

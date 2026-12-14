@@ -2,6 +2,17 @@ use super::*;
 use relm4::{Component, ComponentController};
 
 #[test]
+fn mount_roots_distinguish_local_drives_from_remote_locations() {
+    assert!(!remote_root(&gio::File::for_path("/run/media/user/Data")));
+    assert!(remote_root(&gio::File::for_uri(
+        "sftp://example.invalid/team"
+    )));
+    assert!(remote_root(&gio::File::for_path(
+        glib::user_runtime_dir().join("gvfs/smb-share:server=nas,share=team")
+    )));
+}
+
+#[test]
 fn removal_checks_sources_destinations_and_path_boundaries() {
     let roots = vec![
         VPath::from(std::path::Path::new("/media/usb")),
@@ -180,6 +191,16 @@ fn gtk_device_removal_updates_sidebar_and_handles_busy_drives() {
             .1
             .has_css_class("sidebar-row-active")
     );
+    wait_until(|| {
+        app.widgets()
+            .sidebar_devices
+            .rows
+            .iter()
+            .all(|(_, button)| {
+                ux_tests::descendant::<gtk::ProgressBar>(button)
+                    .is_some_and(|bar| bar.is_visible() && (0.0..=1.0).contains(&bar.fraction()))
+            })
+    });
     snapshot(&app, "devices-ready");
     assert!(
         device_menu_action(&app.widgets().sidebar_devices.rows[0].1, "Open in new tab").is_some()
@@ -350,6 +371,8 @@ fn gtk_device_removal_updates_sidebar_and_handles_busy_drives() {
             && app.model().pane(active).current_directory().as_path() == projects.join("nested")
     });
     assert!(merged.has_css_class("sidebar-row-active"));
+    assert!(ux_tests::descendant::<gtk::ProgressBar>(&merged).is_none());
+    assert!(ux_tests::has_text(&merged, "Connected"));
     snapshot(&app, "remote-saved-and-mounted-merged");
     app.emit(AppMsg::RemoveRemote(saved.clone()));
     wait_until(|| {

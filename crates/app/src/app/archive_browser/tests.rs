@@ -215,18 +215,29 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
 }
 
 fn reveal_inspector_metadata(app: &relm4::Controller<AppModel>) {
-    let adjustment = app
-        .widgets()
-        .preview
-        .read_only_value
+    let value = app.widgets().preview.read_only_value.clone();
+    let scroll = value
         .ancestor(gtk::ScrolledWindow::static_type())
         .unwrap()
         .downcast::<gtk::ScrolledWindow>()
-        .unwrap()
-        .vadjustment();
-    wait_until(|| adjustment.upper() - adjustment.page_size() >= 300.0);
-    adjustment.set_value(300.0);
-    assert!(adjustment.value() > 0.0);
+        .unwrap();
+    // Collapsible sections can leave the entire inspector in view. Reveal
+    // the actual row and check its bounds at the current font and scale.
+    let adjustment = scroll.vadjustment();
+    wait_until(|| {
+        if !value.is_mapped() || value.height() == 0 || adjustment.page_size() <= 0.0 {
+            return false;
+        }
+        let bounds = value.compute_bounds(&scroll).unwrap();
+        let top = f64::from(bounds.y());
+        let bottom = top + f64::from(bounds.height());
+        if top >= 0.0 && bottom <= adjustment.page_size() {
+            return true;
+        }
+        let offset = adjustment.value();
+        adjustment.clamp_page(offset + top, offset + bottom);
+        false
+    });
 }
 
 fn launch(left: VPath, right: VPath, session: Option<SessionState>) -> relm4::Controller<AppModel> {

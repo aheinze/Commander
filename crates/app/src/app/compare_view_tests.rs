@@ -72,40 +72,47 @@ fn gtk_compare_reviews_directions_mirror_contents_and_rejects_stale_plans() {
         app.model().operation_engine.clone(),
         left.clone().into(),
         right.clone().into(),
+        app.model().sync_profiles.clone(),
         app.sender().clone(),
     )
     .unwrap();
-    wait_until(|| !state.busy.get() && state.plan.borrow().is_some());
+    wait_until(|| !state.busy.get() && state.review.borrow().is_some());
     assert_eq!(state.store.n_items(), 2);
     assert!(!right.join("new folder").exists());
-    assert!(state.status.text().contains("sizes and modification times"));
+    assert!(state.space.text().contains("sizes and modification times"));
     state.mirror.set_active(true);
-    assert_eq!(state.store.n_items(), 3);
+    assert_eq!(
+        state.store.n_items(),
+        4,
+        "Mirror shows the folder and its child separately"
+    );
     state.direction.set_selected(1);
     assert!(state.route.text().starts_with("Right → Left"));
-    assert!(
-        state
-            .plan
-            .borrow()
-            .as_ref()
-            .unwrap()
-            .actions
-            .iter()
-            .any(|action| action.kind == SyncActionKind::Trash
-                && action.relative_path == std::path::Path::new("new folder"))
-    );
+    {
+        let review = state.review.borrow();
+        let review = review.as_ref().unwrap();
+        assert_eq!(review.totals().trash, 1);
+        assert!(
+            review
+                .rows
+                .iter()
+                .zip(&review.snapshot().entries)
+                .any(|(row, e)| row.kind == ReviewKind::Trash
+                    && e.relative_path == std::path::Path::new("new folder"))
+        );
+    }
     state.direction.set_selected(0);
     state.verify.set_active(true);
     wait_until(|| {
         !state.busy.get()
             && state
-                .plan
+                .review
                 .borrow()
                 .as_ref()
-                .is_some_and(|plan| plan.verified)
+                .is_some_and(|review| review.snapshot().verified)
     });
-    assert_eq!(state.store.n_items(), 4);
-    assert!(state.status.text().contains("1 replacement"));
+    assert_eq!(state.store.n_items(), 5);
+    assert!(state.summary.text().contains("1 replacement"));
     snapshot(app.widget(), "compare-reviewed-plan");
     std::fs::write(right.join("arrived after review.txt"), "unreviewed").unwrap();
     state.apply.emit_clicked();
@@ -115,7 +122,7 @@ fn gtk_compare_reviews_directions_mirror_contents_and_rejects_stale_plans() {
     assert!(!state.apply.is_sensitive());
     state.mirror.set_active(false);
     state.refresh.emit_clicked();
-    wait_until(|| !state.busy.get() && state.plan.borrow().is_some());
+    wait_until(|| !state.busy.get() && state.review.borrow().is_some());
     state.apply.emit_clicked();
     wait_until(|| !state.busy.get() && state.status.text().starts_with("Applied"));
     assert_eq!(std::fs::read(right.join("notes.txt")).unwrap(), b"AAAA");
@@ -124,7 +131,7 @@ fn gtk_compare_reviews_directions_mirror_contents_and_rejects_stale_plans() {
     assert!(right.join("arrived after review.txt").exists());
     assert!(!state.apply.is_sensitive());
     state.refresh.emit_clicked();
-    wait_until(|| !state.busy.get() && state.plan.borrow().is_some());
+    wait_until(|| !state.busy.get() && state.review.borrow().is_some());
     assert_eq!(
         state.store.n_items(),
         0,
@@ -156,4 +163,217 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
         .render_texture(snapshot.to_node().unwrap(), None)
         .save_to_png(std::path::Path::new(&directory).join(format!("{name}.png")))
         .unwrap();
+}
+
+fn children(widget: &impl IsA<gtk::Widget>) -> Vec<gtk::Widget> {
+    let mut nodes = vec![widget.as_ref().clone()];
+    let mut child = widget.as_ref().first_child();
+    while let Some(w) = child {
+        child = w.next_sibling();
+        nodes.extend(children(&w));
+    }
+    nodes
+}
+fn checked_row(state: &Comparison, name: &str) -> gtk::CheckButton {
+    let find = || {
+        children(&state.list)
+            .into_iter()
+            .filter_map(|w| w.downcast::<gtk::Label>().ok())
+            .find(|l| l.text() == name && l.is_mapped())
+            .and_then(|label| {
+                super::super::ux_tests::descendant::<gtk::CheckButton>(&label.parent()?)
+            })
+    };
+    wait_until(|| find().is_some());
+    find().unwrap()
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_compare_selects_subtrees_and_restores_profiles_without_applying() {
+    use crate::app::ux_tests::{button, descendant, launch};
+    use std::fs;
+    let fixture = tempfile::tempdir().unwrap();
+    let left = fixture.path().join("Source");
+    let right = fixture.path().join("Backup");
+    fs::create_dir_all(left.join("docs")).unwrap();
+    fs::create_dir_all(right.join("only")).unwrap();
+    fs::write(left.join("docs/a.txt"), "alpha").unwrap();
+    fs::write(left.join("docs/b.txt"), "second").unwrap();
+    fs::write(left.join("docs/debug.log"), "excluded").unwrap();
+    fs::write(right.join("only/keep.log"), "protected").unwrap();
+    fs::write(right.join("only/delete.txt"), "old").unwrap();
+    fs::write(left.join("readme.txt"), "new\n").unwrap();
+    fs::write(right.join("readme.txt"), "previous\n").unwrap();
+    for dir in [&left, &right] {
+        fs::write(dir.join("unchanged.txt"), "same").unwrap();
+    }
+    let app = launch(&left);
+    let open = |a: &std::path::Path, b: &std::path::Path| {
+        let state = show(
+            app.model().vfs.clone(),
+            app.model().operation_engine.clone(),
+            a.into(),
+            b.into(),
+            app.model().sync_profiles.clone(),
+            app.sender().clone(),
+        )
+        .unwrap();
+        wait_until(|| !state.busy.get() && state.review.borrow().is_some());
+        state
+    };
+    let s = open(&left, &right);
+    s.mirror.set_active(true);
+    s.exclude.set_text("*.log, .git, node_modules");
+    assert!(!s.apply.is_sensitive());
+    assert_eq!(s.store.n_items(), 0);
+    s.verify.set_active(true);
+    wait_until(|| !s.busy.get() && s.review.borrow().is_some());
+    assert!(s.space.text().contains("15 B required"));
+    let menu = s.profile_menu.popover().unwrap();
+    s.profile_menu.popup();
+    wait_until(|| menu.is_mapped());
+    descendant::<gtk::Entry>(&menu).unwrap().set_text("Backup");
+    button(&menu, "Save").unwrap().emit_clicked();
+    wait_until(|| !menu.is_visible() && app.model().sync_profiles.contains_key("Backup"));
+    app.widget().visible_dialog().unwrap().close();
+    wait_until(|| s.closed.get());
+
+    let state = open(&right, &left);
+    let menu = state.profile_menu.popover().unwrap();
+    state.profile_menu.popup();
+    wait_until(|| menu.is_mapped());
+    button(&menu, "load-sync-profile").unwrap().emit_clicked();
+    wait_until(|| !menu.is_visible() && !state.busy.get() && state.review.borrow().is_some());
+    assert!(state.verify.is_active() && state.mirror.is_active());
+    assert_eq!(state.roots.borrow().0.as_path(), left.as_path());
+    assert_eq!(state.exclude.text(), "*.log, .git, node_modules");
+    assert!(!right.join("docs").exists());
+    assert!(right.join("only/delete.txt").exists());
+    let filter = |which| {
+        state.filter.set_selected(
+            Filter::OPTIONS
+                .iter()
+                .position(|(f, _)| *f == which)
+                .unwrap() as u32,
+        )
+    };
+    filter(Filter::Conflicts);
+    assert_eq!(state.store.n_items(), 0);
+    assert!(state.empty.is_visible());
+    filter(Filter::Identical);
+    assert!(!state.empty.is_visible());
+    assert_eq!(state.store.n_items(), 1);
+    assert!(!state.select.is_sensitive());
+    assert!(
+        state
+            .summary
+            .text()
+            .contains("selected outside this filter")
+    );
+    state.clear.emit_clicked();
+    assert!(!state.apply.is_sensitive());
+    filter(Filter::Modified);
+    assert_eq!(state.store.n_items(), 1);
+    let dialog = app.widget().visible_dialog().unwrap();
+    wait_until(|| button(&state.list, "Compare files").is_some_and(|b| b.is_mapped()));
+    button(&state.list, "Compare files").unwrap().emit_clicked();
+    wait_until(|| {
+        app.widget().visible_dialog().is_some_and(|d| {
+            d.has_css_class("file-compare-dialog")
+                && children(&d)
+                    .iter()
+                    .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                    .any(|l| l.text().contains("Difference groups: 1"))
+        })
+    });
+    app.widget().visible_dialog().unwrap().close();
+    wait_until(|| app.widget().visible_dialog().as_ref() == Some(&dialog));
+    assert!(!state.apply.is_sensitive());
+    filter(Filter::New);
+    assert_eq!(state.store.n_items(), 3);
+    checked_row(&state, "docs/").set_active(true);
+    assert!(state.select.is_active());
+    checked_row(&state, "docs/b.txt").set_active(false);
+    assert!(state.select.is_inconsistent());
+    assert!(checked_row(&state, "docs/").is_inconsistent());
+    assert!(state.space.text().contains("5 B required"));
+    assert_eq!(state.apply.label().unwrap(), "Apply 2 changes");
+    filter(Filter::DestinationOnly);
+    state.select.set_active(true);
+    filter(Filter::Changes);
+    assert_eq!(state.apply.label().unwrap(), "Apply 3 changes");
+    snapshot(app.widget(), "selective-sync");
+    dialog.set_content_width(620);
+    theme::apply_appearance(AppearanceMode::Light);
+    snapshot(app.widget(), "selective-sync-compact");
+    for w in children(&dialog) {
+        if w.is_mapped()
+            && (w.is::<gtk::Button>() || w.is::<gtk::DropDown>() || w.is::<gtk::CheckButton>())
+        {
+            let bounds = w.compute_bounds(&dialog).unwrap();
+            assert!(
+                bounds.x() >= 0.0 && bounds.x() + bounds.width() <= dialog.width() as f32 + 1.0,
+                "Control overflow in sync"
+            );
+        }
+    }
+    state.apply.emit_clicked();
+    wait_until(|| !state.busy.get() && state.status.text().starts_with("Applied"));
+    assert_eq!(fs::read(right.join("docs/a.txt")).unwrap(), b"alpha");
+    assert!(!right.join("docs/b.txt").exists());
+    assert!(!right.join("docs/debug.log").exists());
+    assert!(right.join("only/keep.log").exists());
+    assert!(!right.join("only/delete.txt").exists());
+    assert_eq!(fs::read(right.join("readme.txt")).unwrap(), b"previous\n");
+    state.profile_menu.popup();
+    wait_until(|| menu.is_mapped());
+    button(&menu, "remove-sync-profile").unwrap().emit_clicked();
+    wait_until(|| app.model().sync_profiles.is_empty());
+    dialog.close();
+    wait_until(|| state.closed.get());
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_compare_previews_the_captured_native_path_when_its_label_is_lossy() {
+    use std::{fs, os::unix::ffi::OsStrExt};
+    let fixture = tempfile::tempdir().unwrap();
+    let left = fixture.path().join("left");
+    let right = fixture.path().join("right");
+    let name = OsStr::from_bytes(b"notes-\xff.txt");
+    for folder in [&left, &right] {
+        fs::create_dir(folder).unwrap();
+        fs::write(
+            folder.join(name.to_string_lossy().as_ref()),
+            "identical decoy",
+        )
+        .unwrap();
+    }
+    fs::write(left.join(name), "first").unwrap();
+    fs::write(right.join(name), "second revision").unwrap();
+    let app = crate::app::ux_tests::launch(&left);
+    let state = show(
+        app.model().vfs.clone(),
+        app.model().operation_engine.clone(),
+        left.into(),
+        right.into(),
+        BTreeMap::new(),
+        app.sender().clone(),
+    )
+    .unwrap();
+    wait_until(|| !state.busy.get());
+    state.verify.set_active(true);
+    wait_until(|| !state.busy.get() && state.store.n_items() == 1);
+    state.list.emit_by_name::<()>("activate", &[&0u32]);
+    wait_until(|| {
+        app.widget().visible_dialog().is_some_and(|d| {
+            d.has_css_class("file-compare-dialog")
+                && children(&d)
+                    .iter()
+                    .filter_map(|w| w.downcast_ref::<gtk::Label>())
+                    .any(|l| l.text().contains("Difference groups: 1"))
+        })
+    });
 }

@@ -179,7 +179,7 @@ fn measure_selected_entries_with_extra(
             paths.insert(path.clone());
         }
     }
-    let mut result = measure_folder_paths(vfs, &paths.into_iter().collect::<Vec<_>>(), cancel)?;
+    let mut result = measure_folder_paths(vfs, paths, cancel)?;
     result.skipped = result
         .skipped
         .saturating_add(selection.len().saturating_sub(found.len()) as u64);

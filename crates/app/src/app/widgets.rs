@@ -11,53 +11,70 @@ pub(super) struct SidebarFavorites {
 }
 
 impl AppWidgets {
-    /// Marks whichever sidebar rows point at the directory the active pane is showing.
-    ///
-    /// This is the sidebar's orientation cue: without it the list cannot say where you are.
+    /// One location cue, even when the path is also listed in Recent.
     pub(super) fn render_sidebar_active(&mut self, active: &VPath) {
         if self.rendered_active_location.as_ref() == Some(active) {
             return;
         }
         self.rendered_active_location = Some(active.clone());
-        let remote_match = self
-            .sidebar_remote_rows
-            .iter()
-            .filter(|(path, _)| active.as_path().starts_with(path.as_path()))
-            .max_by_key(|(path, _)| path.as_path().components().count())
-            .map(|(_, button)| button.clone());
-        // Exactly one row lights up. A location can appear as a place, a favorite and a
-        // recent at once; marking all three would read as three separate cues.
-        let mut rows = self
+        let permanent = self
             .sidebar_places
             .iter()
             .chain(&self.sidebar_devices.rows)
             .chain(&self.sidebar_remote_rows)
-            .chain(&self.sidebar_bookmark_rows)
-            .chain(&self.sidebar_recent_rows);
-        let mut marked = false;
-        for (path, button) in rows.by_ref() {
-            if !marked && (path == active || remote_match.as_ref() == Some(button)) {
-                marked = true;
+            .chain(&self.sidebar_bookmark_rows);
+        // Prefer the deepest component match. A history entry is a fallback,
+        // since every navigation can create an exact match in Recent.
+        let current = permanent
+            .clone()
+            .filter(|(path, _)| active.as_path().starts_with(path.as_path()))
+            .min_by_key(|(path, _)| std::cmp::Reverse(path.as_path().components().count()))
+            .or_else(|| {
+                self.sidebar_recent_rows
+                    .iter()
+                    .find(|(path, _)| path == active)
+            })
+            .map(|(_, button)| button);
+        for (_, button) in permanent.chain(&self.sidebar_recent_rows) {
+            if Some(button) == current {
                 button.add_css_class("sidebar-row-active");
             } else {
                 button.remove_css_class("sidebar-row-active");
+            }
+        }
+        for group in self
+            .sidebar_groups
+            .iter()
+            .chain(&self.sidebar_favorite_groups)
+        {
+            if current.is_some_and(|button| button.is_ancestor(&group.content)) {
+                group.heading.add_css_class("sidebar-current-group");
+            } else {
+                group.heading.remove_css_class("sidebar-current-group");
             }
         }
     }
 
     pub(super) fn render_sidebar_remotes(
         &mut self,
-        remotes: &[String],
-        names: &BTreeMap<String, String>,
-        devices: &devices::DeviceState,
+        model: &AppModel,
         sender: &ComponentSender<AppModel>,
     ) {
+        let remotes = model.remote_uris.as_slice();
+        let names = &model.remote_names;
+        let devices = &model.devices;
+        let requests = model
+            .remote_requests
+            .each_ref()
+            .map(|request| request.as_ref().map(|r| r.id));
         if self.rendered_remotes == remotes
             && &self.rendered_remote_names == names
+            && self.rendered_remote_requests == requests
             && self.rendered_remote_devices == Some(devices.revision())
         {
             return;
         }
+        self.rendered_remote_requests = requests;
         self.rendered_remotes = remotes.to_vec();
         self.rendered_remote_names = names.clone();
         self.rendered_remote_devices = Some(devices.revision());
@@ -75,13 +92,30 @@ impl AppWidgets {
                 .split_once("://")
                 .map_or(uri.as_str(), |(_, endpoint)| endpoint);
             let label = names.get(uri).map_or(label, String::as_str);
-            let button = sidebar_button(label, "commander-server-symbolic");
+            let connecting = model
+                .remote_requests
+                .iter()
+                .flatten()
+                .any(|request| &request.uri == uri);
+            let status = if connecting {
+                sidebar::Connection::Connecting
+            } else if let Some(mount) = &mount {
+                if devices.disconnecting(&mount.key) {
+                    sidebar::Connection::Disconnecting
+                } else {
+                    sidebar::Connection::Connected
+                }
+            } else {
+                sidebar::Connection::Disconnected
+            };
+            let available = !connecting && mount.as_ref().is_none_or(|m| !m.busy);
+            let button = sidebar::remote_button(label, status);
+            button.set_sensitive(available);
             button.set_hexpand(true);
             button.set_tooltip_text(Some(uri));
             if let Some(mount) = &mount {
                 self.sidebar_remote_rows
                     .push((mount.destination.clone(), button.clone()));
-                button.set_sensitive(!mount.busy);
                 let destination = mount.destination.clone();
                 install_file_drop_target(&button, sender, self.file_drag_ui.clone(), move |_| {
                     Some(destination.clone())
@@ -116,7 +150,6 @@ impl AppWidgets {
                         move || AppMsg::RemoveDevice(key.clone()),
                     );
                 }
-                actions.set_sensitive(!mount.busy);
                 menus::separator(&actions);
             } else {
                 let uri = uri.clone();
@@ -129,6 +162,7 @@ impl AppWidgets {
                     move || AppMsg::ConnectRemote(uri.clone()),
                 );
             }
+            actions.set_sensitive(available);
             for (label, icon, action) in [
                 (
                     "Edit connection…",
@@ -171,7 +205,8 @@ impl AppWidgets {
                     icon_button("commander-eject-symbolic", "Disconnect remote connection");
                 disconnect.add_css_class("flat");
                 disconnect.add_css_class("sidebar-device-eject");
-                disconnect.set_sensitive(!mount.busy);
+                disconnect.set_sensitive(available);
+                disconnect.set_valign(gtk::Align::Center);
                 let input = sender.input_sender().clone();
                 disconnect.connect_clicked(move |_| {
                     let _ = input.send(AppMsg::RemoveDevice(mount.key.clone()));
@@ -198,15 +233,6 @@ impl AppWidgets {
         while let Some(child) = self.sidebar_workspaces.first_child() {
             remove_sidebar_popovers(&child);
             self.sidebar_workspaces.remove(&child);
-        }
-        if workspaces.is_empty() {
-            let empty = gtk::Label::new(Some("No saved workspaces"));
-            empty.add_css_class("dim-label");
-            empty.add_css_class("sidebar-empty");
-            empty.set_xalign(0.0);
-            empty.set_wrap(true);
-            self.sidebar_workspaces.append(&empty);
-            return;
         }
         for (index, workspace) in workspaces.iter().enumerate() {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
@@ -322,21 +348,8 @@ impl AppWidgets {
             remove_sidebar_popovers(&child);
             self.sidebar_recent.remove(&child);
         }
-        if recent.is_empty() {
-            let empty = gtk::Label::new(Some("No recent locations"));
-            empty.add_css_class("dim-label");
-            empty.add_css_class("sidebar-empty");
-            empty.set_xalign(0.0);
-            self.sidebar_recent.append(&empty);
-            return;
-        }
-        for path in recent {
-            let label = path
-                .file_name()
-                .and_then(OsStr::to_str)
-                .filter(|name| !name.is_empty())
-                .unwrap_or("/");
-            let button = sidebar_button(label, "commander-rotate-ccw-clock-symbolic");
+        for (path, (label, parent)) in recent.iter().zip(sidebar::recent_labels(recent)) {
+            let button = sidebar::recent_button(&label, parent.as_deref());
             button.set_tooltip_text(Some(&path.to_string()));
             self.sidebar_recent_rows
                 .push((path.clone(), button.clone()));
@@ -349,7 +362,7 @@ impl AppWidgets {
             install_file_drop_target(&button, sender, Rc::clone(&self.file_drag_ui), move |_| {
                 Some(drop_destination.clone())
             });
-            let (menu, actions) = sidebar_context_menu(&button, label);
+            let (menu, actions) = sidebar_context_menu(&button, &label);
             menus::location_actions(&menu, &actions, path, true, sender.input_sender());
             menus::separator(&actions);
             let path = path.clone();
@@ -364,7 +377,7 @@ impl AppWidgets {
             menus::message(
                 &menu,
                 &actions,
-                "Clear recent locations",
+                "Clear recent locations and searches",
                 "commander-trash-symbolic",
                 sender.input_sender(),
                 || AppMsg::ClearRecent,
@@ -398,12 +411,10 @@ impl AppWidgets {
             remove_sidebar_popovers(&child);
             self.sidebar_bookmarks.remove(&child);
         }
-        if bookmarks.is_empty() && groups.is_empty() {
-            let empty = gtk::Label::new(Some("No bookmarks yet"));
-            empty.add_css_class("dim-label");
-            empty.add_css_class("sidebar-empty");
-            empty.set_xalign(0.0);
-            self.sidebar_bookmarks.append(&empty);
+        let ungrouped = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        if !bookmarks.is_empty() {
+            sidebar::favorites::install_drop(&ungrouped, bookmarks, sender.input_sender());
+            self.sidebar_bookmarks.append(&ungrouped);
         }
         for (index, path) in bookmarks.iter().enumerate() {
             let label = favorite_label(path, labels);
@@ -421,34 +432,7 @@ impl AppWidgets {
             install_file_drop_target(&button, sender, Rc::clone(&self.file_drag_ui), move |_| {
                 Some(drop_destination.clone())
             });
-            let drag = gtk::DragSource::new();
-            drag.set_actions(gdk::DragAction::MOVE);
-            drag.connect_prepare(move |_, _, _| {
-                let value = format!("favorite-index:{index}");
-                Some(gdk::ContentProvider::for_value(&value.to_value()))
-            });
-            button.add_controller(drag);
-            let drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
-            {
-                let input = sender.input_sender().clone();
-                drop.connect_drop(move |_, value, _, _| {
-                    let Ok(value) = value.get::<String>() else {
-                        return false;
-                    };
-                    let Some(from) = value
-                        .strip_prefix("favorite-index:")
-                        .and_then(|source| source.parse::<usize>().ok())
-                    else {
-                        return false;
-                    };
-                    let _ = input.send(AppMsg::MoveBookmark {
-                        from,
-                        before: index,
-                    });
-                    true
-                });
-            }
-            button.add_controller(drop);
+            sidebar::favorites::install_drag(&button, path);
             let (menu, actions) = sidebar_context_menu(&button, &label);
             menus::location_actions(&menu, &actions, path, false, sender.input_sender());
             menus::separator(&actions);
@@ -498,7 +482,13 @@ impl AppWidgets {
                 actions.append(&action);
             }
             menus::install(&button, &menu);
-            self.sidebar_bookmarks.append(&button);
+            let row = sidebar::favorites::row(
+                &button,
+                "Remove from Favorites",
+                sender.input_sender(),
+                move || AppMsg::RemoveBookmark(index),
+            );
+            ungrouped.append(&row);
         }
         for (group_index, group) in groups.iter().enumerate() {
             let key = sidebar::favorite_group_key(&group.name);
@@ -510,6 +500,7 @@ impl AppWidgets {
             );
             let heading = section.heading.clone();
             heading.add_css_class("favorite-group-heading");
+            heading.set_margin_start(12);
             let add = icon_button(
                 "commander-plus-symbolic",
                 "Add current folder to this group",
@@ -557,6 +548,7 @@ impl AppWidgets {
                 move || AppMsg::RemoveFavoriteGroup(group_index),
             );
             menus::install(&heading, &menu);
+            section.content.set_margin_start(12);
             section.append_to(&self.sidebar_bookmarks);
             if group.paths.is_empty() {
                 let empty = gtk::Label::new(Some("Add the active folder with +"));
@@ -567,7 +559,6 @@ impl AppWidgets {
             }
             for (item_index, path) in group.paths.iter().enumerate() {
                 let path = VPath::from_storage_string(path);
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
                 let label = favorite_label(&path, &group.labels);
                 let button = sidebar_button(&label, "commander-folder-symbolic");
                 button.set_hexpand(true);
@@ -610,18 +601,15 @@ impl AppWidgets {
                     },
                 );
                 menus::install(&button, &menu);
-                let remove = icon_button("commander-x-symbolic", "Remove from group");
-                remove.add_css_class("flat");
-                remove.add_css_class("sidebar-remove");
-                let input = sender.input_sender().clone();
-                remove.connect_clicked(move |_| {
-                    let _ = input.send(AppMsg::RemoveGroupedFavorite {
+                let row = sidebar::favorites::row(
+                    &button,
+                    "Remove from group",
+                    sender.input_sender(),
+                    move || AppMsg::RemoveGroupedFavorite {
                         group: group_index,
                         item: item_index,
-                    });
-                });
-                row.append(&button);
-                row.append(&remove);
+                    },
+                );
                 section.content.append(&row);
             }
             self.sidebar_favorite_groups.push(section);
@@ -654,6 +642,7 @@ impl AppWidgets {
             self.palette_entry.grab_focus();
         }
         let rendered = (
+            model.folder_jumper,
             model.palette_query.clone(),
             model.keymap.profile(),
             model.palette_selection,
@@ -661,6 +650,24 @@ impl AppWidgets {
         );
         if self.rendered_palette.as_ref() == Some(&rendered) {
             return;
+        }
+        if self
+            .rendered_palette
+            .as_ref()
+            .is_none_or(|old| old.0 != model.folder_jumper)
+        {
+            if self.rendered_palette.is_some() {
+                self.palette_entry.set_text("");
+                self.palette_input_active.set(true);
+            }
+            let prompt = if model.folder_jumper {
+                "Jump to a recent folder…"
+            } else {
+                "Search commands…"
+            };
+            self.palette_entry.set_placeholder_text(Some(prompt));
+            self.palette_entry
+                .update_property(&[gtk::accessible::Property::Label(prompt)]);
         }
         self.rendered_palette = Some(rendered);
         while let Some(child) = self.palette_commands.first_child() {
@@ -683,7 +690,13 @@ impl AppWidgets {
             let icon = gtk::Image::from_icon_name("commander-search-symbolic");
             icon.set_pixel_size(24);
             icon.add_css_class("dim-label");
-            let msg = if model.palette_query.trim().is_empty() {
+            let msg = if model.folder_jumper && !model.workflow.remember_recent {
+                "Recent folders are disabled in Settings".to_owned()
+            } else if model.folder_jumper && model.palette_query.trim().is_empty() {
+                "Visit another folder to add it here".to_owned()
+            } else if model.folder_jumper {
+                "No matching folders".to_owned()
+            } else if model.palette_query.trim().is_empty() {
                 "No commands available".to_owned()
             } else {
                 format!("No commands match “{}”", model.palette_query.trim())

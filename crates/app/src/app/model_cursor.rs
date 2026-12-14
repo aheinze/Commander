@@ -66,23 +66,77 @@ impl PaneState {
         }
         self.reconcile_miller_focus();
     }
-    pub(super) fn selected_miller_sources(&self) -> Vec<VPath> {
+
+    // Use display order (including expanded folders), not SelectionKey order.
+    // The column index distinguishes a selected ancestor from the open leaf.
+    pub(super) fn selected_rows(&self) -> Box<dyn Iterator<Item = (usize, u32, VPath)> + '_> {
         if self.selection.is_empty() {
-            return Vec::new();
+            return Box::new(std::iter::empty());
         }
-        self.miller_columns
-            .iter()
-            .filter_map(|column| column.listing.as_ref())
-            .flat_map(|listing| {
-                listing
-                    .rows()
-                    .filter(|entry| {
-                        self.selection
-                            .contains(&SelectionKey::for_entry(listing.parent(), entry))
-                    })
-                    .map(|entry| listing.parent().join_name(entry.name()))
-            })
-            .collect()
+        if self.uses_tree_rows() {
+            return Box::new(
+                self.all_display_rows()
+                    .into_iter()
+                    .enumerate()
+                    .filter(|(_, row)| self.selection.contains(&row.key))
+                    .map(|(row, item)| (0, row as u32, item.path)),
+            );
+        }
+        let listings = if self.view_mode == PaneViewMode::Columns {
+            self.miller_columns
+                .iter()
+                .map(|col| col.listing.as_deref())
+                .collect::<Vec<_>>()
+        } else {
+            vec![self.active().listing.as_deref()]
+        };
+        Box::new(
+            listings
+                .into_iter()
+                .enumerate()
+                .filter_map(|(column, listing)| Some((column, listing?)))
+                .flat_map(move |(column, listing)| {
+                    listing
+                        .rows()
+                        .enumerate()
+                        .filter(move |(_, entry)| {
+                            self.selection
+                                .contains(&SelectionKey::for_entry(listing.parent(), entry))
+                        })
+                        .map(move |(row, entry)| {
+                            (column, row as u32, listing.parent().join_name(entry.name()))
+                        })
+                }),
+        )
+    }
+
+    pub(super) fn selected_paths(&self) -> Vec<VPath> {
+        self.selected_rows().map(|(_, _, path)| path).collect()
+    }
+
+    pub(super) fn selection_target(&self, jump: SelectionJump) -> Option<(usize, u32)> {
+        let cursor = if self.view_mode == PaneViewMode::Columns {
+            let column = self.active_miller_column()?;
+            (
+                column,
+                self.miller_columns[column].selected_row.unwrap_or(0),
+            )
+        } else {
+            (0, self.cursor_row)
+        };
+        // Re-resolve on activation. Sorting, filtering and live updates can
+        // change positions or remove a mark while the review is open.
+        let mut rows = self.selected_rows();
+        let (column, row, _) = match jump {
+            SelectionJump::File(target) => rows.find(|(_, _, path)| *path == target),
+            SelectionJump::Next => {
+                rows.min_by_key(|&(col, row, _)| ((col, row) <= cursor, col, row))
+            }
+            SelectionJump::Previous => {
+                rows.max_by_key(|&(col, row, _)| ((col, row) < cursor, col, row))
+            }
+        }?;
+        Some((column, row))
     }
 
     pub(super) fn retain_miller_selection(&mut self) {
@@ -497,6 +551,7 @@ impl AppModel {
         state.miller_columns[column].selected_row = Some(new);
         state.focus_miller_column(column);
         state.miller_focus = target;
+        let old_marks = state.selection.is_marked().then_some(state.selection.len());
         state.range_anchor = extend.then_some(anchor);
         if extend {
             state.selection.replace(keys);
@@ -509,7 +564,10 @@ impl AppModel {
                 state.selection.follow_cursor(key);
             }
         }
-        state.selection_revision = state.selection_revision.wrapping_add(1);
+        // Moving through the same marks must not restart their size worker.
+        if extend || !state.selection.is_marked() || old_marks != Some(state.selection.len()) {
+            state.selection_revision = state.selection_revision.wrapping_add(1);
+        }
         state.clear_restore_selection();
         state.miller_revision = state.miller_revision.wrapping_add(1);
         state.focus_files_epoch = state.focus_files_epoch.wrapping_add(1);
@@ -606,6 +664,7 @@ impl AppModel {
         };
         let state = self.pane_mut(pane);
         state.cursor_row = new;
+        let keep_marks = !extend && state.selection.is_marked();
         state.range_anchor = extend.then_some(anchor);
         if extend {
             state.selection.replace(keys);
@@ -614,7 +673,9 @@ impl AppModel {
             state.selection.follow_cursor(key);
         }
         state.clear_restore_selection();
-        state.selection_revision = state.selection_revision.wrapping_add(1);
+        if !keep_marks {
+            state.selection_revision = state.selection_revision.wrapping_add(1);
+        }
         state.focus_files_epoch = state.focus_files_epoch.wrapping_add(1);
     }
 

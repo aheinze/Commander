@@ -66,6 +66,7 @@ pub(super) fn publish(
                 .map_err(|e| e.to_string())?;
             journal
                 .backup(BackupRecord {
+                    directory_fingerprint: None,
                     original: change.source.clone(),
                     backup: change.backup.clone(),
                     metadata,

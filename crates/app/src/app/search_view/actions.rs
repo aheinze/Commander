@@ -121,6 +121,7 @@ impl Controls {
 
     fn sync(&self) {
         let hits = self.hits();
+        self.count.set_visible(!hits.is_empty());
         self.count.set_label(&format!("{} selected", hits.len()));
         for (button, command, tooltip) in [
             (
@@ -160,6 +161,15 @@ impl Controls {
             policy,
         };
         self.sync();
+    }
+
+    pub fn append(&self, hits: &[SearchHit]) {
+        let items: Vec<_> = hits
+            .iter()
+            .cloned()
+            .map(glib::BoxedAnyObject::new)
+            .collect();
+        self.store.splice(self.store.n_items(), 0, &items);
     }
 
     /// Replace a completed search snapshot without selecting a different file

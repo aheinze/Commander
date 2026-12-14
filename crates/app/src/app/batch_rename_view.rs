@@ -1,293 +1,424 @@
-//! Live rename plans use the same names for preview and execution.
-use super::*;
-use crate::features::rename_preview;
+//! Live rename plans use the same names and file order for preview and execution.
+mod editor;
+mod presets;
 
-pub(super) fn show(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
+use super::*;
+use crate::features::rename_preview::{self, Preset, Snapshot, Step, StepError};
+use editor::Editor;
+
+struct Batch {
+    input: relm4::Sender<AppMsg>,
+    presets: RefCell<BTreeMap<String, Preset>>,
+    steps: RefCell<Vec<Step>>,
+    active: Cell<usize>,
+    updating: Cell<bool>,
+    selector: gtk::DropDown,
+    earlier: gtk::Button,
+    later: gtk::Button,
+    remove: gtk::Button,
+    editor: Editor,
+    original: Vec<VPath>,
+    show_paths: bool,
+    sources: RefCell<Vec<VPath>>,
+    snapshot: RefCell<Option<Snapshot>>,
+    planned: RefCell<Vec<(VPath, String)>>,
+    table: gtk::ColumnView,
+    store: gio::ListStore,
+    selection: gtk::SingleSelection,
+    up: gtk::Button,
+    down: gtk::Button,
+    reset: gtk::Button,
+    feedback: notifications::Feedback,
+    status: gtk::Label,
+    apply: gtk::Button,
+}
+
+pub(super) fn show(
+    sources: Vec<VPath>,
+    presets: BTreeMap<String, Preset>,
+    sender: &ComponentSender<AppModel>,
+) {
     let Some(parent) = relm4::main_application().active_window() else {
         return;
     };
-    let (dialog, view) = dialogs::utility_dialog("Batch Rename", 780, 640, "batch-rename-dialog");
+    let (dialog, view) = dialogs::utility_dialog("Batch Rename", 820, 720, "batch-rename-dialog");
     let (root, actions) = power_tools::layout(&view);
-    let feedback = notifications::Feedback::default();
-
-    let method_index = Rc::new(Cell::new(0_usize));
-    let tabs_bar = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-    tabs_bar.add_css_class("segmented-control");
-    tabs_bar.add_css_class("batch-rename-tabs");
-    tabs_bar.set_homogeneous(true);
-    let tab_labels = ["Replace", "Add Text", "Number", "Change Case"];
-    let mut tab_buttons: Vec<gtk::ToggleButton> = Vec::with_capacity(tab_labels.len());
-    for (index, label) in tab_labels.iter().enumerate() {
-        let btn = gtk::ToggleButton::with_label(label);
-        btn.add_css_class("segmented-button");
-        if index == 0 {
-            btn.set_active(true);
-        } else if let Some(first) = tab_buttons.first() {
-            btn.set_group(Some(first));
-        }
-        tab_buttons.push(btn);
+    let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let selector = gtk::DropDown::from_strings(&[]);
+    selector.set_widget_name("rename-step");
+    selector.update_property(&[gtk::accessible::Property::Label("Edit step")]);
+    selector.set_hexpand(true);
+    let earlier = icon_button("go-up-symbolic", "Move step earlier");
+    let later = icon_button("go-down-symbolic", "Move step later");
+    let remove = icon_button("commander-trash-symbolic", "Remove step");
+    let add = power_tools::button("Add step");
+    let menu = gtk::MenuButton::builder().label("Presets").build();
+    toolbar.append(&selector);
+    for button in [&earlier, &later, &remove, &add] {
+        toolbar.append(button);
     }
-    for btn in &tab_buttons {
-        tabs_bar.append(btn);
-    }
-    root.append(&tabs_bar);
-
-    let config_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    config_card.add_css_class("batch-rename-card");
-
-    let find = gtk::Entry::builder()
-        .placeholder_text("Text to find")
-        .build();
-    let replacement = gtk::Entry::builder()
-        .placeholder_text("Replacement; regex groups use $1 or ${name}")
-        .build();
-    let match_case = gtk::CheckButton::with_label("Match case");
-    let regex = gtk::CheckButton::with_label("Regular expression");
-    let replace_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    replace_box.append(&power_tools::field("Find", &find));
-    replace_box.append(&power_tools::field("Replace", &replacement));
-    let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    toggles.add_css_class("batch-rename-toggles");
-    toggles.append(&match_case);
-    toggles.append(&regex);
-    replace_box.append(&toggles);
-    let prefix = gtk::Entry::builder()
-        .placeholder_text("Text before filename")
-        .build();
-    let suffix = gtk::Entry::builder()
-        .placeholder_text("Text after filename")
-        .build();
-    let add_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    add_box.append(&power_tools::field("Prefix", &prefix));
-    add_box.append(&power_tools::field("Suffix", &suffix));
-    let template = gtk::Entry::new();
-    template.set_text("{name} {n}");
-    template.set_tooltip_text(Some("{name}: original name; {n}: sequence number"));
-    let start = gtk::SpinButton::with_range(0.0, 999_999.0, 1.0);
-    start.set_value(1.0);
-    let padding = gtk::SpinButton::with_range(1.0, 8.0, 1.0);
-    padding.set_value(2.0);
-    let number_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    number_box.append(&power_tools::field("Template", &template));
-    let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-    numbers.append(&power_tools::field("Start", &start));
-    numbers.append(&power_tools::field("Digits", &padding));
-    number_box.append(&numbers);
-    let case_mode = gtk::DropDown::from_strings(&["lowercase", "UPPERCASE", "Title Case"]);
-    let case_box = power_tools::field("Case", &case_mode);
-    for section in [&replace_box, &add_box, &number_box, &case_box] {
-        config_card.append(section);
-    }
-    let keep = gtk::CheckButton::with_label("Keep file extensions unchanged");
-    keep.set_active(true);
-    let footer_opts = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    footer_opts.add_css_class("batch-rename-options-footer");
-    footer_opts.append(&keep);
-    config_card.append(&footer_opts);
-    root.append(&config_card);
+    toolbar.append(&menu);
+    root.append(&toolbar);
+    let editor = Editor::new(&root);
+    let first = editor.read();
 
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
-    let table = power_tools::text_table(&store, &["Current name", "New name", "Status"]);
-    let table_frame = power_tools::table_scroll(&table, "Rename preview");
-    table_frame.add_css_class("power-tools-table-card");
-    root.append(&table_frame);
-    let status = power_tools::summary(None);
-    status.set_xalign(0.0);
-    status.set_wrap(true);
-    root.append(&status);
+    // Search results can include the same basename from different folders.
+    let show_paths = common_parent(&sources).is_err();
+    let current = if show_paths {
+        "Current path"
+    } else {
+        "Current name"
+    };
+    let table = power_tools::text_table(&store, &[current, "New name", "Status"]);
+    let selection = gtk::SingleSelection::new(Some(store.clone()));
+    table.set_model(Some(&selection));
+    root.append(&power_tools::table_scroll(&table, "Rename preview"));
+    let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let status = power_tools::summary(Some("Checking the selected items…"));
+    status.set_hexpand(true);
+    controls.append(&status);
+    let up = power_tools::button("Move up");
+    up.set_tooltip_text(Some("Move selected item up (Alt+Up)"));
+    let down = power_tools::button("Move down");
+    down.set_tooltip_text(Some("Move selected item down (Alt+Down)"));
+    let reset = power_tools::button("Reset order");
+    for button in [&up, &down, &reset] {
+        button.set_sensitive(false);
+        controls.append(button);
+    }
+    root.append(&controls);
     let apply = power_tools::button("Rename items");
     apply.add_css_class("suggested-action");
+    apply.set_sensitive(false);
     dialog.set_default_widget(Some(&apply));
     actions.append(&power_tools::cancel_button(&dialog));
     actions.append(&apply);
-    let planned = Rc::new(RefCell::new(Vec::<(VPath, String)>::new()));
-    // Filled by a worker: folders may be remote, and the GTK thread must never
-    // wait on them while the user types.
-    let snapshot = Rc::new(RefCell::new(None::<rename_preview::Snapshot>));
-    let refresh: Rc<dyn Fn()> = {
-        let sources = sources.clone();
-        let snapshot = snapshot.clone();
-        let method_index = Rc::clone(&method_index);
-        let find = find.clone();
-        let replacement = replacement.clone();
-        let prefix = prefix.clone();
-        let suffix = suffix.clone();
-        let template = template.clone();
-        let start = start.clone();
-        let padding = padding.clone();
-        let case_mode = case_mode.clone();
-        let keep = keep.clone();
-        let regex = regex.clone();
-        let match_case = match_case.clone();
-        let apply = apply.clone();
-        let planned = planned.clone();
-        Rc::new(move || {
-            let active_method = method_index.get();
-            for (index, section) in [&replace_box, &add_box, &number_box, &case_box]
-                .iter()
-                .enumerate()
-            {
-                section.set_visible(active_method == index);
-            }
-            feedback.validate(None, &find);
-            find.remove_css_class("error");
-            store.remove_all();
-            planned.borrow_mut().clear();
-            let expression = if active_method == 0 && regex.is_active() {
-                match regex::RegexBuilder::new(&find.text())
-                    .case_insensitive(!match_case.is_active())
-                    .build()
-                {
-                    Ok(value) => Some(value),
-                    Err(error) => {
-                        status.set_text("Preview unavailable");
-                        find.add_css_class("error");
-                        feedback
-                            .validate(Some(&format!("Invalid regular expression: {error}")), &find);
-                        apply.set_sensitive(false);
-                        return;
-                    }
-                }
-            } else {
-                None
-            };
-            let snapshot = snapshot.borrow();
-            let Some(snapshot) = snapshot.as_ref() else {
-                status.set_text("Checking the selected items…");
-                apply.set_sensitive(false);
-                return;
-            };
-            let items: Vec<_> = sources
-                .iter()
-                .enumerate()
-                .map(|(index, source)| {
-                    let original = source
-                        .file_name()
-                        .and_then(OsStr::to_str)
-                        .unwrap_or_default();
-                    let (stem, extension) =
-                        split_extension(original, keep.is_active() && !snapshot.is_dir(source));
-                    let next = match active_method {
-                        0 => expression.as_ref().map_or_else(
-                            || {
-                                replace_text(
-                                    &stem,
-                                    &find.text(),
-                                    &replacement.text(),
-                                    match_case.is_active(),
-                                )
-                            },
-                            |re| {
-                                re.replace_all(&stem, replacement.text().as_str())
-                                    .into_owned()
-                            },
-                        ),
-                        1 => format!("{}{}{}", prefix.text(), stem, suffix.text()),
-                        2 => {
-                            let n = start.value_as_int() as usize + index;
-                            let width = padding.value_as_int() as usize;
-                            template
-                                .text()
-                                .replace("{name}", &stem)
-                                .replace("{n}", &format!("{n:0width$}"))
-                        }
-                        3 => match case_mode.selected() {
-                            1 => stem.to_uppercase(),
-                            2 => title_case(&stem),
-                            _ => stem.to_lowercase(),
-                        },
-                        _ => stem,
-                    };
-                    (
-                        source.clone(),
-                        format!("{next}{extension}").trim().to_owned(),
-                    )
-                })
-                .collect();
-            let errors = rename_preview::validate(&items, snapshot);
-            let mut changed = 0;
-            for ((source, name), error) in items.iter().zip(&errors) {
-                let original = source
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default();
-                let differs = original != *name;
-                if differs {
-                    changed += 1;
-                }
-                let label = error
-                    .clone()
-                    .unwrap_or_else(|| if differs { "Ready" } else { "Unchanged" }.to_owned());
-                store.append(&glib::BoxedAnyObject::new(vec![
-                    original,
-                    name.clone(),
-                    label,
-                ]));
-            }
-            let problems = errors.iter().filter(|e| e.is_some()).count();
-            status.set_text(&format!(
-                "Items: {} · Changes: {changed} · Conflicts: {problems}. Review the new names before renaming.",
-                items.len()
-            ));
-            apply.set_sensitive(changed > 0 && problems == 0);
-            *planned.borrow_mut() = items;
-        })
-    };
-    let mut signals = Vec::new();
-    for (index, btn) in tab_buttons.iter().enumerate() {
-        let refresh = refresh.clone();
-        let method_index = Rc::clone(&method_index);
-        let id = btn.connect_toggled(move |button| {
-            if button.is_active() {
-                method_index.set(index);
-                refresh();
-            }
-        });
-        signals.push((btn.clone().upcast::<glib::Object>(), id));
-    }
-    for entry in [&find, &replacement, &prefix, &suffix, &template] {
-        let refresh = refresh.clone();
-        let id = entry.connect_changed(move |_| refresh());
-        signals.push((entry.clone().upcast::<glib::Object>(), id));
-    }
-    for toggle in [&match_case, &regex, &keep] {
-        let refresh = refresh.clone();
-        let id = toggle.connect_toggled(move |_| refresh());
-        signals.push((toggle.clone().upcast::<glib::Object>(), id));
-    }
-    {
-        let refresh = refresh.clone();
-        let id = case_mode.connect_selected_notify(move |_| refresh());
-        signals.push((case_mode.clone().upcast::<glib::Object>(), id));
-    }
-    for spin in [&start, &padding] {
-        let refresh = refresh.clone();
-        let id = spin.connect_value_changed(move |_| refresh());
-        signals.push((spin.clone().upcast::<glib::Object>(), id));
-    }
-    let input = sender.input_sender().clone();
-    let close = dialog.downgrade();
-    apply.connect_clicked(move |_| {
-        let _ = input.send(AppMsg::BatchRename(planned.borrow().clone()));
-        if let Some(close) = close.upgrade() {
-            close.close();
-        }
+
+    let state = Rc::new(Batch {
+        input: sender.input_sender().clone(),
+        presets: RefCell::new(presets),
+        steps: RefCell::new(vec![first]),
+        active: Cell::new(0),
+        updating: Cell::new(false),
+        selector,
+        earlier,
+        later,
+        remove,
+        editor,
+        original: sources.clone(),
+        show_paths,
+        sources: RefCell::new(sources.clone()),
+        snapshot: RefCell::new(None),
+        planned: RefCell::new(Vec::new()),
+        table,
+        store,
+        selection,
+        up,
+        down,
+        reset,
+        feedback: notifications::Feedback::default(),
+        status,
+        apply,
     });
-    let signals = RefCell::new(signals);
-    dialog.connect_closed(move |_| {
-        for (object, id) in signals.take() {
-            object.disconnect(id);
-        }
-    });
-    refresh();
+    state.update_step_buttons();
+    state.update_selector();
+    state.connect(&add, &dialog);
+    state.install_presets(&menu);
+    let weak = Rc::downgrade(&state);
     glib::spawn_future_local(async move {
-        if let Ok(read) =
-            gio::spawn_blocking(move || rename_preview::Snapshot::read(&sources)).await
-        {
-            snapshot.replace(Some(read));
-            refresh();
+        // Read slow or remote folders only once, off the GTK thread.
+        let result = gio::spawn_blocking(move || Snapshot::read(&sources)).await;
+        let Some(state) = weak.upgrade() else { return };
+        match result {
+            Ok(snapshot) => {
+                state.snapshot.replace(Some(snapshot));
+                state.refresh();
+            }
+            Err(_) => {
+                state.status.set_text("Preview unavailable");
+                state.feedback.error("Could not check the selected items.");
+            }
         }
+    });
+    let focus = state.editor.find.clone();
+    let owner = RefCell::new(Some(state));
+    dialog.connect_closed(move |_| {
+        owner.take();
     });
     dialog.present(Some(&parent));
-    find.grab_focus();
+    focus.grab_focus();
+}
+
+impl Batch {
+    fn connect(self: &Rc<Self>, add: &gtk::Button, dialog: &adw::Dialog) {
+        let weak = Rc::downgrade(self);
+        self.editor.connect(move || {
+            let Some(state) = weak.upgrade().filter(|s| !s.updating.get()) else {
+                return;
+            };
+            let next = state.editor.read();
+            let previous =
+                std::mem::replace(&mut state.steps.borrow_mut()[state.active.get()], next);
+            if editor::method(&previous)
+                != editor::method(&state.steps.borrow()[state.active.get()])
+            {
+                state.update_selector();
+            }
+            state.refresh();
+        });
+        let weak = Rc::downgrade(self);
+        self.selector.connect_selected_notify(move |selector| {
+            let Some(state) = weak.upgrade().filter(|s| !s.updating.get()) else {
+                return;
+            };
+            let index = selector.selected() as usize;
+            if index < state.steps.borrow().len() && index != state.active.get() {
+                // GTK is still notifying its selection model. Keep that model alive.
+                state.edit_step(index);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        add.connect_clicked(move |_| {
+            let Some(state) = weak.upgrade() else { return };
+            let next = state.steps.borrow().len();
+            state.steps.borrow_mut().push(Step::Replace {
+                find: String::new(),
+                replacement: String::new(),
+                match_case: false,
+                regex: false,
+            });
+            state.select_step(next);
+            state.editor.find.grab_focus();
+        });
+        let weak = Rc::downgrade(self);
+        self.remove.connect_clicked(move |_| {
+            let Some(state) = weak.upgrade() else { return };
+            let count = state.steps.borrow().len();
+            if count > 1 {
+                let index = state.active.get();
+                state.steps.borrow_mut().remove(index);
+                state.select_step(index.min(count - 2));
+            }
+        });
+        for (button, delta) in [(&self.earlier, -1), (&self.later, 1)] {
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                let Some(state) = weak.upgrade() else { return };
+                let index = state.active.get();
+                if let Some(next) = index.checked_add_signed(delta)
+                    && next < state.steps.borrow().len()
+                {
+                    state.steps.borrow_mut().swap(index, next);
+                    state.select_step(next);
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        self.selection.connect_selected_notify(move |_| {
+            if let Some(state) = weak.upgrade() {
+                state.update_moves();
+            }
+        });
+        for (button, delta) in [(&self.up, -1), (&self.down, 1)] {
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(state) = weak.upgrade() {
+                    state.move_item(delta);
+                }
+            });
+        }
+        let weak = Rc::downgrade(self);
+        self.reset.connect_clicked(move |_| {
+            let Some(state) = weak.upgrade() else { return };
+            let selected = state.selection.selected() as usize;
+            let position = state
+                .sources
+                .borrow()
+                .get(selected)
+                .and_then(|source| state.original.iter().position(|p| p == source));
+            state.sources.replace(state.original.clone());
+            state.refresh();
+            if let Some(index) = position {
+                state.reveal(index);
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if mods.contains(gdk::ModifierType::ALT_MASK)
+                && matches!(key, gdk::Key::Up | gdk::Key::Down)
+                && let Some(state) = weak.upgrade()
+            {
+                state.move_item(if key == gdk::Key::Up { -1 } else { 1 });
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        self.table.add_controller(keys);
+        let weak = Rc::downgrade(self);
+        let close = dialog.downgrade();
+        self.apply.connect_clicked(move |apply| {
+            if apply.is_sensitive()
+                && let Some(state) = weak.upgrade()
+            {
+                apply.set_sensitive(false);
+                let _ = state.input.send(AppMsg::BatchRename(state.planned.take()));
+                if let Some(dialog) = close.upgrade() {
+                    dialog.close();
+                }
+            }
+        });
+    }
+
+    fn select_step(&self, index: usize) {
+        self.edit_step(index);
+        self.update_selector();
+    }
+
+    fn edit_step(&self, index: usize) {
+        self.updating.set(true);
+        self.active.set(index);
+        self.editor.load(&self.steps.borrow()[index]);
+        self.updating.set(false);
+        self.update_step_buttons();
+        self.refresh();
+    }
+
+    fn update_selector(&self) {
+        let steps = self.steps.borrow();
+        let index = self.active.get();
+        let list = gtk::StringList::new(&[]);
+        for (i, step) in steps.iter().enumerate() {
+            let method = editor::METHODS[editor::method(step)];
+            list.append(&format!("Step {} of {} · {method}", i + 1, steps.len()));
+        }
+        self.updating.set(true);
+        self.selector.set_model(Some(&list));
+        self.selector.set_selected(index as u32);
+        self.updating.set(false);
+    }
+
+    fn update_step_buttons(&self) {
+        let steps = self.steps.borrow();
+        let index = self.active.get();
+        self.earlier.set_sensitive(index > 0);
+        self.later.set_sensitive(index + 1 < steps.len());
+        self.remove.set_sensitive(steps.len() > 1);
+    }
+
+    fn update_moves(&self) {
+        let position = self.selection.selected();
+        let count = self.store.n_items();
+        self.up.set_sensitive(position < count && position > 0);
+        self.down
+            .set_sensitive(position < count && position + 1 < count);
+        self.reset
+            .set_sensitive(*self.sources.borrow() != self.original);
+    }
+
+    fn move_item(&self, delta: isize) {
+        let index = self.selection.selected() as usize;
+        if let Some(next) = index.checked_add_signed(delta)
+            && next < self.store.n_items() as usize
+        {
+            self.sources.borrow_mut().swap(index, next);
+            self.refresh();
+            self.reveal(next);
+        }
+    }
+
+    fn reveal(&self, index: usize) {
+        self.selection.set_selected(index as u32);
+        self.table.scroll_to(
+            index as u32,
+            None::<&gtk::ColumnViewColumn>,
+            gtk::ListScrollFlags::FOCUS,
+            None,
+        );
+    }
+
+    fn preset(&self) -> Preset {
+        Preset {
+            keep_extensions: self.editor.keep.is_active(),
+            steps: self.steps.borrow().clone(),
+        }
+    }
+
+    fn invalid(&self, error: StepError) {
+        self.store.remove_all();
+        self.status
+            .set_text(&format!("Check step {} to preview names.", error.index + 1));
+        let field: &gtk::Widget = if error.index != self.active.get() {
+            self.selector.upcast_ref()
+        } else {
+            match self.steps.borrow()[error.index] {
+                Step::Replace { .. } => self.editor.find.upcast_ref(),
+                Step::Number { .. } => self.editor.template.upcast_ref(),
+                _ => self.selector.upcast_ref(),
+            }
+        };
+        field.add_css_class("error");
+        self.feedback.validate(Some(&error.message), field);
+    }
+
+    fn refresh(&self) {
+        self.apply.set_sensitive(false);
+        self.planned.borrow_mut().clear();
+        for field in [
+            self.editor.find.upcast_ref::<gtk::Widget>(),
+            self.editor.template.upcast_ref(),
+            self.selector.upcast_ref(),
+        ] {
+            if field.has_css_class("error") {
+                field.remove_css_class("error");
+                self.feedback.validate(None, field);
+            }
+        }
+        let snapshot = self.snapshot.borrow();
+        let Some(snapshot) = snapshot.as_ref() else {
+            return;
+        };
+        let items = match self.preset().plan(&self.sources.borrow(), snapshot) {
+            Ok(items) => items,
+            Err(error) => return self.invalid(error),
+        };
+        let errors = rename_preview::validate(&items, snapshot);
+        let mut changed = 0;
+        let mut rows = Vec::with_capacity(items.len());
+        for ((source, name), error) in items.iter().zip(&errors) {
+            let original = source
+                .file_name()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let differs = original != *name;
+            changed += usize::from(differs);
+            let label = error
+                .as_deref()
+                .unwrap_or(if differs { "Ready" } else { "Unchanged" });
+            rows.push(glib::BoxedAnyObject::new(vec![
+                if self.show_paths {
+                    source.to_string()
+                } else {
+                    original
+                },
+                name.clone(),
+                label.to_owned(),
+            ]));
+        }
+        let selected = self.selection.selected();
+        self.store.splice(0, self.store.n_items(), &rows);
+        if selected < self.store.n_items() {
+            self.selection.set_selected(selected);
+        }
+        self.update_moves();
+        let problems = errors.iter().filter(|e| e.is_some()).count();
+        self.status.set_text(&format!(
+            "Items: {} · Changes: {changed} · Conflicts: {problems}",
+            items.len()
+        ));
+        *self.planned.borrow_mut() = items;
+        self.apply.set_sensitive(changed > 0 && problems == 0);
+    }
 }

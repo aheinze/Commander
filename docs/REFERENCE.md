@@ -96,11 +96,24 @@ file panes, the sidebar, menus, dialogs, and the inspector. All text in the file
 panes uses monospace, including names, metadata, headers, paths, tabs, and status
 labels in List, Grid, and Column views. Source previews and terminals also use
 monospace text. File and terminal tabs use compact rounded pills, fine outlines,
-and a soft active fill. Ordinary single selection follows keyboard focus in all
-three views. Ctrl/Shift-click, Shift+arrows, Insert/Shift+Space, Select All, and glob
-selection mark files for batch operations; those marks stay selected while focus
-moves, even when only one marked file remains. A plain click returns to ordinary
-selection. Item counts appear once in each pane's status bar.
+and a soft active fill. An accent line identifies the active pane. An outline
+shows keyboard focus, a tinted background shows selection, and a check marks
+files in a batch.
+
+Ordinary single selection follows keyboard focus in all three views.
+Ctrl/Shift-click, Shift+arrows, Insert/Shift+Space, Select All, and glob selection
+mark files for batch operations. Marks stay in place as focus moves, even when
+only one marked file remains. A plain click returns to ordinary selection.
+Drag files to move or copy them. Dragging across rows or tiles in a file pane
+or across search results does not draw a selection rectangle.
+
+Each pane's status bar shows its item count, the number selected or marked,
+and their total size. Click the summary to review the selection in display order.
+Choose a file to focus it without opening it or changing the marks. The previous
+and next arrows wrap around the marked items. In narrow panes the footer gives
+the selection priority over the folder count, and the arrows are inside the
+review menu. The × button clears the selection in that pane. With no selection,
+**Focus on** names the item that file commands will use in the active pane.
 
 Light and dark appearances share the same layout. Automatic color themes continue
 to follow the desktop palette; the built-in palette uses neutral surfaces and a
@@ -108,7 +121,12 @@ restrained blue accent.
 
 List and Column views use faint alternating row backgrounds that follow the text
 palette in light and dark themes. Hover, selection, and keyboard focus take
-precedence; Grid keeps a uniform background. Striping uses GTK CSS only.
+precedence. Grid keeps a uniform background. Long filenames shorten in the
+middle so you can still see the extension. Hover over a name for the full path.
+
+If a folder fails to load, choose **Try Again** in the affected pane or open
+**Details** to read or copy the error. A filter with no matches offers **Clear
+filter** in all three views.
 
 Controls use bundled Lucide outline icons. List, Grid, Columns, search, and preview
 fallbacks share distinct folder, source, document, image, audio/video, archive,
@@ -134,13 +152,35 @@ uncommitted changes, or `!` marks merge conflicts; nonzero `↑` and `↓` count
 commits ahead of and behind the locally known upstream, without fetching. Hover
 for the full branch name, working-tree status, and tracking details. The indicator
 stays hidden outside repositories, when Git is unavailable, or when a query is
-unsupported or fails.
+unsupported or fails. Narrow panes hide the free-space label first, then the
+branch name. Hover over the Git icon to see the branch in either layout.
 
 Terminal tabs retain visible close buttons. New and selected tabs scroll into
 view; arrows and mouse-wheel scrolling keep additional tabs reachable. Tabs with
 the same folder name show a session
-number, and tooltips include their starting folder. The terminal options menu
-contains Close all terminals; hiding the panel keeps its sessions running.
+number. Hover over a tab to see its folder. Hiding the panel keeps its sessions
+running. The terminal options menu includes **Close all terminals**.
+
+With the terminal focused, press **Ctrl+Shift+F** or click the magnifying glass to
+search the current screen and up to 10,000 rows of scrollback. The search ignores
+case and follows text across soft wraps. It highlights the newest match first.
+Use **Shift+Enter** for the previous match, **Enter** for the next, and **Esc** to
+return to the terminal. Changing tabs closes the search.
+
+Local terminal tabs support these shortcuts and actions.
+
+- **Ctrl+click** a path to open a folder or select a file in the active pane.
+  Relative paths use the shell folder. Quoted paths, escaped spaces, `~/` and
+  locations such as `src/main.rs:42:8` are supported.
+- Drop files onto the terminal to insert shell-quoted paths. The terminal options
+  menu also offers **Insert cd to active folder**. Both leave the command line
+  ready to review. Press **Enter** to run it. Paths with control characters or
+  invalid UTF-8 cannot be inserted.
+- On Linux, **Follow shell folder in active pane** synchronizes the pane with the
+  shell folder immediately and as you change directories. The setting is per tab
+  and starts off. Only the visible active tab can move the pane. Tracking reads
+  the local shell's working directory through `/proc` and requires no shell setup.
+  SSH tabs opened from SFTP locations support scrollback search only.
 Closing a terminal tab shuts down and reaps its shell in the background, including
 shells that ignore the initial hangup signal, without blocking the window.
 
@@ -163,18 +203,50 @@ rules; the implementation lives in `crates/app/src/app/notifications.rs`.
 ## Toolbar navigation
 
 The top bar provides Back, Forward, Parent folder, and Refresh controls. Back and
-Forward are disabled when no history is available. The folder title follows the
-active pane, including the last Miller column; click it to edit the location.
+Forward are disabled when no history is available. Refresh shows a spinner while
+the active pane loads or filters files. The folder title follows the active pane,
+including the last Miller column. Click the title or its pencil to edit the
+location, or press **Ctrl+L**.
 
 Drag the empty space beside the folder title or the sidebar's window controls to
 move the window. These areas also support the desktop's standard titlebar gestures,
 including double-click to maximize or restore and right-click for the window menu.
 
 New groups folder, file, archive, and tab creation. The current view menu selects
-List, Grid, or Columns and toggles hidden files for the active pane. Layout controls
-the locations sidebar, second file pane, inspector, terminal, and panel orientation.
-More contains search, the command palette, file operations, Recovery, and Settings.
-Menus and tooltips display the shortcuts from the current keymap.
+List, Grid, or Columns and toggles hidden files for the active pane. Its density
+setting applies to both panes and is saved between sessions. **Comfortable** is
+the default. **Compact** fits more rows or grid cards into the same height.
+
+Layout controls the locations sidebar, second file pane, inspector, terminal,
+and panel orientation.
+**More** starts with the command palette and file tools, including Batch rename,
+Find duplicate files, and both comparison tools. File operations, Recovery, and
+Settings follow.
+Toolbar menus show the primary shortcut from the current keymap. Hover over
+a command to see all its bindings.
+
+The sort button beside the breadcrumbs offers Name, Size, Modified, Type, and
+a Descending toggle. In List view, click a column header to sort or click it
+again to reverse the order. The sort menu keeps Type available even when its
+column is hidden.
+
+The docked inspector narrows automatically to leave room for file panes.
+Widening the window restores your preferred divider position. Drag the divider
+to set a new preference.
+
+Drag the sidebar divider to resize it, or double-click it to restore the
+250-pixel default. Commander saves the width between launches and with saved
+workspaces. On a smaller window, the sidebar temporarily narrows to leave room
+for the file panes.
+
+As you browse, the sidebar highlights the closest matching location in Places,
+Favorites, Devices or Remote Storage. A collapsed group stays closed and marks
+its heading instead. Recent shows the parent path when folder names repeat.
+
+Drag an ungrouped favorite above or below another to reorder the shortcuts.
+The insertion line shows where it will land. Dropping files onto a favorite
+targets the folder itself. Hover over a favorite or focus it with the keyboard
+to reveal removal controls. The menu also offers Move Up and Move Down.
 
 Sidebar locations support right-click, the Menu key, and Shift+F10. Places,
 favorites (including grouped favorites), recent folders, devices, connected
@@ -186,8 +258,9 @@ Click a sidebar group heading to collapse or expand its contents. This works for
 Places, Favorites, Devices, Remote Storage, Workspaces, Recent, and custom favorite
 groups. Space or Enter toggles the focused heading; Left collapses and Right
 expands it. Commander remembers these choices between launches. Header add buttons
-remain available when collapsed and reveal the section when used; Trash stays
-pinned below the groups.
+remain available when collapsed and reveal the section when used. Empty sections
+take up one heading row. Trash stays pinned below the groups. Its menu includes
+folder actions and **Empty Trash**, which asks for confirmation.
 
 Folder menus open the clicked location in the active pane, a new tab, the other
 pane, or a new terminal, and copy its path. Favorites retain their rename,
@@ -221,11 +294,16 @@ enable switches, editing, and removal with Undo. Add or edit an action using nam
 fields, a placeholder picker, a command preview, and file-type rules. Saved actions
 and list changes apply immediately; unfinished edits can be cancelled.
 
-The name filter stays centered in the top bar, with a capped width on large windows
-and its own centered row at narrow widths. Resizing preserves the query and text
-selection. It names the pane it filters and highlights when a filter is applied.
-Escape clears it and returns focus to the files. At compact widths, menu labels
-collapse to icons while all actions remain available in their labeled menus.
+**Filter** (**Ctrl+F**) narrows names in the active pane. The centered field
+names the pane, using Top and Bottom for stacked panes. Each pane keeps its
+own filter. Escape clears the focused filter and returns focus to the files.
+**Search** (**Ctrl+P**) opens a separate search of the active folder and its
+subfolders. Opening Search leaves the pane filter intact.
+
+At narrow widths, the three-line Filter button opens the field on its own row.
+It stays visible while focused or filtering. Resizing preserves the query and
+text selection. Menu labels fold into icons as space runs out. In the most
+compact layout, use the view menu for **Show hidden files**.
 
 Opening a folder normally or in a new tab starts with no selected files, even if
 files were selected on a previous visit. Back and Forward restore the selection
@@ -251,13 +329,17 @@ connecting; **Save and connect** also connects and can use a new password. Exist
 kept, and passwords never appear in the saved address. **Cancel** leaves the entry
 unchanged.
 
-A saved connection and its active mount share one sidebar row. The row keeps the
+Remote Storage shows the connection state beneath each saved name, including
+connection attempts and disconnections. A saved connection and its active mount
+share one sidebar row. The row keeps the
 saved name, opens the saved folder, and stays highlighted within its subfolders.
 Connected entries offer folder actions and **Disconnect**. Disconnecting keeps the
 saved connection; **Forget connection** removes the shortcut while leaving the
 mount connected. Other accounts, ports, and shares remain separate.
 
 The sidebar updates automatically when devices connect, mount, or disconnect.
+Mounted local drives show free space and a bar indicating used capacity when
+the file system provides these values. The bar changes color at 90% usage.
 Use the eject button beside a device to safely remove it, or unmount it when
 hardware ejection is unavailable. Removing a drive includes its other mounted
 volumes; the button's tooltip identifies this. Busy devices stay connected and
@@ -310,6 +392,26 @@ Idle native watches do not poll.
 Folder listings that make no progress for 30 seconds stop with a message to refresh
 or reconnect. Navigating away cancels the listing without waiting for a stalled
 filesystem request; late results cannot replace the newly opened folder.
+
+## Inspector and Quick Look
+
+Use **Ctrl+I** to toggle the Inspector. It follows the cursor, even when other
+items are marked for a batch operation. The marked count and total size stay
+visible below the file actions. A marked folder's individual size comes from
+the same scan as the pane footer. Expand or collapse General, Content,
+Permissions and Git independently.
+
+Copy path, Open with, Quick Edit and Properties apply to the displayed item.
+Available actions depend on the file type and location. If loading fails,
+use **Try Again** to reload the preview.
+
+Press **Space** in a file pane to open Quick Look. With marks, Quick Look
+starts on the focused mark or the first mark in display order. **←** and **→**
+cycle through the marks without changing the batch. Without marks they move
+one item at a time through the current list, grid or column. **Home** and
+**End** jump to the first and last item in that set. **Enter** opens the
+displayed item and **Esc** closes Quick Look. **Space** also closes it,
+except during media previews where it toggles playback.
 
 ## PDF previews
 
@@ -399,19 +501,28 @@ and an explicit confirmation. Cancel leaves the items untouched. Shift+Delete
 opens permanent deletion directly. The confirmation keeps the reviewed paths even
 if the active pane or selection changes before it is accepted.
 
-Copy, move, trash, and delete jobs appear in a slim, single-row activity strip below
-the file panes, even when the inspector is hidden. It shows a small progress bar,
-status, and pause/resume/cancel controls. Transfer speed, time remaining, file paths,
-and errors are available in the status tooltip and Jobs menu. Finished jobs keep a
-quiet status label without a filled progress bar. Open Jobs for individual operations;
-the latest 20 completed, cancelled, or failed jobs remain available until dismissed.
+Copy, move, trash, and delete jobs appear in the activity strip below the file
+panes, even when the inspector is hidden. The strip shows progress and controls
+for pausing, resuming, and cancelling. When space permits, it also shows the
+transfer speed and estimated time remaining. Hover over the status for details.
+
+Open **Jobs** (labeled **Recent** when nothing is active) or the inspector's
+**Work** tab to see active operations above finished ones. Each transfer shows
+the source and destination on separate lines. Hover over a shortened path to
+see it in full. You can select and copy an error message directly from the card.
+
+Commander keeps the latest 20 completed, cancelled, or failed jobs. Dismiss
+one with its close button or choose **Clear finished** to dismiss the finished
+jobs shown in both views, including their retry controls. Active jobs, the
+operation log, and undo history are unaffected.
+
 Eligible failed and cancelled jobs can be retried there once their final result is
 recorded. Copy/move retries rescan the sources and verify recorded destinations before
 reusing completed files, including nested files and names chosen with Keep Both.
 Changed files still use the normal conflict choices. A completed move whose source
 is already gone is skipped only when its recorded destination still matches.
-The previous attempt and its error remain in Jobs. The inspector's Work tab shows the
-same details. Progress reaching 100% can be followed by a finishing phase while the
+The previous attempt and its error remain in Jobs until dismissed or aged out.
+Progress reaching 100% can be followed by a finishing phase while the
 engine verifies and synchronizes writes. Copying, verification, and finishing have
 distinct labels. Pause and cancellation are checked between range-copy chunks and
 verification reads; a kernel I/O call already in progress must return first. The job
@@ -474,7 +585,13 @@ When a destination reports insufficient free space before a transfer, Jobs shows
 bytes needed and available. **Recheck space** checks again in the background and
 continues automatically when enough space is available. Failed or unsupported
 checks keep the job paused with an explanation. **Resume anyway** overrides the
-estimate; **Cancel** stops the job without starting the pending copy.
+estimate. **Cancel** stops the job without starting the pending copy.
+
+Folder sync runs its copies inside the sync dialog. If space runs short, sync
+stops and reports the required and available bytes. Completed changes remain
+in place. Free up space and compare again before retrying. Mirror also checks
+that each destination-only item is still absent from the source immediately
+before moving the destination item to Trash.
 
 Undo uses the actual transfer outputs, including Keep Both, local overwrites, and directory
 merges. On local storage, original overwritten items are retained beside their destinations
@@ -484,20 +601,30 @@ data from Trash, even if its source changed. On remote storage (GVfs, including 
 which has no Trash, undoing a non-overwriting copy or folder merge deletes its verified,
 unchanged copies instead; redo is then unavailable, also for operations undone before it.
 The copies are first renamed aside and deleted entry by entry, so files that appear in them
-meanwhile are kept. Overwriting files on remote storage still uses temporary
-`.commander-undo-…` backups during the transfer so failed or interrupted jobs remain
-recoverable in Recovery, but removes those remote backups immediately once the transfer
-succeeds and does not retain the overwrite in Undo history, avoiding lingering hidden files
-on servers. Remote checks compare type, size and modification time, because GVfs assigns
-new inode numbers when it remounts. Retained local backups are deleted once their entry
-leaves the history (after 100 newer operations, or when a transfer without undo clears it),
-and right away for completed transfers that have no undo entry. A transfer that skipped
-everything leaves the history as it was. A backup is only deleted while it is unchanged and
-its original path is occupied; one left as the only copy by an interrupted undo stays.
-Undo/redo history is saved across restarts; emptying Trash or removing retained backups can
-make a history entry unavailable. Archive updates also participate in this history; archive
-undo/redo verifies whole-file SHA-256 digests and retains both versions instead of using
-Trash.
+meanwhile are kept. Remote overwrites use temporary `.commander-undo-…` backups
+so failed or interrupted jobs remain recoverable in Recovery. After success,
+Commander cleans up verified remote backups and omits the overwrite from Undo
+history. Remote file checks compare type, size and modification time because
+GVfs assigns new inode numbers when it remounts.
+
+Commander cleans up local backups when their entry leaves history (after 100
+newer operations or when a transfer without undo clears it). For completed
+transfers without an undo entry, cleanup runs immediately. A transfer that
+skipped everything leaves history intact. Cleanup only deletes a backup if it
+is unchanged and its original path is occupied. This protects the only copy
+left by an interrupted undo.
+
+Commander scans the names and metadata inside directories before moving them
+or retaining them as backups. Undo and redo compare that snapshot with the
+current tree. Cleanup keeps a directory backup if the snapshot is missing,
+incomplete, or no longer matches.
+
+Undo and redo history survives restarts. Rename, batch rename, and Trash history
+check that the files still match the recorded originals before replaying changes.
+Older entries without the required information remain readable but cannot be replayed.
+Emptying Trash or removing retained backups can also make an entry unavailable.
+Archive undo and redo verify whole-file SHA-256 digests and retain both versions
+outside Trash.
 
 **Secure delete…** in the file context menu's **More actions** performs a best-effort
 overwrite of selected regular local files on Linux. It is also in the command palette
@@ -589,6 +716,13 @@ sidebar, `Ctrl+Shift+B` focuses it, `Ctrl+Alt+I` focuses the inspector, and `Ctr
 returns focus to the active file view. State is written atomically by a background
 worker.
 
+Press **Ctrl+K** in either keyboard profile to jump to a recent folder. Type part
+of a folder name or several path components in any order, use the arrows to choose
+a result and press **Enter**. The current folder is omitted. Text relevance comes
+first, then visit frequency and recency. Visit counts follow the recent-location
+limit in Settings. Clearing history or disabling recent locations clears the
+counts too. The shortcut is configurable as **Jump to folder**.
+
 Classic bindings are the default. Switch to the modern profile from the command
 palette. The palette also exposes favorites, recent paths, workspaces, remotes, custom
 tools, sorting, inspector pages, and background-task controls. Both bundled profiles
@@ -624,11 +758,60 @@ a `DUALPANE_FILTER` response/worker/queue breakdown and exits.
 
 Open **More → File tools**, use the command palette, or assign shortcuts in Settings.
 
+### Quick Edit
+
+Select a regular UTF-8 text file up to 4 MiB and choose **Quick edit file…**.
+Line numbers follow the original lines even when **Wrap** is on. Commander
+highlights supported languages as you type. Highlighting covers up to the first
+128 KiB or 2,000 lines, with additional bounds on long lines and complex files.
+
+Use **Ctrl+F** to find text and **Ctrl+H** to show replacement controls.
+Find matches literal text without regard to case. **Replace next** replaces
+the current match or advances to the next one. **Replace all** makes one
+undoable edit. Leave the replacement empty to remove matches. **Ctrl+Z**
+undoes the change and **Ctrl+S** saves the file.
+
+Closing with unsaved edits offers **Save**, **Discard**, and **Cancel**.
+Commander watches for changes to the file's identity, size, and modification
+time and checks again on save. If another program has changed the file,
+copy any edits you want to keep before reloading. Reloading a modified draft
+requires confirmation.
+
 ### Actionable search results
 
-Search names, paths, or file contents with the existing search filters. Click to
-select a result; use Ctrl-click or Shift-click to select several, including items
-from different folders. Double-click or Enter opens the focused result. **Show in
+**Ctrl+P** searches names and paths below the active folder. **Ctrl+Shift+F**
+also searches inside files. Matches appear in batches. The final list sorts by
+path and preserves selected items. **Stop** keeps the results already displayed.
+
+The line above the results shows the submitted query, applied filters, and
+folder. Hover over it for the full text. Editing a field leaves the list and
+selection in place and shows **Previous results**. Press Enter in the search
+field or choose **Update results** to apply your changes. The refresh button
+repeats the last submitted search and leaves your edits intact.
+
+Choose **Wildcards** for whole names or path components. `*` matches zero or more
+characters and `?` matches one. For example, `report-??.pdf` matches `report-03.pdf`,
+and `src/**/*.rs` includes Rust files directly under `src` and in any subfolder.
+Turning on **Regex** or **Contents** turns off **Wildcards**. **Match case** works
+in each mode. Literal content searches use ripgrep's Rust libraries, so no extra
+command-line program is required.
+
+Each file appears once. Commander highlights matching names and paths.
+With **Contents** on, a match inside the file adds a highlighted excerpt
+from the first match and its line and column. Open that result to jump to the
+selected text in Quick Edit. Archive entries and files above the 4 MiB edit
+limit open in a read-only excerpt. **Open With** still opens the file in
+another application.
+
+Use the history button beside **Search** to name and save the current query
+and filters, remove saved searches, or rerun a recent search. Each runs in
+the active folder. Relative date filters use the day you run the search.
+**Clear search history** keeps named searches. The **Remember recent locations**
+setting and its limit apply to recent searches as well. Turning that setting
+off clears both histories and stops recording new entries.
+
+Click to select a result. Use Ctrl-click or Shift-click to select several, including
+items from different folders. Double-click or Enter opens the focused result. **Show in
 folder** (Alt+Enter) closes Search and selects the result in its containing folder.
 
 Right-click a result, press Shift+F10/Menu, or use **Actions** for file operations.
@@ -660,13 +843,45 @@ intact. Missing or inaccessible targets report errors through toasts.
 
 ### Batch rename preview
 
-Select the items and choose **Batch rename**. The table shows each current name,
-proposed name, and any conflicts. Rename is disabled for invalid names, duplicate
-destinations, existing destination conflicts, and plans that change nothing.
-Replacement supports case matching and regular expressions with `$1` / `${name}`
-capture groups. Prefix/suffix, numbering templates (`{name}` and `{n}`), case
-conversion, and preserving file extensions remain available. The engine checks the
-plan again before writing and retains the existing undo/redo behavior.
+Select items in a pane or in search results and choose **Batch rename**. Review
+the current name, new name, and status of each item. When the selection spans
+folders, the first column shows the full path.
+
+Start with **Replace**, **Add Text**, **Number & Fields**, or **Change Case**.
+**Replace** supports case matching and regular expressions with `$1` or
+`${name}` capture groups. Choose **Add step** to apply another transformation
+to the result. The step selector switches editors. Its arrows change the order
+of the steps, and the trash icon removes the selected step.
+
+Under **Number & Fields**, use **Insert field** to build a template. For example,
+`{date}-{n}-{name}` with Start 1 and Digits 3 can produce
+`2026-03-15-001-beach.jpg`. Use `{{` and `}}` for literal braces.
+
+| Field | Value |
+| --- | --- |
+| `{name}` | Name after the preceding steps |
+| `{original}` | Name at the start of the chain |
+| `{stem}`, `{ext}` | Original name without the extension, and extension without its dot |
+| `{n}` | Sequence number in preview order, padded to the chosen number of digits |
+| `{parent}` | Name of the containing folder |
+| `{size}` | Size in bytes |
+| `{date}`, `{time}` | Local modification date and time as `YYYY-MM-DD` and `HH-MM-SS` |
+
+**Keep file extensions unchanged** sets aside the final extension before the
+first step and restores it once at the end. Folders and names beginning with
+a dot stay whole. Turn this option off to place an extension yourself with a
+template like `{stem}-{n}.{ext}`. Metadata comes from the initial scan.
+
+Select a preview row and use **Move up** or **Move down** (Alt+Up or Alt+Down)
+to change numbering. **Reset order** restores the initial order. **Presets**
+saves a named chain and its extension setting for reuse across sessions. Loading
+a preset keeps the files and order in the current preview.
+
+**Rename items** is disabled if a step is invalid, requested metadata is missing,
+a destination is invalid or conflicts, or the plan changes nothing. The engine
+checks destinations again before writing. Undo and Redo cover the whole batch.
+Tags follow each file, including when two files exchange names, and tag-filtered
+results refresh after the tags have moved.
 
 ### Duplicate finder
 
@@ -674,12 +889,71 @@ plan again before writing and retains the existing undo/redo behavior.
 compared using SHA-256 contents; names do not need to match. Hidden items are
 optional. Symbolic links are not followed, and multiple hard links to the same
 file are counted once. Results show groups, full paths, and redundant bytes.
-Select a result and choose **Show folder** to review it using the
-normal file operations. This tool never automatically deletes duplicates.
+Double-click a file or choose **Preview** to inspect it without leaving the
+list. **Show folder** reveals a single selected file in its pane.
+
+The **Action** column shows **Keep** for each unselected copy and **Move to
+Trash** for each selected copy. Use Ctrl-click or Shift-click to select files
+across groups. **Clear** returns every row to **Keep**. To select all
+but one copy in each group, choose **Keep newest** or **Keep oldest**, then
+**Select extras**. **Prefer folder…** gives priority to copies in that folder
+and its subfolders. Modification time breaks ties within that set, followed
+by path order. The running total compares the selected file sizes with the
+maximum reclaimable size. Files in Trash can still take up disk space until
+you empty it.
+
+**Move to Trash** stays unavailable if any group would lose every copy.
+The confirmation lists the copies being kept and moved in each affected group,
+using the same group numbers as the scan. After confirmation, Commander checks
+the metadata and SHA-256 contents of
+the selected files and the remaining copies in each affected group.
+A changed or missing file stops the operation. Scan again to review the
+new contents. Completed moves use the usual Trash and Undo workflow.
 
 Scans run in the background and can be stopped. Unreadable or changed files are
 skipped and counted; warning details appear in the summary tooltip. A scan is
 limited to 500,000 regular files; choose a smaller root if that limit is reached.
+
+### Compare and sync folders
+
+Open the two folders in the file panes and press **Ctrl+Shift+D**. Choose
+**Left → Right** or **Right → Left**. The arrow points to the destination.
+Commander compares file sizes and modification times by default. Turn on
+**Compare file contents** to check SHA-256 hashes, including files with
+matching sizes and timestamps. Symbolic links are compared by their targets.
+
+In **Exclude**, enter patterns such as `*.log, .git, node_modules` and press
+**Enter**. Patterns are case-sensitive and use the same wildcards as Search.
+A folder match skips its entire subtree on both sides. Changing exclusions
+disables Apply until you compare again.
+
+The **Changes** menu also offers **All items**, **New**, **Modified**,
+**Identical**, **Conflicts**, and **Destination only**. For a regular file
+present on both sides, choose **Compare files** or double-click the row to
+open a [side-by-side comparison](#visual-file-comparison).
+
+- Check a folder to select its eligible children. A dash means some children
+  are checked. Selecting a nested file includes any folders needed to copy it.
+- **Select shown** changes selection within the filter. Switching filters
+  preserves earlier selections. **Apply** includes checked changes hidden
+  by the current filter. Use **Clear all** to start with an empty selection.
+- Uncheck conflicts to sync unrelated changes, or resolve the conflicts and
+  compare again. Changing direction or starting a new comparison resets the
+  selection. Review the new plan before applying.
+- **Mirror destination** adds destination-only items to the plan for Trash.
+  An unchecked or excluded descendant keeps its parent folder in place.
+  A fully selected folder can move to Trash as a single operation.
+
+The totals count operations across all filters. Required space includes the
+full incoming size of each selected regular file, including replacements.
+Available space is sampled during comparison. The transfer engine checks
+space again during copying. Completed actions remain in place if you stop a
+sync or an operation fails. Compare again before retrying.
+
+Use **Profiles** to save both folder paths, direction, verification mode,
+mirror mode, and exclusions under a name. Opening a profile starts a fresh
+comparison without changing the file panes. File selections are never saved.
+Review the results and choose **Apply** to make changes.
 
 ### Visual file comparison
 

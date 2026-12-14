@@ -94,14 +94,7 @@ fn reselecting_an_open_ancestor_preserves_the_nested_branch() {
     assert_eq!(state.miller_columns.len(), 3);
     assert_eq!(state.miller_columns[2].path, VPath::from(nested.as_path()));
     assert_eq!(state.selection, ancestor);
-    assert_eq!(
-        state.selected_miller_sources(),
-        vec![VPath::from(child.as_path())]
-    );
-    assert_eq!(
-        pane_view::selected_drag_paths(&state),
-        vec![VPath::from(child.as_path())]
-    );
+    assert_eq!(state.selected_paths(), vec![VPath::from(child.as_path())]);
     assert!(!cancel.is_cancelled());
 }
 
@@ -210,7 +203,10 @@ fn gtk_miller_navigation_selection_resize_and_focus() {
         assert!(widgets.topbar.view_menu.is_visible());
         assert!(widgets.topbar.layout_menu.is_visible());
         assert!(widgets.topbar.more_menu.is_visible());
-        assert!(widgets.topbar.hidden_toggle.is_visible());
+        assert!(widgets.topbar.hidden.get_visible());
+        assert_eq!(widgets.topbar.hidden_toggle.is_visible(), width != 414);
+        assert!(widgets.topbar.search_button.is_visible());
+        assert_eq!(widgets.topbar.filter_button.is_visible(), width < 1100);
         let minimum = widgets
             .topbar
             .root
@@ -613,7 +609,7 @@ fn gtk_miller_navigation_selection_resize_and_focus() {
     wait_until(|| app.model().pane(PaneId::Left).selection.is_empty());
     assert!(app.model().focused_item(PaneId::Left).is_none());
     assert!(app.model().operation_sources(PaneId::Left).is_empty());
-    assert_eq!(app.widgets().panes[0].status.text(), "0 items, 0 selected");
+    assert_eq!(app.widgets().panes[0].status.text(), "0 items");
     assert!(
         app.widgets().panes[0].miller_columns[1]
             .placeholder
@@ -775,7 +771,42 @@ fn gtk_miller_navigation_selection_resize_and_focus() {
     for (button, name) in menus {
         button.popup();
         drain_frames();
-        snapshot_popover(app.widget(), &button.popover().unwrap(), name);
+        let popup = button.popover().unwrap();
+        snapshot_popover(app.widget(), &popup, name);
+        if name == "topbar-more" {
+            let scroll = popup.child().and_downcast::<gtk::ScrolledWindow>().unwrap();
+            let adjustment = scroll.vadjustment();
+            assert!(adjustment.upper() <= adjustment.page_size() + 1.0);
+            for name in [
+                "Find duplicate files…",
+                "Compare and sync folders…",
+                "Settings…",
+            ] {
+                let label = find_label(popup.upcast_ref(), name).unwrap();
+                assert!(
+                    label.is_mapped() && !label.layout().is_ellipsized(),
+                    "{name}"
+                );
+            }
+            let label = find_label(popup.upcast_ref(), "Command palette…").unwrap();
+            assert!(
+                !label.layout().is_ellipsized(),
+                "The command name must stay readable"
+            );
+            let shortcut = label.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            let bindings = app.model().keymap.binding_label(CommandId::CommandPalette);
+            assert_eq!(shortcut.text(), bindings.split(" / ").next().unwrap());
+            assert!(
+                label
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .tooltip_text()
+                    .unwrap()
+                    .contains(&bindings)
+            );
+        }
         button.popdown();
         drain_frames();
     }
@@ -1069,7 +1100,11 @@ fn check_centered_topbar(app: &relm4::Controller<AppModel>) {
     let mut problems = Vec::new();
     for (width, sidebar) in [
         (1600, false),
+        (720, true),
+        (1260, false),
         (1200, false),
+        (1100, false),
+        (1099, false),
         (1000, false),
         (900, false),
         (720, false),
@@ -1097,6 +1132,17 @@ fn check_centered_topbar(app: &relm4::Controller<AppModel>) {
         drain_frames();
         let widgets = app.widgets();
         let bar = &widgets.topbar.root;
+        // A visible caption should fit in full before it folds into an icon.
+        for (menu, caption) in [
+            (&widgets.topbar.new_menu, "New"),
+            (&widgets.topbar.view_menu, "Columns"),
+            (&widgets.topbar.layout_menu, "Layout"),
+        ] {
+            let label = find_label(&menu.child().unwrap(), caption).unwrap();
+            if label.is_mapped() && label.layout().is_ellipsized() {
+                problems.push(format!("{caption} clipped at {width}px, sidebar={sidebar}"));
+            }
+        }
         let search = widgets.global_search.compute_bounds(bar).unwrap();
         let offset = (search.x() + search.width() / 2.0 - bar.width() as f32 / 2.0).abs();
         if offset > 1.0 {
@@ -1110,23 +1156,32 @@ fn check_centered_topbar(app: &relm4::Controller<AppModel>) {
                 search.width()
             ));
         }
-        for menu in [
-            &widgets.topbar.new_menu,
-            &widgets.topbar.view_menu,
-            &widgets.topbar.layout_menu,
-            &widgets.topbar.more_menu,
+        for action in [
+            widgets.topbar.search_button.upcast_ref::<gtk::Widget>(),
+            widgets.topbar.filter_button.upcast_ref(),
+            widgets.topbar.new_menu.upcast_ref(),
+            widgets.topbar.view_menu.upcast_ref(),
+            widgets.topbar.layout_menu.upcast_ref(),
+            widgets.topbar.more_menu.upcast_ref(),
         ] {
-            let bounds = menu.compute_bounds(bar).unwrap();
+            if !action.is_mapped() {
+                assert_eq!(
+                    action,
+                    widgets.topbar.filter_button.upcast_ref::<gtk::Widget>()
+                );
+                continue;
+            }
+            let bounds = action.compute_bounds(bar).unwrap();
             if bounds.x() < 0.0 || bounds.x() + bounds.width() > bar.width() as f32 + 1.0 {
                 problems.push(format!(
-                    "menu outside top bar at {width}px, sidebar={sidebar}"
+                    "action outside top bar at {width}px, sidebar={sidebar}"
                 ));
             }
             let same_row = search.y() < bounds.y() + bounds.height()
                 && bounds.y() < search.y() + search.height();
             if same_row && search.x() + search.width() > bounds.x() + 1.0 {
                 problems.push(format!(
-                    "search overlaps menu at {width}px, sidebar={sidebar}"
+                    "filter overlaps action at {width}px, sidebar={sidebar}"
                 ));
             }
         }
@@ -1324,7 +1379,11 @@ fn drain_frames() {
     }
 }
 
-fn snapshot_popover(window: &adw::ApplicationWindow, popover: &gtk::Popover, name: &str) {
+pub(super) fn snapshot_popover(
+    window: &adw::ApplicationWindow,
+    popover: &gtk::Popover,
+    name: &str,
+) {
     let Some(directory) = std::env::var_os("COMMANDER_MILLER_SNAPSHOT_DIR") else {
         return;
     };
@@ -1342,24 +1401,27 @@ fn snapshot_popover(window: &adw::ApplicationWindow, popover: &gtk::Popover, nam
 }
 
 fn has_label(widget: &gtk::Widget, text: &str) -> bool {
-    if widget
-        .downcast_ref::<gtk::Label>()
-        .is_some_and(|label| label.text() == text)
+    find_label(widget, text).is_some()
+}
+
+fn find_label(widget: &gtk::Widget, text: &str) -> Option<gtk::Label> {
+    if let Some(label) = widget.downcast_ref::<gtk::Label>()
+        && label.text() == text
     {
-        return true;
+        return Some(label.clone());
     }
     let mut child = widget.first_child();
     while let Some(widget) = child {
-        if has_label(&widget, text) {
-            return true;
+        if let Some(found) = find_label(&widget, text) {
+            return Some(found);
         }
         child = widget.next_sibling();
     }
-    false
+    None
 }
 
 #[track_caller]
-fn snapshot(window: &adw::ApplicationWindow, name: &str) {
+pub(super) fn snapshot(window: &adw::ApplicationWindow, name: &str) {
     let Some(directory) = std::env::var_os("COMMANDER_MILLER_SNAPSHOT_DIR") else {
         return;
     };

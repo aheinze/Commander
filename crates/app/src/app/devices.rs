@@ -52,11 +52,16 @@ trait DeviceBackend {
     fn prepare(&self, key: &str, remove: bool) -> Result<PreparedAction, String>;
 }
 
+struct DeviceAction {
+    key: String,
+    remove: bool,
+}
+
 pub(super) struct DeviceState {
     backend: Rc<dyn DeviceBackend>,
     entries: Vec<DeviceEntry>,
     revision: u64,
-    busy: Option<String>,
+    busy: Option<DeviceAction>,
     notice: Option<String>,
 }
 
@@ -70,6 +75,16 @@ pub(super) struct RemoteMount {
 impl DeviceState {
     pub(super) fn revision(&self) -> u64 {
         self.revision
+    }
+
+    fn is_busy(&self, key: &str) -> bool {
+        self.busy.as_ref().is_some_and(|action| action.key == key)
+    }
+
+    pub(super) fn disconnecting(&self, key: &str) -> bool {
+        self.busy
+            .as_ref()
+            .is_some_and(|action| action.remove && action.key == key)
     }
 
     pub(super) fn mounted_remote(&self, uri: &str) -> Option<RemoteMount> {
@@ -123,6 +138,14 @@ enum RemoveTarget {
     Unmount(gio::Mount),
 }
 
+// GIO also reports local mounts without a corresponding GVolume.
+fn remote_root(file: &gio::File) -> bool {
+    !file.is_native()
+        || file
+            .path()
+            .is_some_and(|path| crate::gvfs_fs::under_gvfs(&VPath::from(path)))
+}
+
 impl Target {
     fn mount(&self) -> Option<gio::Mount> {
         match self {
@@ -162,20 +185,25 @@ impl Target {
     }
 
     fn entry(&self) -> DeviceEntry {
-        let (key, name, remote) = match self {
+        let (key, name, network_volume) = match self {
             // Object identity remains stable across monitor snapshots, including
             // devices without UUIDs and drives with duplicated filesystem UUIDs.
             Self::Volume(volume) => (
                 format!("volume:{:p}", volume.as_ptr()),
                 volume.name().to_string(),
-                false,
+                volume
+                    .identifier(gio::VOLUME_IDENTIFIER_KIND_CLASS)
+                    .as_deref()
+                    == Some("network"),
             ),
             Self::Mount(mount) => (
                 format!("mount:{:p}", mount.as_ptr()),
                 mount.name().to_string(),
-                true,
+                false,
             ),
         };
+        let file = self.mount().map(|mount| mount.root());
+        let remote = network_volume || file.as_ref().is_some_and(remote_root);
         let removal = self.removal();
         let removal_name = match &removal {
             Some(RemoveTarget::Stop(drive) | RemoveTarget::Drive(drive))
@@ -188,11 +216,8 @@ impl Target {
         DeviceEntry {
             key,
             name,
-            root: self
-                .mount()
-                .and_then(|mount| mount.root().path())
-                .map(VPath::from),
-            uri: self.mount().map(|mount| mount.root().uri().to_string()),
+            root: file.as_ref().and_then(|file| file.path()).map(VPath::from),
+            uri: file.map(|file| file.uri().to_string()),
             remote,
             removal: removal.as_ref().map(RemoveTarget::kind),
             removal_name,
@@ -441,7 +466,10 @@ impl AppModel {
             self.devices.refresh();
             return;
         }
-        self.devices.busy = Some(key.to_owned());
+        self.devices.busy = Some(DeviceAction {
+            key: key.to_owned(),
+            remove,
+        });
         notifications::info(&prepared.progress);
         self.devices.notice = Some(prepared.progress);
         self.devices.refresh();
@@ -597,14 +625,20 @@ impl DeviceSidebar {
                 continue;
             }
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 2);
-            let button = sidebar_button(
-                &entry.name,
-                if entry.remote {
-                    "commander-server-symbolic"
+            let button = if entry.remote {
+                let status = if state.disconnecting(&entry.key) {
+                    sidebar::Connection::Disconnecting
+                } else if entry.root.is_some() {
+                    sidebar::Connection::Connected
+                } else if state.is_busy(&entry.key) {
+                    sidebar::Connection::Connecting
                 } else {
-                    "commander-hard-drive-symbolic"
-                },
-            );
+                    sidebar::Connection::Disconnected
+                };
+                sidebar::remote_button(&entry.name, status)
+            } else {
+                sidebar::device_button(&entry.name, entry.root.as_ref())
+            };
             button.set_hexpand(true);
             button.set_sensitive(state.busy.is_none());
             if let Some(path) = &entry.root {
@@ -664,7 +698,7 @@ impl DeviceSidebar {
             }
             super::sidebar::menus::install(&button, &menu);
             actions.set_sensitive(state.busy.is_none());
-            if state.busy.as_deref() == Some(&entry.key) {
+            if !entry.remote && state.is_busy(&entry.key) {
                 let spinner = gtk::Spinner::new();
                 spinner.set_size_request(28, 28);
                 spinner.set_spinning(true);
@@ -688,19 +722,6 @@ impl DeviceSidebar {
                 self.mounts.append(&row);
             } else {
                 self.devices.append(&row);
-            }
-        }
-        for (container, remote, message) in [
-            (&self.devices, false, "No devices connected"),
-            (&self.mounts, true, "No mounted locations"),
-        ] {
-            if !state.entries.iter().any(|entry| entry.remote == remote)
-                && (!remote || remotes.is_empty())
-            {
-                let empty = gtk::Label::new(Some(message));
-                empty.add_css_class("sidebar-empty");
-                empty.set_xalign(0.0);
-                container.append(&empty);
             }
         }
         true

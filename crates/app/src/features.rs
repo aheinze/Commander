@@ -5,7 +5,7 @@ use dualpane_vfs::Vfs;
 use sha2::{Digest, Sha256};
 
 pub mod checksums;
-mod compare;
+pub mod compare;
 pub mod disk_usage;
 pub mod duplicates;
 pub mod file_compare;
@@ -16,15 +16,14 @@ pub mod s3;
 pub mod ssh_config;
 pub mod templates;
 pub mod trash;
-pub use compare::{
-    CompareEntry, SyncAction, SyncActionKind, SyncDirection, SyncPlan, compare_directories,
-    compare_with_contents, execute_sync_plan, plan_sync,
-};
+#[cfg(test)]
+use compare::compare_directories;
 
 mod search;
+#[cfg(test)]
+use search::recursive_search;
 pub use search::{
-    MAX_CONTENT_BYTES, SearchHit, SearchOptions, SearchResults, recursive_search,
-    search_tagged_files,
+    MAX_CONTENT_BYTES, SearchHit, SearchOptions, SearchResults, search_tagged_files, stream_search,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

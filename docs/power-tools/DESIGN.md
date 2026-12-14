@@ -33,6 +33,12 @@ The existing native power-tool workflow test checks the shared shell, footer
 placement, validation, and action behavior. It captures the three tool dialogs at their
 normal dark size and at 620px width in light mode, checking control bounds.
 
+Batch Rename separates the step order above the editor from the file order
+below the preview. The selected step edits one transformation. The table shows
+the final output of the entire chain. For selections spanning folders it shows
+source paths to distinguish identical names. Presets store steps and the
+extension setting, and loading one leaves the current selection and order intact.
+
 Archive operations use the existing panel menus, rename/create sheets, conflict
 sheet, and Jobs controls. There is no separate archive editor. Removal uses the
 shared alert sheet and main-window close control, with Cancel as the default and
@@ -63,6 +69,27 @@ closes the sheet and cannot navigate a different tab after a late password reply
 
 ## Components
 
+### Folder comparison and synchronization
+
+The endpoint card keeps the left and right folder paths in pane order. The
+arrow indicates which side receives changes. Profiles recall the paths and
+comparison options. Loading one always opens a fresh review.
+
+The virtualized list binds each checkbox to a row in the comparison snapshot.
+Partially selected folders show a dash and a selected count. Filters preserve
+the selection, and the summary calls out checked items outside the current
+filter. Counts and space estimates stay visible above the action footer.
+Side-by-side file comparison opens over the review without modifying it.
+
+### Duplicate review
+
+Keep the scan location and options above the selection rules. **Select extras**
+applies the date and folder preferences to the selection. Show the selected byte
+count separately from the scan total and explain when a selection leaves no
+copy in a group. Preview opens Quick Look over the results and preserves both
+pane selections. Confirm the captured selection before rechecking contents
+and submitting the Trash job.
+
 ### Search results
 
 Search extends the same native utility-dialog language with an actionable,
@@ -81,6 +108,10 @@ virtualized result list. Its implementation authority is `app/search_view.rs`,
   Enter opens the focused result, Alt+Enter shows its folder, and Shift+F10 opens
   the same menu as right-click or “Actions”. Right-click retains an existing
   selection when the clicked result already belongs to it.
+- The history button beside Search groups saved and recent queries. Content
+  hits show a third line with a highlighted excerpt and use the detail column
+  for the line and character position. Opening a match preserves the results
+  underneath the editor or read-only excerpt.
 - Menus use the shared file-menu groups, icons, contextual labels, and shortcut
   column. A filename or selected-result count identifies the targets. Focus begins
   at the first available action; arrow keys, Home, and End navigate available

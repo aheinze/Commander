@@ -479,7 +479,8 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
                     EntryKind::File
                 },
                 size: removed.bytes,
-                content_match: false,
+                path_match: None,
+                content_match: None,
             };
             let destination = removed
                 .path

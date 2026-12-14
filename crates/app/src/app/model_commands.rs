@@ -11,7 +11,7 @@ impl AppModel {
     ) {
         self.preview_visible = true;
         self.inspector_page = InspectorPage::Info;
-        self.preview_state.generation = self.preview_state.generation.wrapping_add(1);
+        self.preview_state.clear();
         let generation = self.preview_state.generation;
         self.preview_state.path = Some(path.clone());
         self.preview_state.loading = true;
@@ -487,13 +487,22 @@ impl AppModel {
         None
     }
 
-    pub(super) fn on_command_palette(&mut self) -> Option<AppMsg> {
-        self.palette_open = !self.palette_open;
+    pub(super) fn open_palette(&mut self, folders: bool) {
+        self.folder_jumper = folders;
+        self.palette_query.clear();
+        self.palette_open = true;
         self.palette_selection = 0;
-        if !self.palette_open {
-            self.palette_query.clear();
-            self.focus_active_files();
+    }
+
+    fn on_command_palette(&mut self, folders: bool) -> Option<AppMsg> {
+        if !self.palette_open || self.folder_jumper != folders {
+            self.open_palette(folders);
+            return None;
         }
+        self.palette_open = false;
+        self.palette_selection = 0;
+        self.palette_query.clear();
+        self.focus_active_files();
         None
     }
 
@@ -514,7 +523,7 @@ impl AppModel {
             self.pane_mut(self.active_pane).error =
                 Some("Select one or more items to rename".to_owned());
         } else {
-            show_batch_rename_dialog(sources, sender);
+            batch_rename_view::show(sources, self.rename_presets.clone(), sender);
         }
         None
     }
@@ -744,7 +753,7 @@ impl AppModel {
     }
 
     pub(super) fn execute_command(&mut self, command: CommandId, sender: &ComponentSender<Self>) {
-        if command != CommandId::CommandPalette {
+        if !matches!(command, CommandId::CommandPalette | CommandId::JumpFolder) {
             self.palette_open = false;
             self.palette_query.clear();
             self.palette_selection = 0;
@@ -783,9 +792,7 @@ impl AppModel {
             CommandId::ToggleOrientation => Some(AppMsg::ToggleOrientation),
             CommandId::ToggleDualPane => Some(AppMsg::ToggleDualPane),
             CommandId::FocusFilter => {
-                let pane = self.active_pane;
-                self.pane_mut(pane).focus_filter_epoch =
-                    self.pane(pane).focus_filter_epoch.wrapping_add(1);
+                self.focus_filter_epoch = self.focus_filter_epoch.wrapping_add(1);
                 None
             }
             CommandId::FocusLocation => {
@@ -821,7 +828,9 @@ impl AppModel {
                 self.focus_active_files();
                 None
             }
-            CommandId::CommandPalette => self.on_command_palette(),
+            CommandId::CommandPalette | CommandId::JumpFolder => {
+                self.on_command_palette(command == CommandId::JumpFolder)
+            }
             CommandId::ClassicKeymap => {
                 self.keymap.set_profile(KeymapProfile::Classic);
                 self.persist_session();
@@ -1149,6 +1158,7 @@ impl AppModel {
             }
             CommandId::FindDuplicates => {
                 power_tools::duplicates(
+                    self.active_pane,
                     Arc::clone(&self.vfs),
                     self.pane(self.active_pane).current_directory().clone(),
                     sender.input_sender().clone(),

@@ -91,7 +91,7 @@ pub(super) fn apply_history(
             direction,
         ) => apply_replaced_history(&engine, vfs, *kind, records, backups, trashed, direction),
         (HistoryEntry::Copy { records, trashed }, HistoryDirection::Undo) => {
-            validate_copy_history(vfs, records, &[])?;
+            validate_transfer_history(vfs, records, &[])?;
             let roots: Vec<VPath> = transfer_roots(records)
                 .into_iter()
                 .map(|record| record.destination.clone())
@@ -104,12 +104,16 @@ pub(super) fn apply_history(
             Ok(Reversal::Available)
         }
         (HistoryEntry::Copy { records, trashed }, HistoryDirection::Redo) => {
-            validate_copy_history(vfs, records, trashed)?;
+            validate_transfer_history(vfs, records, trashed)?;
             restore_trash(vfs, trashed)?;
             trashed.clear();
             Ok(Reversal::Available)
         }
         (HistoryEntry::Move { records }, direction) => {
+            match direction {
+                HistoryDirection::Undo => validate_transfer_history(vfs, records, &[])?,
+                HistoryDirection::Redo => validate_move_sources(vfs, records)?,
+            }
             let roots = transfer_roots(records);
             let mut paths = Vec::new();
             for record in roots {
@@ -117,23 +121,10 @@ pub(super) fn apply_history(
                     HistoryDirection::Undo => (&record.destination, &record.source),
                     HistoryDirection::Redo => (&record.source, &record.destination),
                 };
-                ensure_unchanged(vfs, source, &record.metadata)?;
                 require_absent(vfs, destination)?;
                 paths.push((source.clone(), destination.clone()));
             }
-            let mut completed = Vec::new();
-            for (source, destination) in &paths {
-                if let Err(error) = move_history_path(vfs, source, destination) {
-                    let mut recovery = String::new();
-                    for (source, destination) in completed.iter().rev() {
-                        if let Err(error) = move_history_path(vfs, destination, source) {
-                            recovery.push_str(&format!("; rollback failed: {error}"));
-                        }
-                    }
-                    return Err(format!("{error}{recovery}"));
-                }
-                completed.push((source.clone(), destination.clone()));
-            }
+            relocate_all(vfs, &paths)?;
             for record in records {
                 let path = match direction {
                     HistoryDirection::Undo => &record.source,
@@ -143,32 +134,20 @@ pub(super) fn apply_history(
             }
             Ok(Reversal::Available)
         }
-        (HistoryEntry::Rename { from, to }, direction) => {
-            let (source, destination) = match direction {
-                HistoryDirection::Undo => (to, from),
-                HistoryDirection::Redo => (from, to),
-            };
-            rename_paths(
-                vfs,
-                &[(source.clone(), destination.clone())],
-                &CancelToken::new(),
-            )
-            .map(|_| Reversal::Available)
+        (HistoryEntry::Rename(record), direction) => {
+            replay_renames(vfs, std::slice::from_ref(record), direction)
         }
-        (HistoryEntry::BatchRename { moves }, direction) => {
-            let paths = moves
-                .iter()
-                .map(|(from, to)| match direction {
-                    HistoryDirection::Undo => (to.clone(), from.clone()),
-                    HistoryDirection::Redo => (from.clone(), to.clone()),
-                })
-                .collect::<Vec<_>>();
-            rename_paths(vfs, &paths, &CancelToken::new()).map(|_| Reversal::Available)
-        }
+        (HistoryEntry::BatchRename { moves }, direction) => replay_renames(vfs, moves, direction),
         (HistoryEntry::Trash { records }, HistoryDirection::Undo) => {
+            for record in records.iter() {
+                verify_replay_source(vfs, &record.trashed, record.metadata.as_ref())?;
+            }
             restore_trash(vfs, records).map(|()| Reversal::Available)
         }
         (HistoryEntry::Trash { records }, HistoryDirection::Redo) => {
+            for record in records.iter() {
+                verify_replay_source(vfs, &record.original, record.metadata.as_ref())?;
+            }
             let sources = records
                 .iter()
                 .map(|record| record.original.clone())
@@ -177,6 +156,32 @@ pub(super) fn apply_history(
             Ok(Reversal::Available)
         }
     }
+}
+
+fn verify_replay_source(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    expected: Option<&dualpane_core::Metadata>,
+) -> Result<(), String> {
+    let metadata = expected.ok_or_else(|| {
+        format!("Cannot verify {path} because this history entry predates file identity checks")
+    })?;
+    ensure_unchanged(vfs, path, metadata)
+}
+
+fn replay_renames(
+    vfs: &dyn Vfs,
+    moves: &[RenameRecord],
+    direction: HistoryDirection,
+) -> Result<Reversal, String> {
+    let mut paths = Vec::with_capacity(moves.len());
+    for record in moves {
+        let (source, destination) = record.paths(direction);
+        verify_replay_source(vfs, source, record.metadata.as_ref())?;
+        paths.push((source.clone(), destination.clone()));
+    }
+    rename_paths(vfs, &paths, &CancelToken::new())?;
+    Ok(Reversal::Available)
 }
 
 fn move_history_path(vfs: &dyn Vfs, source: &VPath, destination: &VPath) -> Result<(), String> {
@@ -376,6 +381,31 @@ fn remove_remote_outputs(
     Ok(leftovers)
 }
 
+/// Return the exact, verified set of entries in directory-first order.
+/// A missing fingerprint (old history or an incomplete scan) is not evidence
+/// that a directory is empty.
+fn verified_directory(
+    vfs: &dyn Vfs,
+    root: &VPath,
+    expected: Option<&str>,
+) -> Result<Vec<dualpane_engine::PlanEntry>, String> {
+    let expected = expected.ok_or_else(|| format!("No directory snapshot for {root}"))?;
+    let plan = dualpane_engine::scan_sources(
+        vfs,
+        std::slice::from_ref(root),
+        ScanOptions::default(),
+        &JobControl::new(),
+        |_| {},
+    )
+    .map_err(|_| "Directory verification cancelled".to_owned())?;
+    if plan.directory_fingerprint().as_deref() != Some(expected) {
+        return Err(format!(
+            "Directory contents changed or could not be verified at {root}"
+        ));
+    }
+    Ok(plan.entries)
+}
+
 /// Deletes undo backups that no history entry can restore any more. Only
 /// Commander's own `.commander-undo-` objects that still match what was
 /// retained are removed, and only while something occupies their original
@@ -403,8 +433,24 @@ pub(super) fn discard_backups(
                 if !same_object(&actual, &backup.metadata, remote) {
                     return Err("it changed since it was retained".to_owned());
                 }
-                dualpane_engine::remove_tree(vfs, &backup.backup, actual.kind)
-                    .map_err(|error| error.message)
+                if actual.kind == EntryKind::Directory {
+                    let entries = verified_directory(
+                        vfs,
+                        &backup.backup,
+                        backup.directory_fingerprint.as_deref(),
+                    )?;
+                    // Never recursively delete an unreviewed child that arrived
+                    // after the scan. A non-empty directory will be retained.
+                    for entry in entries.into_iter().rev() {
+                        ensure_unchanged(vfs, &entry.source, &entry.metadata)?;
+                        vfs.remove(&entry.source, entry.metadata.kind)
+                            .map_err(|error| error.to_string())?;
+                    }
+                    Ok(())
+                } else {
+                    vfs.remove(&backup.backup, actual.kind)
+                        .map_err(|error| error.to_string())
+                }
             });
         match result {
             Ok(()) => removed += 1,
@@ -440,13 +486,22 @@ pub(crate) fn discard_remote_backups(
     true
 }
 
-fn validate_copy_history(
+fn validate_move_sources(vfs: &dyn Vfs, records: &[TransferRecord]) -> Result<(), String> {
+    let mut sources = records.to_vec();
+    for record in &mut sources {
+        record.destination = record.source.clone();
+        record.created = true;
+    }
+    validate_transfer_history(vfs, &sources, &[])
+}
+
+fn validate_transfer_history(
     vfs: &dyn Vfs,
     records: &[TransferRecord],
     trashed: &[TrashRecord],
 ) -> Result<(), String> {
     if records.is_empty() || records.iter().any(|record| !record.created) {
-        return Err("This copy has no safely reversible output".to_owned());
+        return Err("This transfer has no safely reversible output".to_owned());
     }
     let actual_path = |path: &VPath| -> VPath {
         for record in trashed {
@@ -459,17 +514,24 @@ fn validate_copy_history(
         }
         path.clone()
     };
-    let expected = records
+    let mut expected = records
         .iter()
         .map(|record| actual_path(&record.destination))
         .collect::<BTreeSet<_>>();
     for record in records {
         ensure_unchanged(vfs, &actual_path(&record.destination), &record.metadata)?;
     }
-    let roots = transfer_roots(records)
-        .iter()
-        .map(|record| actual_path(&record.destination))
-        .collect::<Vec<_>>();
+    let mut roots = Vec::new();
+    for record in transfer_roots(records) {
+        let root = actual_path(&record.destination);
+        if record.metadata.kind == EntryKind::Directory && record.fingerprint.is_some() {
+            // A direct directory rename has one record for the entire tree.
+            verified_directory(vfs, &root, record.fingerprint.as_deref())?;
+            expected.remove(&root);
+        } else {
+            roots.push(root);
+        }
+    }
     let plan = dualpane_engine::scan_sources(
         vfs,
         &roots,
@@ -485,9 +547,7 @@ fn validate_copy_history(
             .any(|entry| !expected.contains(&entry.source))
         || plan.entries.len() != expected.len()
     {
-        return Err(
-            "Copied directory contents changed; undo or redo would affect other files".to_owned(),
-        );
+        return Err("Directory contents changed; undo or redo would affect other files".to_owned());
     }
     Ok(())
 }
@@ -573,7 +633,7 @@ pub(super) fn batch_rename(
     vfs: &dyn Vfs,
     items: &[(VPath, String)],
     cancel: &CancelToken,
-) -> Result<Vec<(VPath, VPath)>, String> {
+) -> Result<Vec<RenameRecord>, String> {
     let paths = items
         .iter()
         .map(|(source, name)| {
@@ -600,7 +660,7 @@ pub(super) fn rename_paths(
     vfs: &dyn Vfs,
     paths: &[(VPath, VPath)],
     cancel: &CancelToken,
-) -> Result<Vec<(VPath, VPath)>, String> {
+) -> Result<Vec<RenameRecord>, String> {
     let sources = paths
         .iter()
         .map(|(source, _)| source.clone())
@@ -609,14 +669,23 @@ pub(super) fn rename_paths(
         return Err("An item occurs more than once in this rename".to_owned());
     }
     let mut targets = BTreeSet::new();
+    let mut moves = Vec::with_capacity(paths.len());
     for (source, target) in paths {
         cancel.check().map_err(|_| "Rename cancelled".to_owned())?;
         // Reserve unchanged names as well: they still own their directory entries.
         if !targets.insert(target.clone()) {
             return Err(format!("More than one item would be named {target}"));
         }
-        vfs.stat(source, false)
+        let metadata = vfs
+            .stat(source, false)
             .map_err(|error| format!("Could not inspect {source}: {error}"))?;
+        if source != target {
+            moves.push(RenameRecord {
+                from: source.clone(),
+                to: target.clone(),
+                metadata: Some(metadata),
+            });
+        }
         match vfs.stat(target, false) {
             Ok(_) if !sources.contains(target) => return Err(format!("{target} already exists")),
             Err(error) if error.io_kind() != Some(std::io::ErrorKind::NotFound) => {
@@ -697,10 +766,7 @@ pub(super) fn rename_paths(
             return Err(format!("Could not finish rename: {error}{recovery}"));
         }
     }
-    Ok(plans
-        .into_iter()
-        .map(|(source, target, _)| (source, target))
-        .collect())
+    Ok(moves)
 }
 
 fn restore_staged(vfs: &dyn Vfs, plans: &[(VPath, VPath, VPath)]) -> String {
@@ -829,12 +895,15 @@ fn apply_replaced_history(
         .collect::<Vec<_>>();
     for (backup, (from, to)) in backups.iter().zip(&backup_moves) {
         ensure_unchanged(vfs, from, &backup.metadata)?;
+        if backup.metadata.kind == EntryKind::Directory {
+            verified_directory(vfs, from, backup.directory_fingerprint.as_deref())?;
+        }
         if !undo {
             require_absent(vfs, to)?;
         }
     }
     if kind == JobKind::Copy {
-        validate_copy_history(vfs, &owned, if undo { &[] } else { trashed })?;
+        validate_transfer_history(vfs, &owned, if undo { &[] } else { trashed })?;
         if undo {
             let outputs: Vec<VPath> = roots
                 .iter()
@@ -870,15 +939,10 @@ fn apply_replaced_history(
             trashed.clear();
         }
     } else {
-        let mut source_view = records.to_vec();
         if !undo {
-            for record in &mut source_view {
-                record.destination = record.source.clone();
-                record.created = true;
-            }
-            validate_copy_history(vfs, &source_view, &[])?;
+            validate_move_sources(vfs, records)?;
         } else {
-            validate_copy_history(vfs, &owned, &[])?;
+            validate_transfer_history(vfs, &owned, &[])?;
         }
         let moves = roots
             .iter()

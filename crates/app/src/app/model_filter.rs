@@ -260,6 +260,7 @@ impl AppModel {
             self.set_filter(pane, String::new(), sender);
         } else if !self.pane(pane).selection.is_empty() {
             self.clear_selection(pane);
+            self.start_preview(sender);
         } else if self.pane(pane).glob_open {
             let state = self.pane_mut(pane);
             state.glob_open = false;

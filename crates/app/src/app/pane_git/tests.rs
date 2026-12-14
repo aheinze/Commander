@@ -271,6 +271,12 @@ fn gtk_pane_git_tracks_each_directory_and_fits_quietly_in_the_footer() {
     apply_appearance(AppearanceMode::Light);
     snapshot(app.widget(), "git-footer-narrow-light");
     let widgets = app.widgets();
+    assert_eq!(
+        widgets.panes[0].status.text(),
+        "1 item · Focus on notes.txt"
+    );
+    assert!(!widgets.panes[0].status.layout().is_ellipsized());
+    assert_eq!(widgets.panes[1].status.text(), "1 item");
     for pane in &widgets.panes {
         assert!(pane.git.root.width() < 290, "Git context must stay compact");
         assert!(

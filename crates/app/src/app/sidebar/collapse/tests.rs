@@ -90,12 +90,38 @@ fn gtk_sidebar_groups_collapse_restore_and_keep_actions_available() {
         !app.model().pane(PaneId::Left).loading && app.widgets().sidebar_favorite_groups.len() == 1
     });
     assert_eq!(app.widgets().sidebar_groups.len(), 7);
+    let trash = crate::features::trash::trash_files_dir().unwrap();
+    assert_eq!(
+        app.widgets()
+            .sidebar_places
+            .iter()
+            .filter(|(path, _)| path == &trash)
+            .count(),
+        1
+    );
+    let widgets = app.widgets();
+    let workspaces = widgets
+        .sidebar_groups
+        .iter()
+        .find(|group| group.key == "workspaces")
+        .unwrap();
+    assert!(workspaces.empty.is_visible());
+    assert!(!workspaces.revealer.is_visible());
+    drop(widgets);
     for group in app
         .widgets()
         .sidebar_groups
         .iter()
         .chain(&app.widgets().sidebar_favorite_groups)
     {
+        let container = group.heading.parent().unwrap();
+        assert_eq!(group.revealer.parent().as_ref(), Some(&container));
+        assert_eq!(
+            container.has_css_class("sidebar-section-card"),
+            group.key != "places" && !group.key.starts_with("favorite:"),
+            "Unexpected card layout for {}",
+            group.key
+        );
         assert_eq!(group.toggle.is_active(), !saved.contains(&group.key));
         assert_eq!(group.revealer.reveals_child(), !saved.contains(&group.key));
     }
@@ -236,5 +262,14 @@ fn gtk_sidebar_groups_collapse_restore_and_keep_actions_available() {
     add.emit_clicked();
     wait_until(|| !app.model().collapsed_sidebar_groups.contains("favorites"));
     assert!(app.model().collapsed_sidebar_groups.contains("remotes"));
+    app.widgets()
+        .sidebar_places
+        .last()
+        .unwrap()
+        .1
+        .emit_clicked();
+    wait_until(|| app.model().pane(PaneId::Left).current_directory() == &trash);
+    assert!(trash.as_path().is_dir());
+    assert!(trash.as_path().parent().unwrap().join("info").is_dir());
     app.widget().close();
 }

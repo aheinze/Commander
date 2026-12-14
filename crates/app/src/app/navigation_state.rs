@@ -156,7 +156,7 @@ impl PaneState {
                 selected_names,
                 selected_paths: if self.view_mode == PaneViewMode::Columns {
                     if self.restore_paths.is_empty() {
-                        self.selected_miller_sources()
+                        self.selected_paths()
                             .iter()
                             .map(VPath::to_storage_string)
                             .collect()

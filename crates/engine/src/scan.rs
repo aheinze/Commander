@@ -32,6 +32,46 @@ pub struct ScanPlan {
     pub errors: Vec<JobError>,
 }
 
+impl ScanPlan {
+    /// Metadata proof for a whole directory renamed as a unit. The root name
+    /// changes on rename, and directory enumeration order and access times
+    /// can change just by reading. Never issue proof for a partial scan.
+    #[must_use]
+    pub fn directory_fingerprint(&self) -> Option<String> {
+        use sha2::{Digest, Sha256};
+        let (root, children) = self.entries.split_first()?;
+        if !self.errors.is_empty() || root.metadata.kind != EntryKind::Directory {
+            return None;
+        }
+        let mut ordered: Vec<_> = children.iter().collect();
+        ordered.sort_unstable_by_key(|entry| &entry.source);
+        let mut digest = Sha256::new();
+        for entry in ordered {
+            let path = entry
+                .source
+                .as_path()
+                .strip_prefix(root.source.as_path())
+                .ok()?;
+            let metadata = &entry.metadata;
+            let name = path.as_os_str().as_encoded_bytes();
+            digest.update((name.len() as u64).to_le_bytes());
+            digest.update(name);
+            serde_json::to_writer(
+                &mut digest,
+                &(
+                    metadata.kind,
+                    metadata.identity,
+                    metadata.size,
+                    metadata.modified,
+                    metadata.created,
+                ),
+            )
+            .ok()?;
+        }
+        Some(format!("{:x}", digest.finalize()))
+    }
+}
+
 /// Incremental scan count suitable for a “Scanning…” status.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ScanProgress {

@@ -26,19 +26,6 @@ pub(super) fn home_path() -> VPath {
         .map_or_else(|| VPath::from("/"), VPath::from)
 }
 
-pub(super) fn local_trash_path() -> VPath {
-    let base = std::env::var_os("XDG_DATA_HOME").map_or_else(
-        || {
-            std::env::var_os("HOME")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| std::path::PathBuf::from("/"))
-                .join(".local/share")
-        },
-        std::path::PathBuf::from,
-    );
-    VPath::from(base.join("Trash/files"))
-}
-
 pub(super) fn display_name(name: &OsStr) -> String {
     name.to_str().map_or_else(
         || format!("{}  [invalid UTF-8]", name.to_string_lossy()),
@@ -53,7 +40,7 @@ pub(super) fn estimated_grid_columns(width: i32) -> u32 {
     const CARD_EXTENT: i32 = 152;
     u32::try_from((width - GRID_HORIZONTAL_PADDING).max(0) / CARD_EXTENT)
         .unwrap_or_default()
-        .clamp(2, 12)
+        .clamp(1, 12)
 }
 
 pub(super) fn miller_scroll_target(
@@ -193,62 +180,6 @@ pub(super) fn wildcard_matches(pattern: &str, candidate: &str) -> bool {
     pattern[pattern_index..].iter().all(|byte| *byte == b'*')
 }
 
-pub(super) fn split_extension(name: &str, keep: bool) -> (String, String) {
-    if keep
-        && !name.starts_with('.')
-        && let Some((stem, extension)) = name.rsplit_once('.')
-    {
-        return (stem.to_owned(), format!(".{extension}"));
-    }
-    (name.to_owned(), String::new())
-}
-
-pub(super) fn replace_text(
-    source: &str,
-    find: &str,
-    replacement: &str,
-    match_case: bool,
-) -> String {
-    if find.is_empty() {
-        return source.to_owned();
-    }
-    if match_case {
-        return source.replace(find, replacement);
-    }
-    if !source.is_ascii() || !find.is_ascii() {
-        return source.replace(find, replacement);
-    }
-    let mut result = String::new();
-    let mut remainder = source;
-    let needle = find.to_lowercase();
-    loop {
-        let lowered = remainder.to_lowercase();
-        let Some(byte) = lowered.find(&needle) else {
-            result.push_str(remainder);
-            break;
-        };
-        result.push_str(&remainder[..byte]);
-        result.push_str(replacement);
-        remainder = &remainder[byte + find.len()..];
-    }
-    result
-}
-
-pub(super) fn title_case(source: &str) -> String {
-    source
-        .split_inclusive(|character: char| !character.is_alphanumeric())
-        .map(|word| {
-            let mut characters = word.chars();
-            characters.next().map_or_else(String::new, |first| {
-                first
-                    .to_uppercase()
-                    .chain(characters.flat_map(char::to_lowercase))
-                    .collect()
-            })
-        })
-        .collect()
-}
-
 pub(super) fn format_timestamp(seconds: i64) -> String {
     glib::DateTime::from_unix_local(seconds)
         .and_then(|value| value.format("%d %b %Y"))
@@ -297,7 +228,10 @@ pub(super) fn preview_type_label(preview: &Preview) -> String {
             let page_count = document.pages.len();
             format!("PDF document · {page_count} page{}", plural(page_count))
         }
-        PreviewPayload::Text { language, .. } => format!("{language} text"),
+        PreviewPayload::Text {
+            language: "Text", ..
+        } => "Plain text".to_owned(),
+        PreviewPayload::Text { language, .. } => format!("{language} source"),
         PreviewPayload::Media { kind, .. } => (*kind).to_owned(),
         PreviewPayload::Unsupported => entry_kind_label(preview.metadata.kind).to_owned(),
     }
@@ -383,7 +317,8 @@ mod tests {
 
     #[test]
     fn grid_keyboard_stride_tracks_the_visible_columns() {
-        assert_eq!(estimated_grid_columns(200), 2);
+        assert_eq!(estimated_grid_columns(270), 1);
+        assert_eq!(estimated_grid_columns(360), 2);
         assert_eq!(estimated_grid_columns(656), 4);
         assert_eq!(estimated_grid_columns(4_000), 12);
     }

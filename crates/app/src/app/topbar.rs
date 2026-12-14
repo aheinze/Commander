@@ -1,6 +1,9 @@
 //! Navigation and named menus remain reachable at every supported window width.
 use super::*;
 
+#[cfg(test)]
+mod tests;
+
 struct CommandControl {
     widget: gtk::Widget,
     command: CommandId,
@@ -8,9 +11,45 @@ struct CommandControl {
     shortcut: Option<gtk::Label>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct BarLayout {
+    inline_filter: bool,
+    compact: bool,
+    show_title: bool,
+    show_view_labels: bool,
+    show_chevrons: bool,
+    show_search_label: bool,
+}
+
+impl BarLayout {
+    fn for_width(width: i32, controls_width: i32) -> Self {
+        // Inline, the actions have one third of the bar. On two rows they
+        // share the full width with navigation and any window controls.
+        let inline_filter = width >= 1_100;
+        let space = width - controls_width;
+        // Budget for the right-hand actions after padding and gaps. With
+        // the filter below, reserve room for navigation, title and Filter.
+        let actions = if inline_filter {
+            (width - 32) / 3
+        } else {
+            space - 344
+        };
+        Self {
+            inline_filter,
+            compact: space < 540,
+            show_title: space >= 400,
+            show_view_labels: actions >= 344,
+            show_chevrons: actions >= 372,
+            show_search_label: actions >= 404,
+        }
+    }
+}
+
 pub(super) struct TopBarWidgets {
     pub(super) root: gtk::Box,
     primary: gtk::Box,
+    leading: gtk::Box,
+    trailing: gtk::Box,
     filter_row: gtk::Box,
     search_container: adw::Clamp,
     pub(super) search: gtk::SearchEntry,
@@ -21,6 +60,11 @@ pub(super) struct TopBarWidgets {
     window_controls: gtk::WindowControls,
     pub(super) title: gtk::Label,
     location: gtk::Button,
+    edit_icon: gtk::Image,
+    pub(super) filter_button: gtk::Button,
+    search_label: gtk::Label,
+    #[cfg(test)]
+    pub(super) search_button: gtk::Button,
     #[cfg(test)]
     pub(super) back: gtk::Button,
     #[cfg(test)]
@@ -36,8 +80,9 @@ pub(super) struct TopBarWidgets {
     view_icon: gtk::Box,
     rendered_view: Option<PaneViewMode>,
     pub(super) view_buttons: [gtk::ToggleButton; 3],
+    pub(super) density_buttons: [gtk::ToggleButton; 2],
     pub(super) hidden_toggle: gtk::ToggleButton,
-    hidden: gtk::ToggleButton,
+    pub(super) hidden: gtk::ToggleButton,
     sidebar: gtk::ToggleButton,
     panels: gtk::ToggleButton,
     terminal: gtk::ToggleButton,
@@ -45,10 +90,31 @@ pub(super) struct TopBarWidgets {
     vertical: gtk::ToggleButton,
     scope: gtk::Label,
     spinner: gtk::Spinner,
+    refresh_content: gtk::Stack,
     commands: Vec<CommandControl>,
     #[cfg(test)]
     pub(super) recovery: gtk::Button,
-    layout: std::cell::Cell<Option<u8>>,
+    layout: Cell<Option<BarLayout>>,
+}
+
+fn toolbar_command(
+    commands: &mut Vec<CommandControl>,
+    sender: &ComponentSender<AppModel>,
+    label: &'static str,
+    icon: &str,
+    command: CommandId,
+) -> gtk::Button {
+    let button = icon_button(icon, label);
+    button.add_css_class("flat");
+    button.add_css_class("toolbar-icon");
+    connect_button(&button, sender, move || AppMsg::ExecuteCommand(command));
+    commands.push(CommandControl {
+        widget: button.clone().upcast(),
+        command,
+        label,
+        shortcut: None,
+    });
+    button
 }
 
 fn menu(
@@ -93,6 +159,7 @@ fn menu(
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .max_content_height(440)
+        .propagate_natural_width(true)
         .propagate_natural_height(true)
         .child(&items)
         .build();
@@ -124,6 +191,9 @@ fn command_row(
     let button = context_menu::context_menu_item_button(label, icon, None);
     let shortcut = gtk::Label::new(None);
     shortcut.add_css_class("context-menu-shortcut");
+    shortcut.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    shortcut.set_max_width_chars(16);
+    shortcut.set_xalign(1.0);
     button
         .child()
         .and_downcast::<gtk::Box>()
@@ -157,7 +227,7 @@ fn sync_filter_row(
     filter_row.set_visible(displaced && (focus.contains_focus() || !search.text().is_empty()));
 }
 
-fn toggle_row(button: gtk::ToggleButton, label: &'static str) -> gtk::ToggleButton {
+pub(super) fn toggle_row(button: gtk::ToggleButton, label: &'static str) -> gtk::ToggleButton {
     let icon = button.child();
     button.set_child(gtk::Widget::NONE);
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
@@ -194,9 +264,19 @@ impl TopBarWidgets {
         trailing.set_valign(gtk::Align::Center);
         primary.append(&leading);
         primary.append(&trailing);
+        // The wide row's minimum (three equal regions) must not prevent
+        // the window from shrinking straight to a tiled size. The next
+        // allocation folds the controls to fit without horizontal scrolling.
+        let viewport = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::External)
+            .vscrollbar_policy(gtk::PolicyType::Never)
+            .kinetic_scrolling(false)
+            .min_content_width(414)
+            .child(&primary)
+            .build();
         // Custom chrome needs a native handle for dragging and titlebar gestures.
         let window_handle = gtk::WindowHandle::new();
-        window_handle.set_child(Some(&primary));
+        window_handle.set_child(Some(&viewport));
         root.append(&window_handle);
         let window_controls = window_controls(window);
         window_controls.add_css_class("toolbar-window-controls");
@@ -204,38 +284,38 @@ impl TopBarWidgets {
         let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         navigation.add_css_class("topbar-navigation");
         let mut commands = Vec::new();
-        let mut navigation_buttons = Vec::new();
-        for (label, icon, command) in [
-            ("Back", "commander-chevron-left-symbolic", CommandId::Back),
-            (
-                "Forward",
-                "commander-chevron-right-symbolic",
-                CommandId::Forward,
-            ),
-            (
-                "Parent folder",
-                "commander-arrow-up-symbolic",
-                CommandId::Parent,
-            ),
-            (
-                "Refresh",
-                "commander-refresh-cw-symbolic",
-                CommandId::Refresh,
-            ),
-        ] {
-            let button = icon_button(icon, label);
-            button.add_css_class("flat");
-            button.add_css_class("toolbar-icon");
-            connect_button(&button, sender, move || AppMsg::ExecuteCommand(command));
+        let mut nav_button = |label, icon: &str, command| {
+            let button = toolbar_command(&mut commands, sender, label, icon, command);
             navigation.append(&button);
-            commands.push(CommandControl {
-                widget: button.clone().upcast(),
-                command,
-                label,
-                shortcut: None,
-            });
-            navigation_buttons.push(button);
-        }
+            button
+        };
+        let _back = nav_button("Back", "commander-chevron-left-symbolic", CommandId::Back);
+        let _forward = nav_button(
+            "Forward",
+            "commander-chevron-right-symbolic",
+            CommandId::Forward,
+        );
+        let _up = nav_button(
+            "Parent folder",
+            "commander-arrow-up-symbolic",
+            CommandId::Parent,
+        );
+        let refresh = nav_button(
+            "Refresh",
+            "commander-refresh-cw-symbolic",
+            CommandId::Refresh,
+        );
+        // Keep the same button, allocation and keyboard focus throughout loading.
+        let refresh_content = gtk::Stack::new();
+        let refresh_icon = refresh.child().unwrap();
+        refresh.set_child(gtk::Widget::NONE);
+        refresh_content.add_named(&refresh_icon, Some("idle"));
+        let spinner = gtk::Spinner::new();
+        spinner.set_halign(gtk::Align::Center);
+        spinner.set_valign(gtk::Align::Center);
+        spinner.add_css_class("toolbar-spinner");
+        refresh_content.add_named(&spinner, Some("busy"));
+        refresh.set_child(Some(&refresh_content));
         leading.append(&navigation);
         let location = gtk::Button::new();
         location.add_css_class("flat");
@@ -249,13 +329,23 @@ impl TopBarWidgets {
         title.set_width_chars(1);
         title.set_max_width_chars(32);
         title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        location.set_child(Some(&title));
+        let location_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let edit_icon = gtk::Image::from_icon_name("commander-pencil-symbolic");
+        edit_icon.add_css_class("toolbar-edit-icon");
+        location_content.append(&title);
+        location_content.append(&edit_icon);
+        location.set_child(Some(&location_content));
         connect_button(&location, sender, || {
             AppMsg::ExecuteCommand(CommandId::FocusLocation)
         });
         leading.append(&location);
         let search = gtk::SearchEntry::new();
         search.add_css_class("toolbar-search");
+        // GtkSearchEntry exposes no primary-icon property. Keep its native
+        // editable, clear action and Escape handling even on other GTK layouts.
+        if let Some(icon) = search.first_child().and_downcast::<gtk::Image>() {
+            icon.set_icon_name(Some("commander-filter-symbolic"));
+        }
         search.set_width_chars(12);
         search.set_max_width_chars(24);
         search.set_hexpand(true);
@@ -303,6 +393,38 @@ impl TopBarWidgets {
             let _ = input.send(AppMsg::SetPaneFilter(pane.get(), String::new()));
             let _ = input.send(AppMsg::ExecuteCommand(CommandId::FocusFiles));
         });
+
+        let find_group = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        let filter_button = toolbar_command(
+            &mut commands,
+            sender,
+            "Filter names in this pane",
+            "commander-filter-symbolic",
+            CommandId::FocusFilter,
+        );
+        filter_button.add_css_class("topbar-utility-button");
+        filter_button.add_css_class("topbar-filter-button");
+        find_group.append(&filter_button);
+        let search_button = toolbar_command(
+            &mut commands,
+            sender,
+            "Search files in this folder and subfolders",
+            "commander-search-symbolic",
+            CommandId::UnifiedSearch,
+        );
+        search_button.add_css_class("topbar-utility-button");
+        search_button.add_css_class("topbar-search-button");
+        let search_content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        search_content.set_halign(gtk::Align::Center);
+        let search_icon = search_button.child().unwrap();
+        search_button.set_child(gtk::Widget::NONE);
+        let search_label = gtk::Label::new(Some("Search"));
+        search_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        search_content.append(&search_icon);
+        search_content.append(&search_label);
+        search_button.set_child(Some(&search_content));
+        find_group.append(&search_button);
+        trailing.append(&find_group);
 
         let (new_menu, new_label, _, _, new_popover, new_items) =
             menu("New", "commander-plus-symbolic", false);
@@ -392,6 +514,16 @@ impl TopBarWidgets {
             shortcut: None,
         });
         view_items.append(&hidden);
+        section(&view_items, "Density for both panes");
+        let comfortable = toggle_row(gtk::ToggleButton::new(), "Comfortable");
+        let compact = toggle_row(gtk::ToggleButton::new(), "Compact");
+        compact.set_group(Some(&comfortable));
+        for (button, value) in [(&comfortable, false), (&compact, true)] {
+            connect_button(button.upcast_ref(), sender, move || {
+                AppMsg::SetCompactRows(value)
+            });
+            view_items.append(button);
+        }
         segment_group.append(&view_menu);
 
         let segment_divider = gtk::Separator::new(gtk::Orientation::Vertical);
@@ -399,7 +531,7 @@ impl TopBarWidgets {
         segment_group.append(&segment_divider);
 
         let (layout_menu, layout_label, layout_chevron, _, _, layout_items) =
-            menu("Layout", "commander-columns-2-symbolic", true);
+            menu("Layout", "commander-panels-top-left-symbolic", true);
         layout_menu.add_css_class("topbar-segment");
         layout_menu.add_css_class("topbar-segment-end");
         section(&layout_items, "Panels and tools");
@@ -474,75 +606,18 @@ impl TopBarWidgets {
         let (more_menu, more_label, _, _, more_popover, more_items) =
             menu("More actions", "commander-ellipsis-symbolic", false);
         more_menu.add_css_class("topbar-more-menu");
+        more_items.set_width_request(310);
         more_label.set_visible(false);
-        section(&more_items, "Find and navigate");
-        for (label, icon, command) in [
-            (
-                "Search files…",
-                "commander-search-symbolic",
-                CommandId::UnifiedSearch,
-            ),
-            (
-                "Command palette…",
-                "commander-menu-symbolic",
-                CommandId::CommandPalette,
-            ),
-        ] {
-            command_row(
-                &more_items,
-                &more_popover,
-                &mut commands,
-                sender.input_sender(),
-                label,
-                icon,
-                command,
-            );
-        }
-        section(&more_items, "File operations");
-        for (label, icon, command) in [
-            (
-                "Copy to other pane",
-                "commander-copy-symbolic",
-                CommandId::Copy,
-            ),
-            (
-                "Move to other pane",
-                "commander-corner-up-right-symbolic",
-                CommandId::Move,
-            ),
-            (
-                "Move to Trash",
-                "commander-trash-symbolic",
-                CommandId::Trash,
-            ),
-            ("Undo", "commander-undo-2-symbolic", CommandId::Undo),
-            ("Redo", "commander-redo-2-symbolic", CommandId::Redo),
-        ] {
-            command_row(
-                &more_items,
-                &more_popover,
-                &mut commands,
-                sender.input_sender(),
-                label,
-                icon,
-                command,
-            );
-        }
-        let recovery = context_menu::context_menu_item_button(
-            "Recovery and saved operations…",
-            "commander-rotate-ccw-clock-symbolic",
-            None,
+        command_row(
+            &more_items,
+            &more_popover,
+            &mut commands,
+            sender.input_sender(),
+            "Command palette…",
+            "commander-menu-symbolic",
+            CommandId::CommandPalette,
         );
-        let input = sender.input_sender().clone();
-        let popover = more_popover.downgrade();
-        recovery.connect_clicked(move |_| {
-            let _ = input.send(AppMsg::ShowRecovery);
-            if let Some(popover) = popover.upgrade() {
-                popover.popdown();
-            }
-        });
-        more_items.append(&recovery);
-        section(&more_items, "File tools");
+        more_items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         for (label, icon, command) in [
             (
                 "Batch rename…",
@@ -575,7 +650,51 @@ impl TopBarWidgets {
                 command,
             );
         }
-        section(&more_items, "Application");
+        more_items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        for (label, icon, command) in [
+            (
+                "Copy to other pane",
+                "commander-copy-symbolic",
+                CommandId::Copy,
+            ),
+            (
+                "Move to other pane",
+                "commander-corner-up-right-symbolic",
+                CommandId::Move,
+            ),
+            (
+                "Move to Trash",
+                "commander-trash-symbolic",
+                CommandId::Trash,
+            ),
+            ("Undo", "commander-undo-2-symbolic", CommandId::Undo),
+            ("Redo", "commander-redo-2-symbolic", CommandId::Redo),
+        ] {
+            command_row(
+                &more_items,
+                &more_popover,
+                &mut commands,
+                sender.input_sender(),
+                label,
+                icon,
+                command,
+            );
+        }
+        more_items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let recovery = context_menu::context_menu_item_button(
+            "Recovery and saved operations…",
+            "commander-rotate-ccw-clock-symbolic",
+            None,
+        );
+        let input = sender.input_sender().clone();
+        let popover = more_popover.downgrade();
+        recovery.connect_clicked(move |_| {
+            let _ = input.send(AppMsg::ShowRecovery);
+            if let Some(popover) = popover.upgrade() {
+                popover.popdown();
+            }
+        });
+        more_items.append(&recovery);
         command_row(
             &more_items,
             &more_popover,
@@ -587,13 +706,11 @@ impl TopBarWidgets {
         );
         utility_group.append(&more_menu);
         trailing.append(&utility_group);
-        let spinner = gtk::Spinner::new();
-        spinner.set_tooltip_text(Some("Loading folder contents"));
-        spinner.set_visible(false);
-        trailing.append(&spinner);
         let result = Self {
             root,
             primary,
+            leading,
+            trailing,
             filter_row,
             search_container,
             search,
@@ -604,12 +721,17 @@ impl TopBarWidgets {
             window_controls,
             title,
             location,
+            edit_icon,
+            filter_button,
+            search_label,
             #[cfg(test)]
-            back: navigation_buttons[0].clone(),
+            search_button,
             #[cfg(test)]
-            forward: navigation_buttons[1].clone(),
+            back: _back,
             #[cfg(test)]
-            up: navigation_buttons[2].clone(),
+            forward: _forward,
+            #[cfg(test)]
+            up: _up,
             new_menu,
             view_menu,
             layout_menu,
@@ -619,6 +741,7 @@ impl TopBarWidgets {
             view_icon,
             rendered_view: None,
             view_buttons: [list, grid, columns],
+            density_buttons: [comfortable, compact],
             hidden_toggle,
             hidden,
             sidebar,
@@ -628,42 +751,47 @@ impl TopBarWidgets {
             vertical,
             scope,
             spinner,
+            refresh_content,
             commands,
             #[cfg(test)]
             recovery,
-            layout: std::cell::Cell::new(None),
+            layout: Cell::new(None),
         };
         result.apply_layout(0);
         result
     }
 
     pub(super) fn apply_layout(&self, width: i32) {
-        let layout = if width >= 1_100 {
-            0
-        } else if width >= 700 {
-            1
-        } else {
-            2
-        };
+        let controls = self
+            .window_controls
+            .measure(gtk::Orientation::Horizontal, -1)
+            .0;
+        let layout = BarLayout::for_width(width, controls);
         if self.layout.get() == Some(layout) {
             return;
         }
         self.layout.set(Some(layout));
-        if layout == 2 {
+        if layout.compact {
             self.root.add_css_class("compact-topbar");
         } else {
             self.root.remove_css_class("compact-topbar");
         }
-        for label in &self.menu_labels {
-            label.set_visible(layout < 2);
+        self.menu_labels[0].set_visible(!layout.compact);
+        for (label, chevron) in self.menu_labels[1..].iter().zip(&self.menu_chevrons) {
+            label.set_visible(layout.show_view_labels);
+            chevron.set_visible(layout.show_chevrons);
         }
-        for chevron in &self.menu_chevrons {
-            chevron.set_visible(layout < 2);
-        }
-        // The breadcrumb still identifies the folder when the bar becomes icon-only.
-        self.location.set_visible(layout < 2);
-        self.primary.set_spacing(if layout == 2 { 2 } else { 8 });
-        let inline = layout == 0;
+        self.location.set_visible(layout.show_title);
+        self.edit_icon.set_visible(!layout.compact);
+        self.search_label.set_visible(layout.show_search_label);
+        // Show hidden files remains in View when its duplicate shortcut folds away.
+        self.hidden_toggle.set_visible(!layout.compact);
+        self.leading.set_spacing(if layout.compact { 0 } else { 5 });
+        self.trailing
+            .set_spacing(if layout.compact { 2 } else { 7 });
+        self.primary.set_spacing(if layout.compact { 0 } else { 8 });
+        let inline = layout.inline_filter;
+        self.filter_button.set_visible(!inline);
         // Three equal regions guarantee centering and prevent either side from
         // taking the filter's space. The title ellipsizes within its region.
         self.primary.set_homogeneous(inline);
@@ -710,15 +838,14 @@ impl TopBarWidgets {
         sync_filter_row(&self.filter_row, &self.search, &self.search_focus);
     }
 
-    pub(super) fn render(&mut self, model: &AppModel) {
+    pub(super) fn render(&mut self, model: &AppModel, stacked: bool) {
         // Use one layout policy, based on the space actually available to the bar.
         // Window allocation reflects tiling; saved geometry may still be wider.
         // Subtract the requested sidebar state so toggling it updates immediately.
         let available = self
             .root
             .root()
-            .map_or(0, |window| window.width())
-            .saturating_sub(i32::from(model.sidebar_visible) * SIDEBAR_WIDTH);
+            .map_or(0, |window| model.workspace_width(window.width()));
         self.window_controls.set_visible(!model.sidebar_visible);
         self.apply_layout(available);
         let state = model.pane(model.active_pane);
@@ -760,6 +887,7 @@ impl TopBarWidgets {
             .update_property(&[gtk::accessible::Property::Label(&format!(
                 "Edit location: {path}"
             ))]);
+        self.density_buttons[usize::from(model.compact_rows)].set_active(true);
         for (button, mode) in self.view_buttons.iter().zip([
             PaneViewMode::List,
             PaneViewMode::Grid,
@@ -803,10 +931,12 @@ impl TopBarWidgets {
         self.preview.set_active(model.preview_visible);
         self.vertical.set_active(model.vertical_split);
         self.vertical.set_sensitive(model.dual_pane);
-        let pane = if model.dual_pane {
-            format!("{} pane", model.active_pane.label())
-        } else {
-            "current folder".to_owned()
+        let pane = match (model.dual_pane, stacked, model.active_pane) {
+            (false, _, _) => "current folder",
+            (true, true, PaneId::Left) => "Top pane",
+            (true, true, PaneId::Right) => "Bottom pane",
+            (true, false, PaneId::Left) => "Left pane",
+            (true, false, PaneId::Right) => "Right pane",
         };
         self.scope.set_label(&format!("View for {pane}"));
         self.search
@@ -819,10 +949,15 @@ impl TopBarWidgets {
             .update_property(&[gtk::accessible::Property::Label(&format!(
                 "Filter files in {pane}"
             ))]);
-        if state.filter_query.is_empty() {
-            self.search.remove_css_class("has-filter");
-        } else {
-            self.search.add_css_class("has-filter");
+        for control in [
+            self.search.upcast_ref::<gtk::Widget>(),
+            self.filter_button.upcast_ref(),
+        ] {
+            if state.filter_query.is_empty() {
+                control.remove_css_class("has-filter");
+            } else {
+                control.add_css_class("has-filter");
+            }
         }
         let context = model.action_context(model.active_pane);
         for control in &self.commands {
@@ -844,22 +979,39 @@ impl TopBarWidgets {
                     .widget
                     .update_property(&[gtk::accessible::Property::Label(label)]);
             }
-            let tip = if let Some(reason) = decision.reason {
-                format!("{label}: {reason}")
-            } else if binding.is_empty() {
+            let mut tip = if binding.is_empty() {
                 label.to_owned()
             } else {
                 format!("{label} · {binding}")
             };
+            if control.command == CommandId::Refresh {
+                if state.loading {
+                    tip.push_str("\nLoading folder contents");
+                } else if state.filtering {
+                    tip.push_str("\nFiltering names");
+                }
+            }
+            if let Some(reason) = decision.reason {
+                tip.push('\n');
+                tip.push_str(reason);
+            }
             if control.widget.tooltip_text().as_deref() != Some(&tip) {
                 control.widget.set_tooltip_text(Some(&tip));
             }
             if let Some(shortcut) = &control.shortcut {
-                shortcut.set_label(&binding);
+                // Keep the command readable even with several alternate shortcuts.
+                let primary = binding.split(" / ").next().unwrap_or_default();
+                shortcut.set_label(primary);
+                shortcut.set_visible(!primary.is_empty());
+                shortcut.set_tooltip_text((primary != binding).then_some(binding.as_str()));
             }
             control.widget.set_sensitive(decision.enabled());
         }
-        self.spinner.set_visible(state.loading || state.filtering);
-        self.spinner.set_spinning(state.loading || state.filtering);
+        let busy = state.loading || state.filtering;
+        if self.spinner.is_spinning() != busy {
+            self.refresh_content
+                .set_visible_child_name(if busy { "busy" } else { "idle" });
+            self.spinner.set_spinning(busy);
+        }
     }
 }

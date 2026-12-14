@@ -22,6 +22,7 @@ struct View {
     toolbar: gtk::Box,
     navigation: gtk::Box,
     zoom_bar: gtk::Box,
+    search_bar: gtk::Box,
     scroll: gtk::ScrolledWindow,
     canvas: gtk::Fixed,
     page: gtk::Entry,
@@ -173,7 +174,9 @@ impl PdfView {
         let copy_text = button("commander-copy-symbolic", "Copy current page text");
         let search_entry = gtk::SearchEntry::new();
         search_entry.set_placeholder_text(Some("Find in PDF…"));
-        search_entry.set_width_chars(14);
+        search_entry.set_width_chars(6);
+        search_entry.set_max_width_chars(14);
+        search_entry.set_hexpand(true);
         let search_status = gtk::Label::new(None);
         search_status.add_css_class("pdf-preview-page");
         for widget in [
@@ -182,13 +185,17 @@ impl PdfView {
             zoom_in.upcast_ref(),
             fit.upcast_ref(),
             copy_text.upcast_ref(),
-            search_entry.upcast_ref(),
-            search_status.upcast_ref(),
         ] {
             zoom_bar.append(widget);
         }
         toolbar.append(&navigation);
         toolbar.append(&zoom_bar);
+        // Keep the search field usable at the inspector's minimum width.
+        let search_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        search_status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        toolbar.append(&search_bar);
+        search_bar.append(&search_entry);
+        search_bar.append(&search_status);
         let canvas = gtk::Fixed::new();
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
@@ -208,6 +215,7 @@ impl PdfView {
             toolbar,
             navigation,
             zoom_bar,
+            search_bar,
             scroll,
             canvas,
             page,
@@ -581,7 +589,8 @@ impl View {
         // Wrap the groups instead of widening the inspector or clipping controls.
         let (_, navigation_width, _, _) = self.navigation.measure(gtk::Orientation::Horizontal, -1);
         let (_, zoom_width, _, _) = self.zoom_bar.measure(gtk::Orientation::Horizontal, -1);
-        let wide = width >= navigation_width + zoom_width + 20;
+        let (_, search_width, _, _) = self.search_bar.measure(gtk::Orientation::Horizontal, -1);
+        let wide = width >= navigation_width + zoom_width + search_width + 24;
         self.toolbar.set_orientation(if wide {
             gtk::Orientation::Horizontal
         } else {

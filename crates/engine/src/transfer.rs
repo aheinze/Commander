@@ -100,6 +100,8 @@ pub struct TrashRecord {
     pub trashed: VPath,
     pub info: VPath,
     pub info_contents: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<dualpane_core::Metadata>,
 }
 
 /// One committed destination, used for safe move cleanup and undo eligibility.
@@ -111,7 +113,8 @@ pub struct TransferRecord {
     /// False for a replacement or a merge into a pre-existing directory.
     pub created: bool,
     pub source_removed: bool,
-    /// Verified contents before move cleanup, usable when a remount changes inode IDs.
+    /// Verified file contents for move cleanup, or a descendant metadata
+    /// fingerprint for a directory moved with a single rename.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
 }
@@ -1062,6 +1065,7 @@ fn copy_directory(
                         original: target.clone(),
                         backup: backup.clone(),
                         metadata: metadata.clone(),
+                        directory_fingerprint: None,
                     })?;
                     vfs.rename_noreplace(target, &backup).map_err(|error| {
                         JobError::from_vfs(target.clone(), "retain replaced object", &error)
@@ -1573,19 +1577,37 @@ fn publish_target(
         })?;
         return control.applied(intent);
     }
+    let old = vfs
+        .stat(target, false)
+        .map_err(|error| JobError::from_vfs(target.clone(), "inspect replacement", &error))?;
+    let prepared = vfs.stat(working, false).map_err(|error| {
+        JobError::from_vfs(working.clone(), "inspect prepared replacement", &error)
+    })?;
     if let Some(journal) = control.journal() {
-        let old = vfs
-            .stat(target, false)
-            .map_err(|error| JobError::from_vfs(target.clone(), "inspect replacement", &error))?;
+        let directory_fingerprint = if old.kind == EntryKind::Directory {
+            crate::scan_sources(
+                vfs,
+                std::slice::from_ref(target),
+                crate::ScanOptions::default(),
+                control,
+                |_| {},
+            )
+            .map_err(|_| cancelled_error(target))?
+            .directory_fingerprint()
+        } else {
+            None
+        };
         let backup = backup_path(target);
         journal.backup(crate::journal::BackupRecord {
             original: target.clone(),
             backup: backup.clone(),
             metadata: old.clone(),
+            directory_fingerprint,
         })?;
-        // Hard-linking regular originals keeps their publication atomic; other types
-        // use a recorded, recoverable rename on the same filesystem.
-        let linked = old.kind == EntryKind::File && vfs.hard_link(target, &backup).is_ok();
+        // rename cannot publish a directory over an existing regular file.
+        let linked = old.kind == EntryKind::File
+            && prepared.kind != EntryKind::Directory
+            && vfs.hard_link(target, &backup).is_ok();
         if !linked {
             vfs.rename_noreplace(target, &backup).map_err(|error| {
                 JobError::from_vfs(target.clone(), "retain replaced object", &error)
@@ -1613,12 +1635,6 @@ fn publish_target(
         return control.applied(intent);
     }
     let backup = vacant_temp_path(vfs, target)?;
-    let old = vfs
-        .stat(target, false)
-        .map_err(|error| JobError::from_vfs(target.clone(), "inspect replacement", &error))?;
-    let prepared = vfs.stat(working, false).map_err(|error| {
-        JobError::from_vfs(working.clone(), "inspect prepared replacement", &error)
-    })?;
     if old.kind != EntryKind::Directory && prepared.kind != EntryKind::Directory {
         // Same-type publication remains a single atomic replacement, with no gap
         // during which a crash would hide the original path.

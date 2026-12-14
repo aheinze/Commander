@@ -11,6 +11,18 @@ pub mod table;
 
 pub use syntax::{SyntaxKind, SyntaxSpan};
 
+/// Apply the same bounded grammar and token budget used by text previews.
+pub fn highlight_text(
+    path: &VPath,
+    text: &str,
+    cancel: &CancelToken,
+) -> Result<Vec<SyntaxSpan>, Cancelled> {
+    match syntax::for_path(path.as_path()) {
+        Some(syntax) => syntax::highlight(text, syntax, cancel),
+        None => Ok(Vec::new()),
+    }
+}
+
 use std::ffi::OsStr;
 use std::io::{BufReader, Read};
 use std::path::PathBuf;

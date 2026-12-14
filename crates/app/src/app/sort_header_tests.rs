@@ -202,13 +202,35 @@ fn gtk_list_headers_sort_files_and_follow_the_sort_controls() {
     assert_eq!(app.model().pane(PaneId::Right).sort.key, SortKey::Name);
 
     // The sort menu and commands keep the header arrows in step.
-    app.emit(AppMsg::SetSort(PaneId::Left, SortKey::Modified));
+    let menu = descendants(app.widgets().panes[0].root.upcast_ref())
+        .into_iter()
+        .find(|widget| widget.has_css_class("sort-menu"))
+        .and_downcast::<gtk::MenuButton>()
+        .unwrap();
+    let choose = |label: &str| {
+        menu.popup();
+        let popup = menu.popover().unwrap();
+        let option = descendants(popup.upcast_ref())
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::ToggleButton>().ok())
+            .find(|row| {
+                descendants(row.upcast_ref()).iter().any(|child| {
+                    child
+                        .downcast_ref::<gtk::Label>()
+                        .is_some_and(|text| text.text() == label)
+                })
+            })
+            .unwrap();
+        option.emit_clicked();
+        wait(|| !popup.is_visible());
+    };
+    choose("Modified");
     wait(|| header() == (Some("modified".to_owned()), gtk::SortType::Ascending));
-    app.emit(AppMsg::ToggleSortDirection(PaneId::Left));
+    choose("Descending");
     wait(|| header() == (Some("modified".to_owned()), gtk::SortType::Descending));
     // Type is a sortable column, hidden by default. Its arrow should be
     // correct when the user enables the column after sorting from the menu.
-    app.emit(AppMsg::SetSort(PaneId::Left, SortKey::Kind));
+    choose("Type");
     wait(|| header() == (Some("kind".to_owned()), gtk::SortType::Descending));
     assert_eq!(sort(&app), (SortKey::Kind, SortDirection::Descending));
     let kind = sorter.primary_sort_column().unwrap();

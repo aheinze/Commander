@@ -4,9 +4,41 @@ use dualpane_engine::{
     OperationEngine, ScanOptions, TransferOptions,
 };
 use dualpane_vfs::Vfs;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
+
+mod review;
+pub use review::{Filter, Review, ReviewKind};
+
+/// Match whole names or path components with the same wildcard rules as Search.
+#[derive(Clone, Debug)]
+pub struct Exclusions(Option<regex::RegexSet>);
+
+impl Exclusions {
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let patterns: Vec<_> = text
+            .split([',', ';', '\n'])
+            .map(|p| p.trim().trim_end_matches('/'))
+            .filter(|p| !p.is_empty())
+            .map(super::search::wildcard_pattern)
+            .collect();
+        if patterns.is_empty() {
+            return Ok(Self(None));
+        }
+        regex::RegexSetBuilder::new(patterns)
+            .dot_matches_new_line(true)
+            .build()
+            .map(|set| Self(Some(set)))
+            .map_err(|e| format!("Invalid exclusion pattern. {e}"))
+    }
+
+    fn matches(&self, path: &Path) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|set| set.is_match(&path.to_string_lossy()))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompareStatus {
@@ -26,8 +58,11 @@ pub struct CompareEntry {
     pub right_digest: Option<String>,
     pub left_link: Option<PathBuf>,
     pub right_link: Option<PathBuf>,
+    /// Removing this directory wholesale would also remove an excluded path.
+    pub protected: bool,
 }
 
+#[cfg(test)]
 pub fn compare_directories(
     vfs: &dyn Vfs,
     left: &VPath,
@@ -37,6 +72,7 @@ pub fn compare_directories(
     compare_with_contents(vfs, left, right, false, cancel)
 }
 
+#[cfg(test)]
 pub fn compare_with_contents(
     vfs: &dyn Vfs,
     left: &VPath,
@@ -44,8 +80,21 @@ pub fn compare_with_contents(
     verify: bool,
     cancel: &CancelToken,
 ) -> Result<Vec<CompareEntry>, String> {
-    let left_entries = collect_tree(vfs, left, cancel)?;
-    let right_entries = collect_tree(vfs, right, cancel)?;
+    compare_filtered(vfs, left, right, verify, &Exclusions(None), cancel)
+}
+
+pub fn compare_filtered(
+    vfs: &dyn Vfs,
+    left: &VPath,
+    right: &VPath,
+    verify: bool,
+    exclusions: &Exclusions,
+    cancel: &CancelToken,
+) -> Result<Vec<CompareEntry>, String> {
+    let mut protected = BTreeSet::new();
+    let left_entries = collect_tree_checked(vfs, left, cancel, Some((exclusions, &mut protected)))?;
+    let right_entries =
+        collect_tree_checked(vfs, right, cancel, Some((exclusions, &mut protected)))?;
     let mut paths: Vec<_> = left_entries
         .keys()
         .chain(right_entries.keys())
@@ -121,6 +170,7 @@ pub fn compare_with_contents(
                 (None, None) => unreachable!("path originated in one of the maps"),
             };
             Ok(CompareEntry {
+                protected: protected.contains(&relative_path),
                 relative_path,
                 status,
                 left: left_meta,
@@ -134,19 +184,13 @@ pub fn compare_with_contents(
         .collect::<Result<Vec<_>, String>>()
 }
 
-fn collect_tree(
-    vfs: &dyn Vfs,
-    root: &VPath,
-    cancel: &CancelToken,
-) -> Result<BTreeMap<PathBuf, Metadata>, String> {
-    collect_tree_checked(vfs, root, cancel, false)
-}
-
+// A final check immediately before a whole-folder Trash action must see
+// *everything*, including files that would be hidden from the comparison.
 fn collect_tree_checked(
     vfs: &dyn Vfs,
     root: &VPath,
     cancel: &CancelToken,
-    reject_recovery_files: bool,
+    mut scan: Option<(&Exclusions, &mut BTreeSet<PathBuf>)>,
 ) -> Result<BTreeMap<PathBuf, Metadata>, String> {
     let mut result = BTreeMap::new();
     let mut pending = vec![(root.clone(), PathBuf::new())];
@@ -159,7 +203,7 @@ fn collect_tree_checked(
             check_cancelled(cancel)?;
             let entry = entry.map_err(|error| error.to_string())?;
             if is_recovery_artifact(entry.name()) {
-                if reject_recovery_files {
+                if scan.is_none() {
                     return Err(format!(
                         "{root} contains recovery files. Restore or remove them before mirroring this folder."
                     ));
@@ -168,6 +212,16 @@ fn collect_tree_checked(
             }
             let path = directory.join_name(entry.name());
             let child_relative = relative.join(Path::new(entry.name()));
+            if let Some((exclusions, protected)) = scan.as_mut()
+                && exclusions.matches(&child_relative)
+            {
+                for ancestor in relative.ancestors() {
+                    if ancestor.as_os_str().is_empty() || !protected.insert(ancestor.to_owned()) {
+                        break;
+                    }
+                }
+                continue;
+            }
             let metadata = vfs.stat(&path, false).map_err(|error| error.to_string())?;
             if metadata.kind == EntryKind::Directory {
                 pending.push((path, child_relative.clone()));
@@ -254,6 +308,7 @@ pub struct SyncPlan {
     pub direction: SyncDirection,
     pub verified: bool,
     pub actions: Vec<SyncAction>,
+    exclusions: Exclusions,
 }
 
 impl SyncPlan {
@@ -270,6 +325,7 @@ impl SyncPlan {
     }
 }
 
+#[cfg(test)]
 pub fn plan_sync(
     left: VPath,
     right: VPath,
@@ -278,77 +334,16 @@ pub fn plan_sync(
     mirror: bool,
     verified: bool,
 ) -> Result<SyncPlan, String> {
-    let mut actions = Vec::new();
-    let mut extras = Vec::new();
-    for entry in &entries {
-        if entry.relative_path.as_os_str().is_empty()
-            || entry
-                .relative_path
-                .components()
-                .any(|part| !matches!(part, Component::Normal(_)))
-        {
-            return Err("Comparison contains an invalid relative path".to_owned());
-        }
-        let (source, destination) = match direction {
-            SyncDirection::LeftToRight => (&entry.left, &entry.right),
-            SyncDirection::RightToLeft => (&entry.right, &entry.left),
-        };
-        let kind = match (source, destination) {
-            (Some(source), Some(destination)) if source.kind != destination.kind => {
-                SyncActionKind::Blocked
-            }
-            (Some(source), _)
-                if !matches!(
-                    source.kind,
-                    EntryKind::File | EntryKind::Directory | EntryKind::Symlink
-                ) =>
-            {
-                SyncActionKind::Blocked
-            }
-            (Some(_), Some(_)) if entry.status == CompareStatus::Same => continue,
-            (Some(source), None) if source.kind == EntryKind::Directory => {
-                SyncActionKind::CreateDirectory
-            }
-            (Some(_), None) => SyncActionKind::Copy,
-            (Some(_), Some(_)) => SyncActionKind::Replace,
-            (None, Some(_)) if mirror => {
-                extras.push(SyncAction {
-                    relative_path: entry.relative_path.clone(),
-                    kind: SyncActionKind::Trash,
-                    source: None,
-                    destination: destination.clone(),
-                });
-                continue;
-            }
-            _ => continue,
-        };
-        actions.push(SyncAction {
-            relative_path: entry.relative_path.clone(),
-            kind,
-            source: source.clone(),
-            destination: destination.clone(),
-        });
-    }
-    actions.sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
-    extras.sort_by_key(|action| action.relative_path.components().count());
-    let mut roots: Vec<PathBuf> = Vec::new();
-    for action in extras {
-        if !roots
-            .iter()
-            .any(|root| action.relative_path.starts_with(root))
-        {
-            roots.push(action.relative_path.clone());
-            actions.push(action);
-        }
-    }
-    Ok(SyncPlan {
+    Ok(Review::new(
         left,
         right,
         entries,
         direction,
+        mirror,
         verified,
-        actions,
-    })
+        Exclusions(None),
+    )?
+    .into_plan())
 }
 
 /// Apply only a still-current reviewed plan. Copies use staging, verification,
@@ -395,10 +390,18 @@ pub fn execute_sync_plan(
         );
     }
     progress(0, "Checking that the reviewed folders have not changed…");
-    let current = compare_with_contents(vfs, &plan.left, &plan.right, plan.verified, cancel)?;
+    let current = compare_filtered(
+        vfs,
+        &plan.left,
+        &plan.right,
+        plan.verified,
+        &plan.exclusions,
+        cancel,
+    )?;
     if current.len() != plan.entries.len()
         || !current.iter().zip(&plan.entries).all(|(now, old)| {
             now.relative_path == old.relative_path
+                && now.protected == old.protected
                 && same_metadata(now.left.as_ref(), old.left.as_ref())
                 && same_metadata(now.right.as_ref(), old.right.as_ref())
                 && now.left_digest == old.left_digest
@@ -508,7 +511,12 @@ pub fn execute_sync_plan(
                         .as_ref()
                         .is_some_and(|meta| meta.kind == EntryKind::Directory)
                     {
-                        let descendants = collect_tree_checked(vfs, &destination, cancel, true)?;
+                        if entry.protected {
+                            return Err(format!(
+                                "{destination} contains excluded items. Compare again."
+                            ));
+                        }
+                        let descendants = collect_tree_checked(vfs, &destination, cancel, None)?;
                         let expected: Vec<_> = plan
                             .entries
                             .iter()
@@ -550,6 +558,24 @@ pub fn execute_sync_plan(
                             )?;
                         }
                     }
+                    // The absence of the source is part of the reviewed plan.
+                    // Check after inspecting descendants, just before moving to Trash.
+                    // A partial mirror can remove a child of a folder missing
+                    // entirely on the source. Check the first absent ancestor
+                    // rather than traversing a newly created directory or link.
+                    let mut absent = action.relative_path.as_path();
+                    while let Some(parent) = absent.parent()
+                        && let Some(entry) = entries.get(parent)
+                        && match plan.direction {
+                            SyncDirection::LeftToRight => entry.left.is_none(),
+                            SyncDirection::RightToLeft => entry.right.is_none(),
+                        }
+                    {
+                        absent = parent;
+                    }
+                    check_parents(vfs, source_root, absent)?;
+                    let missing = VPath::from(source_root.as_path().join(absent));
+                    require_reviewed(vfs, &missing, None, None, None, cancel)?;
                     await_sync_job(vfs, engine.spawn_trash(vec![destination]), cancel, None)
                 }
                 SyncActionKind::Blocked => unreachable!("blocked plans were rejected"),
@@ -626,12 +652,26 @@ fn await_sync_job(
     cancel: &CancelToken,
     expected: Option<ReviewedTarget<'_>>,
 ) -> Result<(), String> {
+    let mut space_error = None;
     loop {
         if cancel.is_cancelled() {
             job.cancel();
         }
         match job.events().recv_timeout(Duration::from_millis(40)) {
             Ok(JobEvent::Finished { .. }) => break,
+            Ok(JobEvent::SpaceChanged { .. }) => {
+                // Sync owns this job privately. No Jobs row can resume it.
+                if let Some(issue) = job.control().space_issue() {
+                    let available = issue
+                        .available_bytes
+                        .map_or_else(|| "unknown".to_owned(), |bytes| bytes.to_string());
+                    space_error = Some(format!(
+                        "Insufficient space on {}. Need {} bytes, {} available.",
+                        issue.destination, issue.required_bytes, available
+                    ));
+                    job.cancel();
+                }
+            }
             Ok(JobEvent::Conflict {
                 conflict_id,
                 conflict,
@@ -663,6 +703,9 @@ fn await_sync_job(
         }
     }
     let summary = job.join();
+    if let Some(error) = space_error {
+        return Err(error);
+    }
     if summary.state != JobState::Done || !summary.outcome.errors.is_empty() {
         return Err(summary.outcome.errors.first().map_or_else(
             || format!("Transfer ended in {:?}", summary.state),

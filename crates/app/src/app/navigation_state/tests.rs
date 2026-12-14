@@ -208,7 +208,15 @@ fn assert_clear(app: &relm4::Controller<AppModel>, mode: PaneViewMode) {
     );
     let widgets = app.widgets();
     let pane = &widgets.panes[0];
-    assert!(pane.status.text().contains("0 selected"));
+    if let Some(name) = first.as_ref().and_then(|path| path.file_name()) {
+        assert!(
+            pane.status
+                .text()
+                .ends_with(&format!("Focus on {}", display_name(name)))
+        );
+    } else {
+        assert_eq!(pane.status.text(), "0 items");
+    }
     if mode == PaneViewMode::Columns {
         for model in pane
             .miller_columns

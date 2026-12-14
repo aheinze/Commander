@@ -56,6 +56,7 @@
     <file compressed="true" alias="scalable/actions/commander-key-round-symbolic.svg">icons/key-round.svg</file>
     <file compressed="true" alias="scalable/actions/commander-layout-grid-symbolic.svg">icons/layout-grid.svg</file>
     <file compressed="true" alias="scalable/actions/commander-list-symbolic.svg">icons/list.svg</file>
+    <file compressed="true" alias="scalable/actions/commander-filter-symbolic.svg">icons/filter.svg</file>
     <file compressed="true" alias="scalable/actions/commander-menu-symbolic.svg">icons/menu.svg</file>
     <file compressed="true" alias="scalable/actions/commander-minus-symbolic.svg">icons/minus.svg</file>
     <file compressed="true" alias="scalable/actions/commander-monitor-symbolic.svg">icons/monitor.svg</file>

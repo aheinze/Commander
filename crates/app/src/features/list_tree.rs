@@ -48,7 +48,6 @@ pub struct ResolvedRow {
     pub kind: EntryKind,
     pub key: SelectionKey,
     pub source_index: Option<u32>,
-    pub metadata: Option<Metadata>,
 }
 
 /// Projects root `listing` entries and any expanded descendant folders into a
@@ -97,7 +96,6 @@ pub fn resolve_tree_row(listing: &Listing, row: &TreeRow) -> Option<ResolvedRow>
                 kind: entry.kind(),
                 key: SelectionKey::for_entry(listing.parent(), entry),
                 source_index: Some(*source_index),
-                metadata: listing.metadata(*source_index).cloned(),
             })
         }
         TreeRow::Child { node, .. } => Some(ResolvedRow {
@@ -106,7 +104,6 @@ pub fn resolve_tree_row(listing: &Listing, row: &TreeRow) -> Option<ResolvedRow>
             kind: node.kind,
             key: node.selection_key(),
             source_index: None,
-            metadata: node.metadata.clone(),
         }),
     }
 }

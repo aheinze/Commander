@@ -147,10 +147,7 @@ fn miller_navigation_snapshot_retains_ancestor_selection() {
     let mut selected = Selection::new();
     selected.select(SelectionKey::for_entry(root.parent(), root.row(0).unwrap()));
     assert!(state.select_miller_rows(0, &VPath::from(fixture.path()), selected, Some(0)));
-    assert_eq!(
-        state.selected_miller_sources(),
-        vec![VPath::from(child.as_path())]
-    );
+    assert_eq!(state.selected_paths(), vec![VPath::from(child.as_path())]);
     let session = state.to_session();
     let mut restored = PaneState::from_session(&session, VPath::from(fixture.path()));
     assert_eq!(restored.miller_columns.len(), 2);
@@ -162,7 +159,7 @@ fn miller_navigation_snapshot_retains_ancestor_selection() {
     }
     restored.restore_selection();
     assert_eq!(
-        restored.selected_miller_sources(),
+        restored.selected_paths(),
         vec![VPath::from(child.as_path())],
         "The selected ancestor must survive a saved-session round trip"
     );
@@ -345,7 +342,7 @@ fn miller_saved_paths_are_lossless_and_never_select_same_named_siblings() {
         } else {
             vec![VPath::from(child.join("note"))]
         };
-        assert_eq!(restored.selected_miller_sources(), expected);
+        assert_eq!(restored.selected_paths(), expected);
     }
     // Sessions written before selected_paths existed still restore leaf names.
     let mut legacy = session;
@@ -360,7 +357,7 @@ fn miller_saved_paths_are_lossless_and_never_select_same_named_siblings() {
     }
     restored.restore_selection();
     assert_eq!(
-        restored.selected_miller_sources(),
+        restored.selected_paths(),
         vec![VPath::from(child.join("note"))]
     );
 }

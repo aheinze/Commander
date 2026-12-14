@@ -809,6 +809,7 @@ fn shortcut_category(id: CommandId) -> &'static str {
                 | "go-root"
                 | "go-trash"
                 | "go-recents"
+                | "jump-folder"
                 | "focus-sidebar"
         )
     {
@@ -1581,10 +1582,6 @@ pub(super) fn show_rename_dialog(source: VPath, sender: &ComponentSender<AppMode
     let selection_end = rename_selection_end(&name, is_dir);
     dialog.focus_entry(&entry, Some(selection_end));
     dialog.present(Some(&window));
-}
-
-pub(super) fn show_batch_rename_dialog(sources: Vec<VPath>, sender: &ComponentSender<AppModel>) {
-    batch_rename_view::show(sources, sender);
 }
 
 pub(super) fn form_row(label: &str, child: &impl IsA<gtk::Widget>) -> gtk::Box {

@@ -3,18 +3,24 @@
 use super::*;
 
 mod actions;
+mod library;
+mod presentation;
 
 #[cfg(test)]
 #[path = "search_view_tests.rs"]
 mod tests;
 
 pub(super) struct SearchWidgets {
+    library: library::Library,
+    presentation: Rc<presentation::Presentation>,
     pub(super) dialog: adw::Dialog,
     pub(super) parent: adw::ApplicationWindow,
     pub(super) query: gtk::SearchEntry,
     pub(super) content: gtk::ToggleButton,
     pub(super) status: gtk::Label,
     pub(super) results: gtk::ListView,
+    scrolled: gtk::ScrolledWindow,
+    footer: gtk::Box,
     #[cfg(test)]
     pub(super) result_store: gio::ListStore,
     pub(super) actions: Rc<actions::Controls>,
@@ -42,10 +48,24 @@ fn stacked_filter_field(label: &str, control: &impl IsA<gtk::Widget>) -> gtk::Bo
     caption.set_xalign(0.0);
     caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
     caption.add_css_class("search-facet-label");
+    control
+        .as_ref()
+        .update_property(&[gtk::accessible::Property::Label(label)]);
     control.set_hexpand(true);
     field.append(&caption);
     field.append(control);
     field
+}
+
+// GtkSpinButton commits its adjustment on blur. Include a valid typed value
+// in the draft immediately, before the user tabs away or clicks Search.
+fn spin_value(spin: &gtk::SpinButton) -> i32 {
+    let adjustment = spin.adjustment();
+    spin.text()
+        .parse::<i32>()
+        .ok()
+        .filter(|value| (adjustment.lower()..=adjustment.upper()).contains(&f64::from(*value)))
+        .unwrap_or_else(|| spin.value_as_int())
 }
 
 impl SearchWidgets {
@@ -74,12 +94,15 @@ impl SearchWidgets {
         query.set_placeholder_text(Some("Search names, paths, and file contents…"));
         query.add_css_class("dialog-search");
         let search = gtk::Button::with_label("Search");
-        search.add_css_class("search-run");
+        search.add_css_class("suggested-action");
+        search.add_css_class("dialog-button");
         search.set_valign(gtk::Align::Center);
         query_row.append(&query);
         query_row.append(&search);
         let stop = gtk::Button::with_label("Stop");
         stop.set_tooltip_text(Some("Stop the current search"));
+        stop.add_css_class("dialog-button");
+        stop.set_valign(gtk::Align::Center);
         stop.set_visible(false);
         {
             let input = sender.input_sender().clone();
@@ -98,6 +121,22 @@ impl SearchWidgets {
         let hidden = facet_chip("Hidden", "Include hidden files and folders");
         let case_sensitive = facet_chip("Match case", "Case-sensitive matching");
         let regex = facet_chip("Regex", "Treat the query as a regular expression");
+        let wildcards = facet_chip(
+            "Wildcards",
+            "Match names or paths with * and ? (for example, *.rs)",
+        );
+        for other in [&regex, &content] {
+            for (toggle, opposite) in [(other, &wildcards), (&wildcards, other)] {
+                let weak = opposite.downgrade();
+                toggle.connect_toggled(move |button| {
+                    if button.is_active()
+                        && let Some(other) = weak.upgrade()
+                    {
+                        other.set_active(false);
+                    }
+                });
+            }
+        }
         let symlinks = facet_chip(
             "Symlinks",
             "Include symbolic link entries without following linked folders",
@@ -109,6 +148,7 @@ impl SearchWidgets {
             &hidden,
             &case_sensitive,
             &regex,
+            &wildcards,
             &symlinks,
             &ignored,
         ] {
@@ -117,6 +157,7 @@ impl SearchWidgets {
         facets_bar.append(&facets);
 
         let filters = gtk::ToggleButton::new();
+        filters.update_property(&[gtk::accessible::Property::Label("Filters")]);
         filters.add_css_class("search-chip");
         filters.add_css_class("search-chip-filters");
         filters.set_valign(gtk::Align::Start);
@@ -151,7 +192,7 @@ impl SearchWidgets {
         let filters_heading = gtk::Label::new(Some("Filters"));
         filters_heading.add_css_class("search-filters-heading");
         filters_heading.set_xalign(0.0);
-        let filters_summary = gtk::Label::new(Some("0 = any for size and depth"));
+        let filters_summary = gtk::Label::new(Some("0 means any size or depth"));
         filters_summary.add_css_class("search-filters-summary");
         filters_summary.set_xalign(0.0);
         filters_summary.set_hexpand(true);
@@ -175,7 +216,7 @@ impl SearchWidgets {
         let kind = gtk::DropDown::from_strings(&["Any type", "Files", "Folders", "Links"]);
         kind.set_tooltip_text(Some("Limit results by item type"));
         let extension = gtk::Entry::new();
-        extension.set_placeholder_text(Some("e.g. rs, pdf"));
+        extension.set_placeholder_text(Some("e.g. rs"));
         extension.set_width_chars(6);
         extension.set_tooltip_text(Some("Match file extension without leading dot"));
         let modified = gtk::DropDown::from_strings(&[
@@ -244,116 +285,140 @@ impl SearchWidgets {
         advanced_revealer.set_child(Some(&advanced));
         root.append(&advanced_revealer);
 
-        let update_filter_indicators: Rc<dyn Fn()> = {
+        let options = {
+            let wildcards = wildcards.clone();
+            let query = query.clone();
+            let content = content.clone();
+            let hidden = hidden.clone();
+            let depth = depth.clone();
+            let case_sensitive = case_sensitive.clone();
+            let regex = regex.clone();
+            let symlinks = symlinks.clone();
+            let ignored = ignored.clone();
             let kind = kind.clone();
             let extension = extension.clone();
-            let modified = modified.clone();
-            let tag_filter = tag_filter.clone();
             let min_size = min_size.clone();
             let max_size = max_size.clone();
-            let depth = depth.clone();
+            let modified = modified.clone();
+            let tag_filter = tag_filter.clone();
             let content_limit = content_limit.clone();
-            let filters = filters.clone();
-            let filters_badge = filters_badge.clone();
-            let filters_summary = filters_summary.clone();
-            let reset_filters = reset_filters.clone();
-            Rc::new(move || {
-                let mut active = Vec::new();
-                if kind.selected() > 0 {
-                    active.push(match kind.selected() {
-                        1 => "Files".to_owned(),
-                        2 => "Folders".to_owned(),
-                        3 => "Links".to_owned(),
-                        _ => String::new(),
-                    });
+            move || {
+                let depth_value = spin_value(&depth);
+                let min_mib = u64::try_from(spin_value(&min_size)).unwrap_or(0);
+                let max_mib = u64::try_from(spin_value(&max_size)).unwrap_or(0);
+                SearchOptions {
+                    query: query.text().to_string(),
+                    search_content: content.is_active(),
+                    include_hidden: hidden.is_active(),
+                    max_depth: (depth_value > 0).then_some(depth_value as usize),
+                    case_sensitive: case_sensitive.is_active(),
+                    regex: regex.is_active(),
+                    wildcards: wildcards.is_active(),
+                    extension: (!extension.text().trim().is_empty())
+                        .then(|| extension.text().trim().to_owned()),
+                    kind: match kind.selected() {
+                        1 => Some(EntryKind::File),
+                        2 => Some(EntryKind::Directory),
+                        3 => Some(EntryKind::Symlink),
+                        _ => None,
+                    },
+                    min_size: (min_mib > 0).then_some(min_mib.saturating_mul(1_048_576)),
+                    max_size: (max_mib > 0).then_some(max_mib.saturating_mul(1_048_576)),
+                    modified_days: [None, Some(1), Some(7), Some(30), Some(365)]
+                        [modified.selected() as usize],
+                    include_symlinks: symlinks.is_active(),
+                    include_ignored: ignored.is_active(),
+                    tag: match tag_filter.selected() {
+                        1 => Some("red".to_owned()),
+                        2 => Some("orange".to_owned()),
+                        3 => Some("yellow".to_owned()),
+                        4 => Some("green".to_owned()),
+                        5 => Some("blue".to_owned()),
+                        6 => Some("purple".to_owned()),
+                        _ => None,
+                    },
+                    tag_map: BTreeMap::new(),
+                    max_content_bytes: u64::try_from(spin_value(&content_limit))
+                        .unwrap_or(8)
+                        .saturating_mul(1_048_576),
                 }
-                let ext = extension.text();
-                let ext = ext.trim().trim_start_matches('.');
-                if !ext.is_empty() {
-                    active.push(format!(".{ext}"));
-                }
-                if modified.selected() > 0 {
-                    active.push(match modified.selected() {
-                        1 => "Today".to_owned(),
-                        2 => "7d".to_owned(),
-                        3 => "30d".to_owned(),
-                        4 => "1y".to_owned(),
-                        _ => String::new(),
-                    });
-                }
-                if tag_filter.selected() > 0 {
-                    active.push(match tag_filter.selected() {
-                        1 => "Red".to_owned(),
-                        2 => "Orange".to_owned(),
-                        3 => "Yellow".to_owned(),
-                        4 => "Green".to_owned(),
-                        5 => "Blue".to_owned(),
-                        6 => "Purple".to_owned(),
-                        _ => String::new(),
-                    });
-                }
-                let min_v = min_size.value_as_int();
-                if min_v > 0 {
-                    active.push(format!("≥ {min_v} MiB"));
-                }
-                let max_v = max_size.value_as_int();
-                if max_v > 0 {
-                    active.push(format!("≤ {max_v} MiB"));
-                }
-                let depth_v = depth.value_as_int();
-                if depth_v > 0 {
-                    active.push(format!("Depth {depth_v}"));
-                }
-                let limit_v = content_limit.value_as_int();
-                if limit_v != 8 {
-                    active.push(format!("Content ≤ {limit_v} MiB"));
-                }
-                let count = active.len();
-                if count > 0 {
-                    filters.add_css_class("has-active-filters");
-                    filters_badge.set_label(&count.to_string());
-                    filters_badge.set_visible(true);
-                    filters_summary.set_label(&active.join(" · "));
-                    reset_filters.set_sensitive(true);
-                } else {
+            }
+        };
+        let refresh = gtk::Button::from_icon_name("commander-refresh-cw-symbolic");
+        refresh.add_css_class("flat");
+        refresh.set_tooltip_text(Some("Refresh the last submitted search"));
+        refresh.update_property(&[gtk::accessible::Property::Label(
+            "Refresh the last submitted search",
+        )]);
+        connect_button(&refresh, sender, || AppMsg::RefreshSearch);
+        let presentation = Rc::new(presentation::Presentation::new(
+            &search,
+            &refresh,
+            options.clone(),
+        ));
+        let update_filter_indicators = {
+            let presentation = Rc::downgrade(&presentation);
+            let filters = filters.downgrade();
+            let reset_filters = reset_filters.downgrade();
+            move || {
+                let (Some(presentation), Some(filters)) =
+                    (presentation.upgrade(), filters.upgrade())
+                else {
+                    return;
+                };
+                let draft = presentation.edited();
+                let active = presentation::advanced_filters(&draft);
+                if active.is_empty() {
                     filters.remove_css_class("has-active-filters");
                     filters_badge.set_visible(false);
-                    filters_summary.set_label("0 = any for size and depth");
-                    reset_filters.set_sensitive(false);
+                    filters_summary.set_text("0 means any size or depth");
+                } else {
+                    filters.add_css_class("has-active-filters");
+                    filters_badge.set_text(&active.len().to_string());
+                    filters_badge.set_visible(true);
+                    filters_summary.set_text(&active.join(" · "));
                 }
-            })
+                filters_summary.set_tooltip_text(Some(&filters_summary.text()));
+                if let Some(reset) = reset_filters.upgrade() {
+                    reset.set_sensitive(
+                        !active.is_empty()
+                            || draft.max_content_bytes
+                                != SearchOptions::default().max_content_bytes,
+                    );
+                }
+            }
         };
-        {
-            let refresh = Rc::clone(&update_filter_indicators);
-            kind.connect_selected_notify(move |_| refresh());
+        for toggle in [
+            &content,
+            &hidden,
+            &case_sensitive,
+            &regex,
+            &wildcards,
+            &ignored,
+            &symlinks,
+        ] {
+            let update = update_filter_indicators.clone();
+            toggle.connect_toggled(move |_| update());
+        }
+        for dropdown in [&kind, &modified, &tag_filter] {
+            let update = update_filter_indicators.clone();
+            dropdown.connect_selected_notify(move |_| update());
+        }
+        for spin in [&min_size, &max_size, &depth, &content_limit] {
+            let update = update_filter_indicators.clone();
+            spin.connect_changed(move |_| update());
         }
         {
-            let refresh = Rc::clone(&update_filter_indicators);
-            extension.connect_changed(move |_| refresh());
+            let update = update_filter_indicators.clone();
+            extension.connect_changed(move |_| update());
         }
         {
-            let refresh = Rc::clone(&update_filter_indicators);
-            modified.connect_selected_notify(move |_| refresh());
-        }
-        {
-            let refresh = Rc::clone(&update_filter_indicators);
-            tag_filter.connect_selected_notify(move |_| refresh());
-        }
-        {
-            let refresh = Rc::clone(&update_filter_indicators);
-            min_size.connect_value_changed(move |_| refresh());
-        }
-        {
-            let refresh = Rc::clone(&update_filter_indicators);
-            max_size.connect_value_changed(move |_| refresh());
-        }
-        {
-            let refresh = Rc::clone(&update_filter_indicators);
-            depth.connect_value_changed(move |_| refresh());
-        }
-        {
-            let refresh = Rc::clone(&update_filter_indicators);
-            content_limit.connect_value_changed(move |_| refresh());
+            let presentation = Rc::downgrade(&presentation);
+            query.connect_changed(move |_| {
+                if let Some(presentation) = presentation.upgrade() {
+                    presentation.edited();
+                }
+            });
         }
         {
             let kind = kind.clone();
@@ -364,7 +429,7 @@ impl SearchWidgets {
             let max_size = max_size.clone();
             let depth = depth.clone();
             let content_limit = content_limit.clone();
-            let refresh = Rc::clone(&update_filter_indicators);
+            let refresh = update_filter_indicators;
             reset_filters.connect_clicked(move |_| {
                 kind.set_selected(0);
                 extension.set_text("");
@@ -387,15 +452,12 @@ impl SearchWidgets {
         status.set_xalign(0.0);
         let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         status_row.add_css_class("search-summary");
-        status.set_hexpand(true);
         status_row.append(&status);
-        let refresh = gtk::Button::from_icon_name("commander-refresh-cw-symbolic");
-        refresh.add_css_class("flat");
-        refresh.set_tooltip_text(Some("Refresh search results"));
-        refresh.update_property(&[gtk::accessible::Property::Label("Refresh search results")]);
-        connect_button(&refresh, sender, || AppMsg::RefreshSearch);
+        status_row.append(&presentation.applied);
         status_row.append(&refresh);
         root.append(&status_row);
+        root.append(&presentation.previous);
+        root.append(&presentation.empty);
         let actions = actions::Controls::new(sender.input_sender().clone(), keymap);
         #[cfg(test)]
         let result_store = actions.store.clone();
@@ -404,7 +466,6 @@ impl SearchWidgets {
             Some(result_factory(Rc::clone(&actions))),
         );
         results.set_single_click_activate(false);
-        results.set_enable_rubberband(true);
         results.add_css_class("search-results");
         results.add_css_class("navigation-sidebar");
         results.update_property(&[gtk::accessible::Property::Label("Search results"),
@@ -422,9 +483,8 @@ impl SearchWidgets {
             .child(&results)
             .build();
         root.append(&scrolled);
-        let footer = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        footer.add_css_class("dialog-actions");
-        footer.append(&actions.count);
+        let footer = dialogs::dialog_actions();
+        footer.prepend(&actions.count);
         footer.append(&actions.reveal);
         footer.append(&actions.copy);
         footer.append(&actions.more);
@@ -434,73 +494,52 @@ impl SearchWidgets {
         view.set_content(Some(&root));
         dialog.set_child(Some(&notifications::wrap(&view)));
 
-        let send_search = {
-            let input = sender.input_sender().clone();
+        let apply = {
             let query = query.clone();
             let content = content.clone();
-            let hidden = hidden.clone();
-            let depth = depth.clone();
-            let case_sensitive = case_sensitive.clone();
-            let regex = regex.clone();
-            let symlinks = symlinks.clone();
-            let ignored = ignored.clone();
-            let kind = kind.clone();
             let extension = extension.clone();
-            let min_size = min_size.clone();
-            let max_size = max_size.clone();
-            let modified = modified.clone();
-            let tag_filter = tag_filter.clone();
-            let content_limit = content_limit.clone();
-            move || {
-                let depth_value = depth.value_as_int();
-                let min_mib = u64::try_from(min_size.value_as_int()).unwrap_or(0);
-                let max_mib = u64::try_from(max_size.value_as_int()).unwrap_or(0);
-                let _ = input.send(AppMsg::RunSearch(SearchOptions {
-                    query: query.text().to_string(),
-                    search_content: content.is_active(),
-                    include_hidden: hidden.is_active(),
-                    max_depth: (depth_value > 0).then_some(depth_value as usize),
-                    case_sensitive: case_sensitive.is_active(),
-                    regex: regex.is_active(),
-                    extension: (!extension.text().trim().is_empty())
-                        .then(|| extension.text().trim().to_owned()),
-                    kind: match kind.selected() {
-                        1 => Some(EntryKind::File),
-                        2 => Some(EntryKind::Directory),
-                        3 => Some(EntryKind::Symlink),
-                        _ => None,
-                    },
-                    min_size: (min_mib > 0).then_some(min_mib.saturating_mul(1_048_576)),
-                    max_size: (max_mib > 0).then_some(max_mib.saturating_mul(1_048_576)),
-                    modified_after: match modified.selected() {
-                        1 => Some(1),
-                        2 => Some(7),
-                        3 => Some(30),
-                        4 => Some(365),
-                        _ => None,
-                    }
-                    .map(|days: i64| {
-                        glib::DateTime::now_local()
-                            .ok()
-                            .map_or(0, |now| now.to_unix())
-                            .saturating_sub(days.saturating_mul(86_400))
-                    }),
-                    include_symlinks: symlinks.is_active(),
-                    include_ignored: ignored.is_active(),
-                    tag: match tag_filter.selected() {
-                        1 => Some("red".to_owned()),
-                        2 => Some("orange".to_owned()),
-                        3 => Some("yellow".to_owned()),
-                        4 => Some("green".to_owned()),
-                        5 => Some("blue".to_owned()),
-                        6 => Some("purple".to_owned()),
-                        _ => None,
-                    },
-                    tag_map: BTreeMap::new(),
-                    max_content_bytes: u64::try_from(content_limit.value_as_int())
-                        .unwrap_or(8)
-                        .saturating_mul(1_048_576),
-                }));
+            move |o: &SearchOptions| {
+                query.set_text(&o.query);
+                case_sensitive.set_active(o.case_sensitive);
+                content.set_active(o.search_content);
+                regex.set_active(o.regex);
+                wildcards.set_active(o.wildcards);
+                hidden.set_active(o.include_hidden);
+                ignored.set_active(o.include_ignored);
+                symlinks.set_active(o.include_symlinks);
+                depth.set_value(o.max_depth.unwrap_or_default() as f64);
+                min_size.set_value((o.min_size.unwrap_or_default() / 1_048_576) as f64);
+                max_size.set_value((o.max_size.unwrap_or_default() / 1_048_576) as f64);
+                content_limit.set_value((o.max_content_bytes / 1_048_576) as f64);
+                kind.set_selected(match o.kind {
+                    Some(EntryKind::File) => 1,
+                    Some(EntryKind::Directory) => 2,
+                    Some(EntryKind::Symlink) => 3,
+                    _ => 0,
+                });
+                extension.set_text(o.extension.as_deref().unwrap_or_default());
+                modified.set_selected(match o.modified_days {
+                    Some(1) => 1,
+                    Some(7) => 2,
+                    Some(30) => 3,
+                    Some(365) => 4,
+                    _ => 0,
+                });
+                tag_filter.set_selected(
+                    ["", "red", "orange", "yellow", "green", "blue", "purple"]
+                        .iter()
+                        .position(|color| Some(*color) == o.tag.as_deref())
+                        .unwrap_or_default() as u32,
+                );
+            }
+        };
+        let library =
+            library::Library::new(&query_row, sender.input_sender().clone(), options, apply);
+        let input = sender.input_sender().clone();
+        let current = Rc::downgrade(&presentation);
+        let send_search = move || {
+            if let Some(current) = current.upgrade() {
+                let _ = input.send(AppMsg::RunSearch(current.edited()));
             }
         };
         {
@@ -513,9 +552,11 @@ impl SearchWidgets {
         }
         query.connect_activate(move |_| send_search());
         {
-            let dialog = dialog.clone();
+            let dialog = dialog.downgrade();
             query.connect_stop_search(move |_| {
-                dialog.close();
+                if let Some(dialog) = dialog.upgrade() {
+                    dialog.close();
+                }
             });
         }
         {
@@ -548,12 +589,16 @@ impl SearchWidgets {
         }
 
         Self {
+            presentation,
+            library,
             dialog,
             parent: parent.clone(),
             query,
             content,
             status,
             results,
+            scrolled,
+            footer,
             #[cfg(test)]
             result_store,
             actions,
@@ -566,7 +611,8 @@ impl SearchWidgets {
     }
 
     pub(super) fn render(&self, model: &AppModel, _sender: &ComponentSender<AppModel>) {
-        if self.rendered_open.replace(model.search_open) != model.search_open {
+        let visibility_changed = self.rendered_open.replace(model.search_open) != model.search_open;
+        if visibility_changed {
             if model.search_open {
                 if !self.closing_from_model.get() {
                     self.dialog.present(Some(&self.parent));
@@ -584,17 +630,33 @@ impl SearchWidgets {
             return;
         }
         self.actions.update(model);
+        self.library.sync(model);
         if self.rendered_preset.replace(model.search_content_preset) != model.search_content_preset
+            || visibility_changed
         {
             self.content.set_active(model.search_content_preset);
         }
+        self.presentation.sync(model);
         self.stop.set_visible(model.search_loading);
         let report = &model.search_results;
-        self.status.set_label(&if model.search_loading {
-            format!("Searching… {} results", report.hits.len())
+        let count = report.hits.len();
+        self.scrolled.set_visible(count > 0);
+        self.footer.set_visible(count > 0);
+        self.status.set_visible(
+            count > 0
+                || (!model.search_loading
+                    && model.search_error.is_none()
+                    && (model.search_session.is_some() || model.search_tag.is_some())),
+        );
+        let prefix = if model.search_loading {
+            "Searching… "
+        } else if model.search_error.is_some() {
+            "Stopped · "
         } else {
-            format!("{} results", report.hits.len())
-        });
+            ""
+        };
+        self.status
+            .set_label(&format!("{prefix}{count} result{}", plural(count)));
         let feedback = if model.search_loading
             || (model.search_error.is_none()
                 && report.first_error.is_none()
@@ -620,9 +682,16 @@ impl SearchWidgets {
                 notifications::Kind::Info
             },
         );
-        if *self.rendered_results.borrow() != report.hits {
-            self.actions.replace(&report.hits);
-            self.rendered_results.replace(report.hits.clone());
+        let mut rendered = self.rendered_results.borrow_mut();
+        if *rendered != report.hits {
+            if report.hits.starts_with(&rendered) {
+                let added = &report.hits[rendered.len()..];
+                self.actions.append(added);
+                rendered.extend_from_slice(added);
+            } else {
+                self.actions.replace(&report.hits);
+                rendered.clone_from(&report.hits);
+            }
             if report.hits.is_empty()
                 && let Some(adjustment) = self.results.vadjustment()
             {
@@ -665,6 +734,12 @@ fn result_factory(actions: Rc<actions::Controls>) -> gtk::SignalListItemFactory 
         path.add_css_class("search-result-path");
         labels.append(&name);
         labels.append(&path);
+        let snippet = gtk::Label::new(None);
+        snippet.set_xalign(0.0);
+        snippet.set_width_chars(1);
+        snippet.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        snippet.add_css_class("search-result-snippet");
+        labels.append(&snippet);
         let detail = gtk::Label::new(None);
         detail.add_css_class("search-result-detail");
         row.append(&icon);
@@ -700,15 +775,45 @@ fn result_factory(actions: Rc<actions::Controls>) -> gtk::SignalListItemFactory 
             let hit = value.borrow::<SearchHit>();
             let file_name = hit.path.file_name().unwrap_or_default();
             crate::icons::set_file_icon(&icon, hit.kind, file_name);
-            name.set_label(&file_name.to_string_lossy());
-            path.set_label(&hit.path.to_string());
-            row.set_tooltip_text(Some(&hit.path.to_string()));
-            detail.set_label(&format!(
-                "{}{}",
-                format_size(hit.size, hit.kind),
-                if hit.content_match { " · content" } else { "" }
-            ));
+            let basename = file_name.to_string_lossy();
+            let full = hit.path.to_string();
+            name.set_text(&basename);
+            path.set_text(&full);
+            snippet.set_visible(false);
+            row.set_tooltip_text(Some(&full));
+            detail.set_text(&format_size(hit.size, hit.kind));
+            if let Some(range) = &hit.path_match
+                && !range.is_empty()
+                && let Some(text) = full.get(range.clone())
+            {
+                if let Some(prefix) = full.strip_suffix(basename.as_ref())
+                    && range.start >= prefix.len()
+                {
+                    name.set_markup(&highlight(
+                        &full[prefix.len()..range.start],
+                        text,
+                        &full[range.end..],
+                    ));
+                } else {
+                    path.set_markup(&highlight(&full[..range.start], text, &full[range.end..]));
+                }
+            }
+            if let Some(found) = &hit.content_match {
+                snippet.set_markup(&highlight(&found.before, &found.text, &found.after));
+                snippet.set_visible(true);
+                detail.set_text(&format!("Ln {} · Col {}", found.line + 1, found.column + 1));
+                row.set_tooltip_text(Some(&format!("{full}\nOpen at line {}", found.line + 1)));
+            }
         });
     });
     factory
+}
+
+fn highlight(before: &str, matched: &str, after: &str) -> String {
+    format!(
+        r##"{}<span background="#e6ac37" background_alpha="28%" weight="bold" underline="single">{}</span>{}"##,
+        glib::markup_escape_text(before),
+        glib::markup_escape_text(matched),
+        glib::markup_escape_text(after)
+    )
 }

@@ -1,12 +1,147 @@
 //! Size-first duplicate discovery. Symlinks and repeated hard links are excluded.
 use dualpane_core::{CancelToken, EntryKind, Metadata, VPath};
 use dualpane_vfs::Vfs;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 #[derive(Debug)]
 pub struct DuplicateGroup {
     pub size: u64,
-    pub paths: Vec<VPath>,
+    digest: String,
+    pub files: Vec<DuplicateFile>,
+}
+
+#[derive(Debug)]
+pub struct DuplicateFile {
+    pub path: VPath,
+    pub modified: Option<dualpane_core::Timestamp>,
+    identity: Option<dualpane_core::FileIdentity>,
+}
+
+#[derive(Clone, Copy)]
+pub enum Keep {
+    Newest,
+    Oldest,
+}
+
+impl DuplicateGroup {
+    /// An explicitly preferred folder wins. For equal times (or no timestamp),
+    /// stable path order breaks ties.
+    fn keep(&self, rule: Keep, preferred: Option<&VPath>) -> usize {
+        self.files
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let priority = |f: &DuplicateFile| {
+                    preferred.is_some_and(|dir| f.path.as_path().starts_with(dir.as_path()))
+                };
+                priority(b)
+                    .cmp(&priority(a))
+                    .then_with(|| b.modified.is_some().cmp(&a.modified.is_some()))
+                    .then_with(|| match rule {
+                        Keep::Newest => b.modified.cmp(&a.modified),
+                        Keep::Oldest => a.modified.cmp(&b.modified),
+                    })
+                    .then_with(|| a.path.cmp(&b.path))
+            })
+            .map_or(0, |(index, _)| index)
+    }
+}
+
+/// A group in a validated selection. Indices refer to the original scan so
+/// that a partial review can keep its group numbers and row identities.
+pub struct AffectedGroup<'a> {
+    pub number: usize,
+    pub first_row: usize,
+    pub selected: usize,
+    pub group: &'a DuplicateGroup,
+}
+
+impl DuplicateResults {
+    pub fn redundant(&self, rule: Keep, preferred: Option<&VPath>) -> Vec<usize> {
+        let mut rows = Vec::new();
+        let mut base = 0;
+        for group in &self.groups {
+            let keep = base + group.keep(rule, preferred);
+            let end = base + group.files.len();
+            rows.extend((base..end).filter(|i| *i != keep));
+            base = end;
+        }
+        rows
+    }
+
+    /// Convert a frozen set of table rows to checked groups. Reuse this both
+    /// for the confirmation and the worker, never trust the UI alone.
+    pub fn affected(&self, selected: &BTreeSet<usize>) -> Result<Vec<AffectedGroup<'_>>, String> {
+        if selected.is_empty() {
+            return Err("Select files to move to Trash.".into());
+        }
+        let mut base = 0;
+        let mut groups = Vec::new();
+        for (index, group) in self.groups.iter().enumerate() {
+            let number = index + 1;
+            let end = base + group.files.len();
+            let count = selected.range(base..end).count();
+            if count == group.files.len() {
+                return Err(format!(
+                    "Keep at least one copy in group #{number}. Deselect a file to keep it."
+                ));
+            }
+            if count > 0 {
+                groups.push(AffectedGroup {
+                    number,
+                    first_row: base,
+                    selected: count,
+                    group,
+                });
+            }
+            base = end;
+        }
+        if selected.last().is_some_and(|i| *i >= base) {
+            return Err("Selection changed. Scan again.".into());
+        }
+        Ok(groups)
+    }
+
+    pub fn verify(
+        &self,
+        vfs: &dyn Vfs,
+        selected: &BTreeSet<usize>,
+        cancel: &CancelToken,
+    ) -> Result<(), String> {
+        let groups = self.affected(selected)?;
+        let check = |file: &DuplicateFile, size: u64| -> Result<(), String> {
+            cancel
+                .check()
+                .map_err(|_| "Verification cancelled".to_owned())?;
+            let actual = vfs
+                .stat(&file.path, false)
+                .map_err(|e| format!("{}. Scan again.", e))?;
+            if actual.kind != EntryKind::File
+                || actual.size != size
+                || actual.identity != file.identity
+                || actual.modified != file.modified
+            {
+                return Err(format!("{} changed. Scan again.", file.path));
+            }
+            Ok(())
+        };
+        // Rehash the chosen files and the surviving copies, even if a writer
+        // preserved file length and mtime. Reject the entire request on error.
+        for AffectedGroup { group, .. } in &groups {
+            for file in &group.files {
+                check(file, group.size)?;
+                if super::sha256(vfs, &file.path, cancel)? != group.digest {
+                    return Err(format!("{} no longer matches. Scan again.", file.path));
+                }
+            }
+        }
+        for AffectedGroup { group, .. } in groups {
+            for file in &group.files {
+                check(file, group.size)?;
+            }
+        }
+        Ok(())
+    }
 }
 #[derive(Default, Debug)]
 pub struct DuplicateResults {
@@ -21,7 +156,7 @@ impl DuplicateResults {
             sum.saturating_add(
                 group
                     .size
-                    .saturating_mul(group.paths.len().saturating_sub(1) as u64),
+                    .saturating_mul(group.files.len().saturating_sub(1) as u64),
             )
         })
     }
@@ -99,7 +234,7 @@ pub fn find(
         }
     }
     for (size, candidates) in sizes.into_iter().filter(|(_, files)| files.len() > 1) {
-        let mut hashes: BTreeMap<String, Vec<VPath>> = BTreeMap::new();
+        let mut hashes: BTreeMap<String, Vec<DuplicateFile>> = BTreeMap::new();
         for (path, before) in candidates {
             cancel
                 .check()
@@ -115,7 +250,11 @@ pub fn find(
                 }
                 Ok(hash)
             }) {
-                Ok(hash) => hashes.entry(hash).or_default().push(path),
+                Ok(hash) => hashes.entry(hash).or_default().push(DuplicateFile {
+                    path,
+                    modified: before.modified,
+                    identity: before.identity,
+                }),
                 Err(error) => {
                     cancel
                         .check()
@@ -124,14 +263,18 @@ pub fn find(
                 }
             }
         }
-        for mut paths in hashes.into_values().filter(|paths| paths.len() > 1) {
-            paths.sort();
-            result.groups.push(DuplicateGroup { size, paths });
+        for (digest, mut files) in hashes.into_iter().filter(|(_, files)| files.len() > 1) {
+            files.sort_by(|a, b| a.path.cmp(&b.path));
+            result.groups.push(DuplicateGroup {
+                size,
+                digest,
+                files,
+            });
         }
     }
     result
         .groups
-        .sort_by_key(|g| std::cmp::Reverse(g.size.saturating_mul(g.paths.len() as u64 - 1)));
+        .sort_by_key(|g| std::cmp::Reverse(g.size.saturating_mul(g.files.len() as u64 - 1)));
     Ok(result)
 }
 #[cfg(test)]
@@ -150,18 +293,73 @@ mod tests {
         let root = VPath::from(dir.path());
         let result = find(&dualpane_vfs::LocalFs, &root, false, &CancelToken::new()).unwrap();
         assert_eq!(result.groups.len(), 1);
-        assert_eq!(result.groups[0].paths.len(), 2);
+        assert_eq!(result.groups[0].files.len(), 2);
         assert_eq!(result.reclaimable(), 4);
         assert_eq!(
             find(&dualpane_vfs::LocalFs, &root, true, &CancelToken::new())
                 .unwrap()
                 .groups[0]
-                .paths
+                .files
                 .len(),
             3
         );
         let cancelled = CancelToken::new();
         cancelled.cancel();
         assert!(find(&dualpane_vfs::LocalFs, &root, false, &cancelled).is_err());
+    }
+
+    #[test]
+    fn selection_uses_dates_and_preferred_subtrees_and_never_empties_a_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let vfs = dualpane_vfs::LocalFs;
+        let cancel = CancelToken::new();
+        let stamp = |seconds| std::time::UNIX_EPOCH + std::time::Duration::from_secs(seconds);
+        for (name, seconds) in [("a", 30), ("b/nested", 20), ("c", 10)] {
+            let parent = dir.path().join(name);
+            std::fs::create_dir_all(&parent).unwrap();
+            let file = parent.join("example");
+            std::fs::write(&file, b"same").unwrap();
+            std::fs::File::options()
+                .write(true)
+                .open(&file)
+                .unwrap()
+                .set_modified(stamp(seconds))
+                .unwrap();
+        }
+        let root = VPath::from(dir.path());
+        let res = find(&vfs, &root, false, &cancel).unwrap();
+        assert_eq!(res.redundant(Keep::Newest, None), vec![1, 2]);
+        assert_eq!(res.redundant(Keep::Oldest, None), vec![0, 1]);
+        assert_eq!(
+            res.redundant(Keep::Newest, Some(&VPath::from(dir.path().join("b")))),
+            vec![0, 2]
+        );
+        for bad in [
+            BTreeSet::new(),
+            BTreeSet::from([0, 1, 2]),
+            BTreeSet::from([3]),
+        ] {
+            assert!(res.verify(&vfs, &bad, &cancel).is_err());
+        }
+        let rows = BTreeSet::from([1, 2]);
+        res.verify(&vfs, &rows, &cancel).unwrap();
+        let stopped = CancelToken::new();
+        stopped.cancel();
+        assert!(res.verify(&vfs, &rows, &stopped).is_err());
+        let survivor = dir.path().join("a/example");
+        std::fs::write(&survivor, "else").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&survivor)
+            .unwrap()
+            .set_modified(stamp(30))
+            .unwrap();
+        assert!(
+            res.verify(&vfs, &rows, &cancel)
+                .unwrap_err()
+                .contains("no longer matches")
+        );
+        std::fs::remove_file(survivor).unwrap();
+        assert!(res.verify(&vfs, &rows, &cancel).is_err());
     }
 }

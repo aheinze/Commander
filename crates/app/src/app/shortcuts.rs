@@ -32,10 +32,12 @@ pub(super) fn install_shortcuts(
     let key_window = window.clone();
     controller.connect_key_pressed(move |_, key, _, modifiers| {
         if palette_input_active.get() {
-            if keymap.command_for(key, modifiers) == Some(CommandId::CommandPalette) {
+            if let Some(command @ (CommandId::CommandPalette | CommandId::JumpFolder)) =
+                keymap.command_for(key, modifiers)
+            {
                 palette_input_active.set(false);
                 palette_pending_open.set(false);
-                let _ = input.send(AppMsg::ExecuteCommand(CommandId::CommandPalette));
+                let _ = input.send(AppMsg::ExecuteCommand(command));
                 return glib::Propagation::Stop;
             }
             let entry_focused = palette_entry.has_focus()
@@ -121,6 +123,7 @@ pub(super) fn install_shortcuts(
             Some(
                 CommandId::FocusFiles
                     | CommandId::CommandPalette
+                    | CommandId::JumpFolder
                     | CommandId::ClearLayered
                     | CommandId::QuickLook
             )
@@ -133,6 +136,10 @@ pub(super) fn install_shortcuts(
                 focus,
                 &[
                     "file-context-menu",
+                    "topbar-popover",
+                    "selection-review",
+                    "quick-look-dialog",
+                    "preview-properties",
                     "breadcrumb-ancestors",
                     "tools-dialog",
                     "search-dialog",
@@ -145,9 +152,9 @@ pub(super) fn install_shortcuts(
             return glib::Propagation::Proceed;
         }
         if key == gdk::Key::Escape
-            && focused
-                .as_ref()
-                .is_some_and(|focus| widget_has_ancestor_css_class(focus, &["path-entry"]))
+            && focused.as_ref().is_some_and(|focus| {
+                widget_has_ancestor_css_class(focus, &["path-entry", "toolbar-search"])
+            })
         {
             return glib::Propagation::Proceed;
         }
@@ -172,15 +179,26 @@ pub(super) fn install_shortcuts(
             && focused.as_ref().is_some_and(|focus| {
                 widget_has_ancestor_css_class(
                     focus,
-                    &["breadcrumbs", "breadcrumb-icon", "sidebar-heading-row"],
+                    &[
+                        "breadcrumbs",
+                        "breadcrumb-icon",
+                        "sidebar-heading-row",
+                        "toolbar-primary",
+                        "pane-status",
+                        "inspector-actions",
+                        "inspector-section",
+                        "preview-feedback",
+                        "pane-empty-state",
+                        "miller-placeholder",
+                    ],
                 )
             })
         {
             return glib::Propagation::Proceed;
         }
-        let terminal_focused = focused
-            .as_ref()
-            .is_some_and(|focus| widget_has_ancestor_css_class(focus, &["terminal-surface"]));
+        let terminal_focused = focused.as_ref().is_some_and(|focus| {
+            widget_has_ancestor_css_class(focus, &["terminal-surface", "terminal-find"])
+        });
         if terminal_focused {
             if keymap.command_for(key, modifiers) == Some(CommandId::ToggleTerminal) {
                 let _ = input.send(AppMsg::ToggleTerminal);
@@ -221,7 +239,14 @@ pub(super) fn install_shortcuts(
             shifted_navigation
         } else if let Some(command) = keymap.command_for(key, modifiers)
             && (!editing_text
-                || matches!(command, CommandId::ClearLayered | CommandId::CommandPalette))
+                || (command == CommandId::UnifiedSearch
+                    && focused.as_ref().is_some_and(|focus| {
+                        widget_has_ancestor_css_class(focus, &["toolbar-search"])
+                    }))
+                || matches!(
+                    command,
+                    CommandId::ClearLayered | CommandId::CommandPalette | CommandId::JumpFolder
+                ))
             && (command != CommandId::SwitchPane || browsing_files)
         {
             Some(AppMsg::ExecuteCommand(command))
@@ -233,7 +258,10 @@ pub(super) fn install_shortcuts(
             None
         };
         if let Some(message) = message {
-            if matches!(message, AppMsg::ExecuteCommand(CommandId::CommandPalette)) {
+            if matches!(
+                message,
+                AppMsg::ExecuteCommand(CommandId::CommandPalette | CommandId::JumpFolder)
+            ) {
                 palette_input_active.set(true);
                 palette_pending_open.set(true);
                 if !palette_presented.replace(true) {

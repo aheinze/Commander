@@ -164,3 +164,290 @@ fn gtk_double_click_beside_tabs_opens_a_new_tab() {
     app.widget().close();
     wait(|| !app.widget().is_visible());
 }
+
+pub(super) fn has_text(widget: &impl IsA<gtk::Widget>, text: &str) -> bool {
+    let widget = widget.as_ref();
+    if widget
+        .downcast_ref::<gtk::Label>()
+        .is_some_and(|label| label.text() == text)
+    {
+        return true;
+    }
+    let mut child = widget.first_child();
+    while let Some(w) = child {
+        if has_text(&w, text) {
+            return true;
+        }
+        child = w.next_sibling();
+    }
+    false
+}
+
+pub(super) fn descendant<T: IsA<gtk::Widget> + glib::object::IsClass>(
+    root: &impl IsA<gtk::Widget>,
+) -> Option<T> {
+    let mut child = root.as_ref().first_child();
+    while let Some(w) = child {
+        if let Ok(found) = w.clone().downcast::<T>() {
+            return Some(found);
+        }
+        if let Some(found) = descendant::<T>(&w) {
+            return Some(found);
+        }
+        child = w.next_sibling();
+    }
+    None
+}
+
+fn open_quick_edit(
+    app: &relm4::Controller<AppModel>,
+    file: &std::path::Path,
+) -> (adw::Dialog, gtk::TextView) {
+    app.emit(AppMsg::ContextTarget(
+        PaneId::Left,
+        Some((file.into(), EntryKind::File)),
+    ));
+    app.emit(AppMsg::ExecuteCommand(CommandId::QuickEdit));
+    wait(|| app.widget().visible_dialog().is_some());
+    let dlg = app.widget().visible_dialog().unwrap();
+    let view = descendant::<gtk::TextView>(&dlg).unwrap();
+    wait(|| view.is_editable());
+    (dlg, view)
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_quick_edit_preserves_edits_made_while_saving() {
+    let f = tempfile::tempdir().unwrap();
+    let file = f.path().join("note.txt");
+    std::fs::write(&file, "first").unwrap();
+    let app = launch(f.path());
+    let (dlg, view) = open_quick_edit(&app, &file);
+    let save = button(&dlg, "Save").unwrap();
+    view.buffer().set_text("saved");
+    save.emit_clicked();
+    view.buffer().set_text("typed later");
+    wait(|| std::fs::read_to_string(&file).as_deref().ok() == Some("saved"));
+    wait(|| save.is_sensitive());
+    assert!(dlg.title().starts_with('●'));
+    save.emit_clicked();
+    wait(|| !dlg.title().starts_with('●'));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "typed later");
+    assert!(!save.is_sensitive());
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_quick_edit_find_handles_unicode_case_expansion() {
+    let f = tempfile::tempdir().unwrap();
+    let file = f.path().join("note.txt");
+    std::fs::write(&file, "İä").unwrap();
+    let app = launch(f.path());
+    let (dlg, view) = open_quick_edit(&app, &file);
+    let search = descendant::<gtk::SearchEntry>(&dlg).unwrap();
+    search.set_text("ä");
+    search.emit_by_name::<()>("activate", &[]);
+    let buffer = view.buffer();
+    let (start, end) = buffer.selection_bounds().unwrap();
+    assert_eq!(buffer.text(&start, &end, true).as_str(), "ä");
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_overlapping_batch_rename_preserves_tags() {
+    let f = tempfile::tempdir().unwrap();
+    let a: VPath = f.path().join("a.txt").into();
+    let b: VPath = f.path().join("aa.txt").into();
+    let c: VPath = f.path().join("aaa.txt").into();
+    std::fs::write(a.as_path(), "first").unwrap();
+    std::fs::write(b.as_path(), "second").unwrap();
+    let app = launch(f.path());
+    app.state()
+        .get_mut()
+        .model
+        .tags
+        .insert(a.to_storage_string(), "red".to_string());
+    app.state()
+        .get_mut()
+        .model
+        .tags
+        .insert(b.to_storage_string(), "blue".to_string());
+    let moves = batch_rename(
+        &LocalFs,
+        &[(a.clone(), "aa.txt".into()), (b.clone(), "aaa.txt".into())],
+        &CancelToken::new(),
+    )
+    .unwrap();
+    app.emit(AppMsg::BatchRenameFinished(Ok(moves)));
+    wait(|| !app.model().undo_stack.is_empty());
+    let check = |red: &VPath, blue: &VPath| {
+        let model = app.model();
+        assert_eq!(model.tags.len(), 2);
+        assert_eq!(
+            model.tags.get(&red.to_storage_string()).map(String::as_str),
+            Some("red")
+        );
+        assert_eq!(
+            model
+                .tags
+                .get(&blue.to_storage_string())
+                .map(String::as_str),
+            Some("blue")
+        );
+    };
+    check(&b, &c);
+    app.emit(AppMsg::ExecuteCommand(CommandId::Undo));
+    wait(|| !app.model().redo_stack.is_empty());
+    check(&a, &b);
+    app.emit(AppMsg::ExecuteCommand(CommandId::Redo));
+    wait(|| !app.model().undo_stack.is_empty());
+    check(&b, &c);
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_rename_preserves_tag_filtered_search_results() {
+    let f = tempfile::tempdir().unwrap();
+    let source: VPath = f.path().join("before.txt").into();
+    let destination: VPath = f.path().join("after.txt").into();
+    std::fs::write(source.as_path(), "first").unwrap();
+    let app = launch(f.path());
+    app.state()
+        .get_mut()
+        .model
+        .tags
+        .insert(source.to_storage_string(), "red".to_string());
+    app.emit(AppMsg::OpenSearch(false));
+    wait(|| app.model().search_open);
+    app.emit(AppMsg::RunSearch(SearchOptions {
+        query: ".txt".into(),
+        tag: Some("red".into()),
+        ..Default::default()
+    }));
+    wait(|| !app.model().search_loading && app.model().search_results.hits.len() == 1);
+    let generation = app.model().search_generation;
+    app.emit(AppMsg::RenamePath(source, "after.txt".into()));
+    wait(|| app.model().search_generation != generation && !app.model().search_loading);
+    assert_eq!(
+        app.model()
+            .tags
+            .get(&destination.to_storage_string())
+            .map(String::as_str),
+        Some("red")
+    );
+    assert_eq!(
+        app.model().search_results.hits.first().map(|hit| &hit.path),
+        Some(&destination),
+        "search error: {:?}",
+        app.model().search_error
+    );
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_quick_edit_replace_highlight_external_change_and_close_guard() {
+    let f = tempfile::tempdir().unwrap();
+    let file = f.path().join("demo.rs");
+    std::fs::write(&file, "fn main() { /* café café */ }\n").unwrap();
+    let app = launch(f.path());
+    let (dlg, view) = open_quick_edit(&app, &file);
+    let buffer = view.buffer();
+    wait(|| !buffer.start_iter().tags().is_empty());
+    assert!(view.gutter(gtk::TextWindowType::Left).is_some());
+    let search = descendant::<gtk::SearchEntry>(&dlg).unwrap();
+    search.set_text("café");
+    let replacement = descendant::<gtk::Entry>(&dlg).unwrap();
+    replacement.set_text("tea");
+    button(&dlg, "Replace all").unwrap().emit_clicked();
+    assert_eq!(
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false),
+        "fn main() { /* tea tea */ }\n"
+    );
+    buffer.undo();
+    assert!(
+        buffer
+            .text(&buffer.start_iter(), &buffer.end_iter(), false)
+            .contains("café café")
+    );
+    std::fs::write(&file, "external").unwrap();
+    wait(|| {
+        let mut w = view.parent();
+        while let Some(node) = w {
+            if let Some(b) = node.downcast_ref::<gtk::Box>() {
+                let mut c = b.first_child();
+                while let Some(child) = c {
+                    if child.is_visible() && child.has_css_class("warning") {
+                        return true;
+                    }
+                    c = child.next_sibling();
+                }
+            }
+            w = node.parent();
+        }
+        false
+    });
+    assert!(!dlg.close());
+    wait(|| {
+        app.widget()
+            .visible_dialog()
+            .is_some_and(|d| d.has_css_class("alert-sheet"))
+    });
+    button(&app.widget().visible_dialog().unwrap(), "Cancel")
+        .unwrap()
+        .emit_clicked();
+    wait(|| app.widget().visible_dialog().as_ref() == Some(&dlg));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "external");
+    assert!(!dlg.can_close());
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_quick_edit_quit_guards_unsaved_text_and_saves_before_shutdown() {
+    let fixture = tempfile::tempdir().unwrap();
+    let file = fixture.path().join("draft.txt");
+    std::fs::write(&file, "x".repeat(1025)).unwrap();
+    let app = launch(fixture.path());
+    let (dlg, view) = open_quick_edit(&app, &file);
+    let search = descendant::<gtk::SearchEntry>(&dlg).unwrap();
+    let replacement = descendant::<gtk::Entry>(&dlg).unwrap();
+    search.set_text("x");
+    replacement.set_text(&"y".repeat(4096));
+    button(&dlg, "Replace all").unwrap().emit_clicked();
+    assert_eq!(view.buffer().char_count(), 1025);
+    assert!(dlg.can_close());
+    replacement.set_text("Y");
+    view.buffer().place_cursor(&view.buffer().start_iter());
+    button(&dlg, "Replace next").unwrap().emit_clicked();
+    let expected = format!("Y{}", "x".repeat(1024));
+    assert_eq!(
+        view.buffer().text(
+            &view.buffer().start_iter(),
+            &view.buffer().end_iter(),
+            false
+        ),
+        expected
+    );
+    app.emit(AppMsg::RequestClose);
+    wait(|| {
+        app.widget()
+            .visible_dialog()
+            .is_some_and(|d| d.has_css_class("alert-sheet"))
+    });
+    assert!(app.model().shutdown.started.is_none());
+    button(&app.widget().visible_dialog().unwrap(), "Cancel")
+        .unwrap()
+        .emit_clicked();
+    wait(|| app.widget().visible_dialog().as_ref() == Some(&dlg));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "x".repeat(1025));
+    app.emit(AppMsg::RequestClose);
+    wait(|| {
+        app.widget()
+            .visible_dialog()
+            .is_some_and(|d| d.has_css_class("alert-sheet"))
+    });
+    button(&app.widget().visible_dialog().unwrap(), "Save")
+        .unwrap()
+        .emit_clicked();
+    wait(|| !app.widget().is_visible());
+    assert_eq!(std::fs::read_to_string(file).unwrap(), expected);
+}

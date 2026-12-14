@@ -18,10 +18,13 @@ and keycaps the wrong width. Commander makes these bounded changes:
   standard emoji sequences, while bounding pathological combining-mark input.
   Cells occupy 64 bytes instead of upstream's 32 bytes; at 120 columns the
   10,000-row scrollback limit therefore uses at most about 77 MB for cell data.
+- `screen.rs`, `grid.rs`, and `row.rs` expose read-only scrollback length,
+  retained cells and soft-wrap flags so terminal search can index matches
+  without changing the visible rows or duplicating the terminal buffer.
 - The manifest adds `unicode-segmentation` and uses `unicode-width` 0.2.2.
 
-Commander regression tests live in `crates/app/src/app/terminal_view.rs` and run
-with `cargo test -p dualpane-app terminal_view::tests`. The ignored rendering test
+Commander regression tests live in the terminal view, find and paths modules and run
+with `cargo test -p dualpane-app terminal_view`. The ignored rendering test
 runs through `scripts/test-native.py --backend wayland --filter terminal` and
 requires a color emoji font. It checks actual Pango/Cairo output, not just UTF-8
 preservation. Keep these tests when rebasing or removing the local patch.

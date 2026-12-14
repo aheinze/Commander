@@ -2,7 +2,7 @@ use crate::term::BufWrite as _;
 
 #[derive(Clone, Debug)]
 pub struct Row {
-    cells: Vec<crate::Cell>,
+    pub(crate) cells: Vec<crate::Cell>,
     wrapped: bool,
 }
 

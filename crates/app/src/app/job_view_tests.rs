@@ -38,7 +38,9 @@ fn preparing_has_no_invented_percentage() {
     assert_eq!(view.fraction, None);
     assert_eq!(view.status, "Preparing…");
     assert!(view.busy);
-    assert_eq!(view.path, "/source/report.pdf → /destination");
+    assert_eq!(view.source, "/source/report.pdf");
+    assert_eq!(view.destination.as_deref(), Some("/destination"));
+    assert!(view.timing.is_empty());
 }
 
 #[test]
@@ -60,7 +62,7 @@ fn archives_show_activity_counts_paths_and_terminal_states() {
     assert!(view.busy && view.can_cancel && view.can_pause);
     assert!(view.detail.contains("processed"));
     assert!(!view.detail.contains("remaining"));
-    assert_eq!(view.path, "/source/report.pdf → /destination/backup.zip");
+    assert_eq!(view.destination.as_deref(), Some("/destination/backup.zip"));
     operation.phase = JobPhase::Finishing;
     assert_eq!(JobPresentation::new(&operation).status, "Finishing…");
     operation.state = JobState::Done;
@@ -79,6 +81,7 @@ fn progress_reports_bytes_speed_eta_and_finishing_separately() {
     assert_eq!(view.title, "Copying");
     assert!(view.detail.contains("/s"));
     assert!(view.detail.ends_with("6s remaining"));
+    assert_eq!(view.timing, "128.0 KiB/s · 6s remaining");
     operation.progress.bytes_done = operation.progress.bytes_total;
     let view = JobPresentation::new(&operation);
     assert_eq!(view.status, "Finishing…");
@@ -217,26 +220,36 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
         .child(&shell)
         .build();
     let mut operations = BTreeMap::new();
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     assert!(!widgets.root.is_visible());
     let id = JobId::next();
     operations.insert(id, operation(JobState::Running));
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     window.present();
     drain_frames();
     assert!(widgets.root.is_visible());
     assert_eq!(widgets.progress.fraction(), 0.25);
     assert!(!widgets.spinner.is_spinning());
     assert!(widgets.title.tooltip_text().unwrap().contains("remaining"));
+    assert!(widgets.metrics.is_mapped());
+    assert_eq!(widgets.metrics.text(), "128.0 KiB/s · 6s remaining");
+    window.set_default_size(360, 150);
+    drain_frames();
+    assert!(!widgets.metrics.is_mapped());
+    assert!(widgets.title.is_mapped() && widgets.cancel.is_mapped());
+    snapshot(&widgets.root, "running-narrow");
+    window.set_default_size(700, 150);
+    drain_frames();
+    assert!(widgets.metrics.is_mapped());
     let row_before = widgets.list.rows.borrow()[&id].root.clone();
     operations.get_mut(&id).unwrap().progress.bytes_done *= 2;
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     assert_eq!(widgets.list.rows.borrow()[&id].root, row_before);
     assert_eq!(widgets.progress.fraction(), 0.5);
     widgets.pause.emit_clicked();
     assert!(matches!(receiver.recv_sync(), Some(AppMsg::TogglePauseOperation(job)) if job == id));
     operations[&id].control.pause();
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     assert_eq!(
         widgets.pause.tooltip_text().as_deref(),
         Some("Resume operation")
@@ -256,7 +269,7 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
     widgets.list.rows.borrow()[&id].pause.emit_clicked();
     assert!(matches!(receiver.recv_sync(), Some(AppMsg::TogglePauseOperation(job)) if job == id));
     operations[&id].control.resume();
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     widgets.menu.popup();
     drain_frames();
     assert!(
@@ -283,7 +296,7 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
     apply_appearance(AppearanceMode::Dark);
     widgets.menu.popdown();
     operations.get_mut(&id).unwrap().state = JobState::Done;
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     assert!(!widgets.progress.is_visible());
     assert!(!widgets.spinner.is_spinning());
     assert_eq!(
@@ -293,20 +306,20 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
     drain_frames();
     snapshot(&widgets.root, "completed");
     operations.get_mut(&id).unwrap().state = JobState::Running;
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     widgets.cancel.emit_clicked();
     assert!(matches!(receiver.recv_sync(), Some(AppMsg::CancelOperation(job)) if job == id));
     operations[&id].control.cancel();
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     assert!(!widgets.cancel.is_sensitive());
     let failed = operations.get_mut(&id).unwrap();
     failed.state = JobState::Failed;
     failed.error = Some("Could not write report.pdf: No space left on device".to_owned());
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     assert!(widgets.dismiss.is_visible());
     assert!(!widgets.cancel.is_visible());
     assert!(!widgets.progress.is_visible());
-    assert!(widgets.root.has_css_class("job-activity-attention"));
+    assert!(widgets.root.has_css_class("job-failed"));
     assert!(
         widgets
             .title
@@ -314,14 +327,29 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
             .unwrap()
             .contains("No space left")
     );
-    widgets.list.rows.borrow()[&id].retry.emit_clicked();
+    widgets.menu.popup();
+    drain_frames();
+    {
+        let rows = widgets.list.rows.borrow();
+        let card = &rows[&id];
+        assert!(card.error.is_mapped());
+        assert_eq!(
+            card.error.label(),
+            "Could not write report.pdf: No space left on device"
+        );
+        assert_eq!(card.source.label(), "/source/report.pdf");
+        assert_eq!(card.destination.label(), "/destination");
+        assert_eq!(card.retry.label().as_deref(), Some("Retry"));
+        card.retry.emit_clicked();
+    }
     assert!(matches!(receiver.recv_sync(), Some(AppMsg::RetryOperation(job)) if job == id));
     drain_frames();
     snapshot(&widgets.root, "failed");
+    widgets.menu.popdown();
     widgets.dismiss.emit_clicked();
     assert!(matches!(receiver.recv_sync(), Some(AppMsg::DismissOperation(job)) if job == id));
     operations.clear();
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     assert!(!widgets.root.is_visible());
     assert!(widgets.list.rows.borrow().is_empty());
     let mut archive = operation(JobState::Running);
@@ -338,7 +366,7 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
         password: None,
     };
     operations.insert(id, archive);
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     drain_frames();
     assert!(widgets.root.is_visible() && widgets.spinner.is_spinning());
     assert_eq!(widgets.title.label(), "Creating archive");
@@ -352,9 +380,9 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
     );
     widgets.menu.popdown();
     // Inspect the same job card at the narrow width used by the inspector.
-    let compact = JobListWidgets::new();
+    let compact = JobListWidgets::new(&input);
     compact.root.add_css_class("inspector-page");
-    compact.render(&operations, &input);
+    compact.render(&operations);
     let compact_scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::External)
         .vscrollbar_policy(gtk::PolicyType::Never)
@@ -382,7 +410,7 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
     apply_appearance(AppearanceMode::Dark);
     let another = JobId::next();
     operations.insert(another, operation(JobState::Running));
-    compact.render(&operations, &input);
+    compact.render(&operations);
     drain_frames();
     snapshot(&compact.root, "multiple-cards-narrow");
     operations.remove(&another);
@@ -401,8 +429,10 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
         let job = operations.get_mut(&id).unwrap();
         job.state = state;
         job.error = Some(message.to_owned());
-        compact.render(&operations, &input);
+        compact.render(&operations);
         drain_frames();
+        assert_eq!(compact.rows.borrow()[&id].error.text(), message);
+        assert!(compact.root.measure(gtk::Orientation::Horizontal, -1).0 <= 246);
         snapshot(&compact.root, name);
         apply_appearance(AppearanceMode::Light);
         drain_frames();
@@ -414,7 +444,7 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
     job.error = None;
     compact_window.close();
     operations[&id].control.pause();
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     assert!(!widgets.spinner.is_spinning());
     assert!(widgets.title.label().contains("Paused"));
     drain_frames();
@@ -422,7 +452,7 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
     widgets.list.rows.borrow()[&id].cancel.emit_clicked();
     assert!(matches!(receiver.recv_sync(), Some(AppMsg::CancelOperation(job)) if job == id));
     operations.clear();
-    widgets.render(&operations, &input);
+    widgets.render(&operations);
     window.close();
 }
 
@@ -488,7 +518,9 @@ fn verification_has_its_own_phase_without_copy_eta() {
 fn retry_waits_for_the_final_summary_and_cannot_be_started_twice() {
     let mut job = operation(JobState::Failed);
     job.recovery.ready = false;
-    assert!(!JobPresentation::new(&job).can_retry);
+    let pending = JobPresentation::new(&job);
+    assert!(!pending.can_retry && !pending.finished);
+    assert_eq!(pending.status, "Finishing…");
     job.recovery.ready = true;
     assert!(JobPresentation::new(&job).can_retry);
     job.recovery.retried = true;
@@ -585,4 +617,159 @@ fn gtk_low_space_explains_pause_and_supports_recheck_override_and_cancel() {
     }
     app.widget().close();
     wait(|| !app.widget().is_visible());
+}
+
+#[test]
+fn single_target_jobs_and_paused_transfers_omit_irrelevant_fields() {
+    let mut job = operation(JobState::Running);
+    job.control.pause();
+    let paused = JobPresentation::new(&job);
+    assert_eq!(paused.status, "Paused");
+    assert!(paused.timing.is_empty());
+    job.control.resume();
+    job.kind = OperationKind::Files(JobKind::Trash);
+    job.retry = OperationRetry::Trash {
+        pane: PaneId::Left,
+        sources: vec![VPath::from("/source/name → other")],
+    };
+    job.progress.current_path = None;
+    let trash = JobPresentation::new(&job);
+    assert_eq!(trash.source, "/source/name → other");
+    assert!(trash.destination.is_none());
+    assert!(trash.timing.is_empty());
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_jobs_and_work_group_rows_and_clear_only_reviewed_finished_jobs() {
+    use crate::app::ux_tests::{button, launch, wait};
+    use relm4::ComponentController;
+    let fixture = tempfile::tempdir().unwrap();
+    let app = launch(fixture.path());
+    app.widget().set_default_size(1280, 850);
+    let running = JobId::next();
+    let cancelled = JobId::next();
+    let complete = JobId::next();
+    let failed = JobId::next();
+    {
+        let mut state = app.state().get_mut();
+        let model = &mut state.model;
+        let mut failure = operation(JobState::Failed);
+        failure.error =
+            Some("Not enough space to write report.pdf on the destination drive.".into());
+        failure.progress.current_path = Some(VPath::from(
+            "/work/Design and research/Annual report/Final exports/report.pdf",
+        ));
+        model.operations = BTreeMap::from([
+            (running, operation(JobState::Running)),
+            (cancelled, operation(JobState::Cancelled)),
+            (complete, operation(JobState::Done)),
+            (failed, failure),
+        ]);
+        model.push_operation_log("Test operation completed".into());
+        model.undo_stack.push(HistoryEntry::Move {
+            records: Vec::new(),
+        });
+    }
+    app.emit(AppMsg::TogglePreview);
+    app.emit(AppMsg::SetInspectorPage(InspectorPage::Work));
+    wait(|| app.widgets().preview.work_scroll.is_mapped());
+    drain_frames();
+    let work = app.widgets().preview.work_scroll.clone();
+    app.widgets().jobs.menu.popup();
+    drain_frames();
+    {
+        let widgets = app.widgets();
+        for list in [&widgets.jobs.list, &widgets.preview.work_list] {
+            let rows = list.rows.borrow();
+            assert_eq!(list.active.label(), "Active (1)");
+            assert_eq!(list.finished.label(), "Finished (3)");
+            assert_eq!(list.active.next_sibling().unwrap(), rows[&running].root);
+            assert_eq!(
+                list.finished_header.next_sibling().unwrap(),
+                rows[&failed].root
+            );
+            assert!(!rows[&complete].retry.is_visible());
+            assert!(rows[&cancelled].retry.is_visible());
+            assert!(rows[&failed].error.text().contains("Not enough space"));
+        }
+    }
+    snapshot(&work, "work-mixed-dark");
+    let popover = app.widgets().jobs.menu.popover().unwrap();
+    snapshot(&popover.child().unwrap(), "jobs-mixed-dark");
+    apply_appearance(AppearanceMode::Light);
+    drain_frames();
+    snapshot(&popover.child().unwrap(), "jobs-mixed-light");
+    snapshot(&work, "work-mixed-light");
+    let clear = button(&app.widgets().jobs.list.root, "Clear finished").unwrap();
+    assert!(clear.grab_focus());
+    clear.emit_clicked();
+    wait(|| app.model().operations.len() == 1);
+    assert!(app.model().operations.contains_key(&running));
+    assert!(!app.model().operation_log.is_empty());
+    assert!(!app.widgets().preview.work_list.finished_header.is_visible());
+    app.widgets().jobs.menu.popdown();
+    // Reject a stale dismissal of a still-active row. Then move that same
+    // widget into Finished, keeping a newer job out of the earlier clear.
+    app.emit(AppMsg::ClearFinishedOperations(vec![failed, running]));
+    drain_frames();
+    assert!(app.model().operations.contains_key(&running));
+    {
+        let mut state = app.state().get_mut();
+        let pending = state.model.operations.get_mut(&running).unwrap();
+        pending.state = JobState::Done;
+        pending.recovery.ready = false;
+    }
+    app.emit(AppMsg::ClearFinishedOperations(vec![running]));
+    wait(|| app.widgets().jobs.title.label().contains("Finishing"));
+    assert!(app.model().operations.contains_key(&running));
+    let before = app.widgets().preview.work_list.rows.borrow()[&running]
+        .root
+        .clone();
+    app.state()
+        .get_mut()
+        .model
+        .operations
+        .get_mut(&running)
+        .unwrap()
+        .recovery
+        .ready = true;
+    app.emit(AppMsg::ClearFinishedOperations(vec![
+        failed, cancelled, complete,
+    ]));
+    wait(|| app.widgets().preview.work_list.finished_header.is_visible());
+    assert_eq!(
+        app.widgets().preview.work_list.rows.borrow()[&running].root,
+        before
+    );
+    assert!(!app.widgets().preview.work_list.active.is_visible());
+    button(&work, "Clear finished").unwrap().emit_clicked();
+    wait(|| app.model().operations.is_empty());
+    assert!(!app.widgets().jobs.root.is_visible());
+    assert!(app.widgets().preview.work_empty.is_visible());
+    assert!(!app.model().operation_log.is_empty());
+    assert_eq!(app.model().undo_stack.len(), 1);
+    app.widget().close();
+}
+
+#[test]
+fn archive_extraction_shows_the_archive_as_source_and_current_output_as_destination() {
+    let mut job = operation(JobState::Running);
+    job.kind = OperationKind::ExtractArchive;
+    job.retry = OperationRetry::Archive {
+        pane: PaneId::Left,
+        sources: vec![VPath::from("/input/bundle.zip")],
+        destination: VPath::from("/out"),
+        format: None,
+        password: None,
+    };
+    job.progress.current_path = Some(VPath::from("/out/nested/file.txt"));
+    let view = JobPresentation::new(&job);
+    assert_eq!(view.source, "/input/bundle.zip");
+    assert_eq!(view.destination.as_deref(), Some("/out/nested/file.txt"));
+    job.progress.current_path = None;
+    assert_eq!(
+        JobPresentation::new(&job).destination.as_deref(),
+        Some("/out")
+    );
 }

@@ -45,6 +45,23 @@ impl AppModel {
         if self.shutdown.started.is_some() || self.shutdown.confirming {
             return;
         }
+        // An app quit must respect Quick Edit even when a nested confirmation
+        // is on top. Resume shutdown only after saving or discarding succeeded.
+        if let Some(window) = self.shutdown.window.upgrade() {
+            let dialogs = window.dialogs();
+            for index in 0..dialogs.n_items() {
+                if let Some(dialog) = dialogs.item(index).and_downcast::<adw::Dialog>()
+                    && dialog.has_css_class("quick-edit-dialog")
+                    && !dialog.can_close()
+                {
+                    if window.visible_dialog().as_ref() == Some(&dialog) {
+                        let _ =
+                            gtk::prelude::WidgetExt::activate_action(&dialog, "editor.quit", None);
+                    }
+                    return;
+                }
+            }
+        }
         let busy = self.active_operations > 0
             || self.history_busy
             || self.tool_cancel.is_some()

@@ -1,5 +1,9 @@
 //! Preflight feedback; the rename engine revalidates immediately before writing.
+mod steps;
+pub use steps::{CaseMode, Preset, Step, StepError};
+
 use dualpane_core::VPath;
+use std::os::unix::fs::MetadataExt;
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
@@ -9,8 +13,15 @@ use std::{
 /// editing never waits on a slow or stalled (for example remote) folder.
 #[derive(Debug, Default)]
 pub struct Snapshot {
-    directories: HashSet<VPath>,
+    metadata: HashMap<VPath, Metadata>,
     folders: HashMap<VPath, Result<Folder, String>>,
+}
+
+#[derive(Debug)]
+struct Metadata {
+    is_dir: bool,
+    size: u64,
+    modified: Option<String>,
 }
 
 #[derive(Debug)]
@@ -66,8 +77,19 @@ impl Snapshot {
     pub fn read(sources: &[VPath]) -> Self {
         let mut snapshot = Self::default();
         for source in sources {
-            if std::fs::metadata(source.as_path()).is_ok_and(|metadata| metadata.is_dir()) {
-                snapshot.directories.insert(source.clone());
+            if let Ok(info) = std::fs::metadata(source.as_path()) {
+                let modified = relm4::gtk::glib::DateTime::from_unix_local(info.mtime())
+                    .and_then(|date| date.format("%Y-%m-%d %H-%M-%S"))
+                    .ok()
+                    .map(|value| value.to_string());
+                snapshot.metadata.insert(
+                    source.clone(),
+                    Metadata {
+                        is_dir: info.is_dir(),
+                        size: info.len(),
+                        modified,
+                    },
+                );
             }
             if let Some(parent) = source.parent()
                 && !snapshot.folders.contains_key(&parent)
@@ -81,7 +103,7 @@ impl Snapshot {
 
     /// Whether the source is a folder, following symbolic links.
     pub fn is_dir(&self, source: &VPath) -> bool {
-        self.directories.contains(source)
+        self.metadata.get(source).is_some_and(|info| info.is_dir)
     }
 
     fn exists(&self, target: &VPath) -> Result<bool, String> {
@@ -102,9 +124,19 @@ pub fn validate(items: &[(VPath, String)], snapshot: &Snapshot) -> Vec<Option<St
         .iter()
         .map(|(source, name)| source.parent().map(|p| p.join_name(OsStr::new(name))))
         .collect();
+    let destination_key = |target: &VPath| {
+        if let Some(parent) = target.parent()
+            && let Some(Ok(folder)) = snapshot.folders.get(&parent)
+            && folder.folded.is_some()
+            && let Some(name) = target.file_name().and_then(OsStr::to_str)
+        {
+            return parent.join_name(OsStr::new(&name.to_lowercase()));
+        }
+        target.clone()
+    };
     let mut counts = HashMap::new();
     for target in targets.iter().flatten() {
-        *counts.entry(target).or_insert(0_usize) += 1;
+        *counts.entry(destination_key(target)).or_insert(0_usize) += 1;
     }
     items
         .iter()
@@ -120,7 +152,7 @@ pub fn validate(items: &[(VPath, String)], snapshot: &Snapshot) -> Vec<Option<St
             let Some(target) = target else {
                 return Some("Cannot rename a filesystem root".into());
             };
-            if counts.get(target).copied().unwrap_or(0) > 1 {
+            if counts.get(&destination_key(target)).copied().unwrap_or(0) > 1 {
                 return Some("Duplicate destination name".into());
             }
             match snapshot.exists(target) {
@@ -194,3 +226,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod plan_tests;

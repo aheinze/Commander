@@ -630,25 +630,15 @@ impl AppModel {
             return vec![target.path.clone()];
         }
         let state = self.pane(pane);
-        if state.view_mode == PaneViewMode::Columns {
-            let selected = state.selected_miller_sources();
-            if !selected.is_empty() {
-                return selected;
-            }
-            return state
+        let selected = state.selected_paths();
+        if !selected.is_empty() {
+            selected
+        } else if state.view_mode == PaneViewMode::Columns {
+            state
                 .miller_focus
                 .as_ref()
                 .map(|(path, _)| vec![path.clone()])
-                .unwrap_or_default();
-        }
-        let selected: Vec<_> = state
-            .all_display_rows()
-            .into_iter()
-            .filter(|row| state.selection.contains(&row.key))
-            .map(|row| row.path)
-            .collect();
-        if !selected.is_empty() {
-            selected
+                .unwrap_or_default()
         } else {
             state
                 .display_row_info(state.cursor_row)
@@ -761,43 +751,52 @@ impl AppModel {
     }
 
     pub(super) fn on_dismiss_operation(&mut self, id: JobId) {
-        if self.operations.get(&id).is_some_and(|operation| {
-            matches!(
-                operation.state,
-                JobState::Done | JobState::Cancelled | JobState::Failed
-            )
-        }) {
+        if self
+            .operations
+            .get(&id)
+            .is_some_and(OperationStatus::is_finished)
+        {
             self.operations.remove(&id);
+        }
+    }
+
+    pub(super) fn move_rename_tags(&mut self, moves: &[RenameRecord], direction: HistoryDirection) {
+        // Remove all source keys before writing any destination. Another
+        // source can be the target of an earlier rename in a chain or cycle.
+        let tags: Vec<_> = moves
+            .iter()
+            .filter_map(|record| {
+                let (source, destination) = record.paths(direction);
+                self.tags
+                    .remove(&source.to_storage_string())
+                    .map(|color| (destination.to_storage_string(), color))
+            })
+            .collect();
+        if !tags.is_empty() {
+            self.tags.extend(tags);
+            self.tags_revision = self.tags_revision.wrapping_add(1);
+            self.persist_session();
         }
     }
 
     pub(super) fn on_batch_rename_finished(
         &mut self,
-        result: Result<Vec<(VPath, VPath)>, String>,
+        result: Result<Vec<RenameRecord>, String>,
         sender: &ComponentSender<Self>,
     ) {
-        self.refresh_search(sender);
+        self.tool_cancel = None;
         match result {
             Ok(moves) => {
-                self.tool_cancel = None;
-                for (from, to) in &moves {
-                    if let Some(color) = self.tags.remove(&from.to_storage_string()) {
-                        self.tags.insert(to.to_storage_string(), color);
-                    }
-                }
                 if !moves.is_empty() {
+                    self.move_rename_tags(&moves, HistoryDirection::Redo);
                     self.record_history(HistoryEntry::BatchRename { moves });
-                    self.tags_revision = self.tags_revision.wrapping_add(1);
-                    self.persist_session();
                 }
                 self.start_listing(PaneId::Left, sender);
                 self.start_listing(PaneId::Right, sender);
             }
-            Err(error) => {
-                self.tool_cancel = None;
-                self.pane_mut(self.active_pane).error = Some(error);
-            }
+            Err(error) => self.pane_mut(self.active_pane).error = Some(error),
         }
+        self.refresh_search(sender);
     }
 
     pub(super) fn on_operation_event(
@@ -1104,13 +1103,7 @@ impl AppModel {
         let finished_ids = self
             .operations
             .iter()
-            .filter_map(|(id, operation)| {
-                matches!(
-                    operation.state,
-                    JobState::Done | JobState::Cancelled | JobState::Failed
-                )
-                .then_some(*id)
-            })
+            .filter_map(|(id, operation)| operation.is_finished().then_some(*id))
             .collect::<Vec<_>>();
         for old_id in finished_ids
             .iter()
@@ -1134,28 +1127,12 @@ impl AppModel {
         };
         match result {
             Ok(reversal) => {
-                if let HistoryEntry::BatchRename { moves } = &entry {
-                    for (from, to) in moves {
-                        let (source, destination) = match direction {
-                            HistoryDirection::Undo => (to, from),
-                            HistoryDirection::Redo => (from, to),
-                        };
-                        if let Some(color) = self.tags.remove(&source.to_storage_string()) {
-                            self.tags.insert(destination.to_storage_string(), color);
-                        }
+                match &entry {
+                    HistoryEntry::BatchRename { moves } => self.move_rename_tags(moves, direction),
+                    HistoryEntry::Rename(record) => {
+                        self.move_rename_tags(std::slice::from_ref(record), direction)
                     }
-                    self.tags_revision = self.tags_revision.wrapping_add(1);
-                    self.persist_session();
-                } else if let HistoryEntry::Rename { from, to } = &entry {
-                    let (source, destination) = match direction {
-                        HistoryDirection::Undo => (to, from),
-                        HistoryDirection::Redo => (from, to),
-                    };
-                    if let Some(color) = self.tags.remove(&source.to_storage_string()) {
-                        self.tags.insert(destination.to_storage_string(), color);
-                        self.tags_revision = self.tags_revision.wrapping_add(1);
-                        self.persist_session();
-                    }
+                    _ => {}
                 }
                 match (direction, reversal) {
                     (HistoryDirection::Undo, fileops::Reversal::Unavailable { leftovers }) => {

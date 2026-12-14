@@ -2,6 +2,28 @@
 
 use super::*;
 
+impl PaneState {
+    /// The inspector follows the cursor even with one deliberate mark elsewhere.
+    /// Batch operations retain their independent selection target.
+    pub(super) fn preview_item(&self) -> Option<(VPath, EntryKind, bool)> {
+        if self.view_mode == PaneViewMode::Columns {
+            let (path, kind) = self.miller_focus.clone()?;
+            let selected = self.active_miller_column().is_some_and(|index| {
+                let col = &self.miller_columns[index];
+                col.selected_row
+                    .and_then(|row| col.listing.as_ref()?.row(row as usize))
+                    .is_some_and(|entry| {
+                        self.selection
+                            .contains(&SelectionKey::for_entry(&col.path, entry))
+                    })
+            });
+            return Some((path, kind, selected));
+        }
+        let row = self.display_row_info(self.cursor_row)?;
+        Some((row.path, row.kind, self.selection.contains(&row.key)))
+    }
+}
+
 impl AppModel {
     pub(super) fn focused_path(&self, pane: PaneId) -> Option<VPath> {
         self.focused_item(pane).map(|(path, _)| path)
@@ -64,19 +86,14 @@ impl AppModel {
     /// was opened, and releases it, loaded media included, once neither shows it.
     pub(super) fn sync_preview_demand(&mut self, sender: &ComponentSender<Self>) {
         let wanted = self.preview_wanted();
-        if wanted && !self.preview_demand {
-            // Only when nothing started it: an explicit start may have used a
-            // temporary target, such as a tab's folder, that is gone by now.
+        let restore_cursor = !self.quick_look_open && self.quick_look_folder.take().is_some();
+        if wanted && (!self.preview_demand || restore_cursor) {
+            // Closing a tab preview restores the cursor in a still-open inspector.
             self.start_preview(sender);
         } else if !wanted && self.preview_demand {
             self.preview_demand = false;
-            self.preview_state.cancel();
-            self.preview_state.generation = self.preview_state.generation.wrapping_add(1);
-            self.preview_state.path = None;
-            self.preview_state.content = None;
-            self.preview_state.error = None;
+            self.preview_state.clear();
             self.preview_state.image_cache.clear();
-            self.inspector_selection.reset();
             self.inspector_git.reset();
             self.folder_measure.reset();
         }
@@ -87,29 +104,54 @@ impl AppModel {
             return;
         }
         self.preview_demand = true;
-        if self.folder_action_target.is_none() && self.pane(self.active_pane).selection.len() > 1 {
-            self.preview_state.cancel();
-            self.preview_state.path = None;
-            self.preview_state.content = None;
-            self.preview_state.error = None;
-            self.inspector_git.reset();
-            self.folder_measure.reset();
-            self.start_selection_summary(sender);
-            return;
-        }
-        self.inspector_selection.reset();
-        let Some((path, kind)) = self.focused_item(self.active_pane) else {
-            self.preview_state.cancel();
-            self.preview_state.path = None;
-            self.preview_state.content = None;
-            self.preview_state.error = None;
+        let target = if let Some(target) = self
+            .quick_look_folder
+            .as_ref()
+            .or(self.folder_action_target.as_ref())
+            .filter(|t| t.pane == self.active_pane)
+        {
+            Some((target.path.clone(), EntryKind::Directory, false))
+        } else {
+            self.pane(self.active_pane).preview_item()
+        };
+        let Some((path, kind, selected)) = target else {
+            if self.preview_state.path.is_some() {
+                self.preview_state.clear();
+            }
             self.inspector_git.reset();
             self.folder_measure.reset();
             return;
         };
+        let source_changed = self.preview_state.in_selection != selected;
+        self.preview_state.in_selection = selected;
         if self.preview_state.path.as_ref() == Some(&path)
             && (self.preview_state.loading || self.preview_state.content.is_some())
         {
+            if source_changed && kind.is_directory() {
+                self.folder_measure.reset();
+                if !selected && self.workflow.inspector_folder_sizes {
+                    // The pane clears its totals after this update. Keep the
+                    // focused folder's finished subtotal when clearing marks.
+                    if let Some(size) = self
+                        .pane(self.active_pane)
+                        .selection_size
+                        .result
+                        .as_ref()
+                        .and_then(|r| r.folders.get(&path))
+                        .copied()
+                    {
+                        self.folder_measure.result = Some(FolderMeasureResult {
+                            folders: BTreeMap::from([(path, size)]),
+                            bytes: size.bytes,
+                            items: size.items,
+                            skipped: size.skipped,
+                            files: 0,
+                        });
+                    } else {
+                        self.start_folder_measurement(path, sender);
+                    }
+                }
+            }
             return;
         }
         let first_preview = self.preview_state.path.is_none();
@@ -145,8 +187,8 @@ impl AppModel {
         }
         self.preview_state.loading = true;
         let generation = self.preview_state.generation;
-        if kind == EntryKind::Directory {
-            self.start_folder_measurement(vec![path.clone()], sender);
+        if kind == EntryKind::Directory && !selected {
+            self.start_folder_measurement(path.clone(), sender);
         }
         let input = sender.input_sender().clone();
         let delay = if first_preview || self.quick_look_open {
@@ -194,146 +236,9 @@ impl AppModel {
         }
     }
 
-    pub(super) fn start_selection_summary(&mut self, sender: &ComponentSender<Self>) {
-        let state = self.pane(self.active_pane);
-        let selection = state.selection.clone();
-        enum SummarySource {
-            Listings {
-                location: VPath,
-                listings: Vec<Arc<Listing>>,
-            },
-            Resolved {
-                location: VPath,
-                rows: Vec<crate::features::list_tree::ResolvedRow>,
-            },
-        }
-        let source = if state.view_mode == PaneViewMode::Columns {
-            let listings: Vec<_> = state
-                .miller_columns
-                .iter()
-                .filter_map(|column| column.listing.clone())
-                .collect();
-            if listings.is_empty() {
-                self.inspector_selection.reset();
-                return;
-            }
-            let location = state
-                .active_miller_column()
-                .and_then(|idx| state.miller_columns.get(idx))
-                .map_or_else(|| state.current_directory().clone(), |c| c.path.clone());
-            SummarySource::Listings { location, listings }
-        } else if state.uses_tree_rows() {
-            SummarySource::Resolved {
-                location: state.active().path.clone(),
-                rows: state.all_display_rows(),
-            }
-        } else {
-            let Some(listing) = state.active().listing.clone() else {
-                self.inspector_selection.reset();
-                return;
-            };
-            SummarySource::Listings {
-                location: listing.parent().clone(),
-                listings: vec![listing],
-            }
-        };
-        self.inspector_selection.generation = self.inspector_selection.generation.wrapping_add(1);
-        let generation = self.inspector_selection.generation;
-        self.inspector_selection.loading = true;
-        self.inspector_selection.summary = None;
-        let input = sender.input_sender().clone();
-        match thread::Builder::new()
-            .name("dualpane-selection-summary".to_owned())
-            .spawn(move || {
-                let mut summary = match &source {
-                    SummarySource::Listings { location, .. }
-                    | SummarySource::Resolved { location, .. } => SelectionSummary {
-                        count: selection.len(),
-                        location: Some(location.clone()),
-                        ..SelectionSummary::default()
-                    },
-                };
-                match source {
-                    SummarySource::Listings { listings, .. } => {
-                        for listing in listings {
-                            for row in 0..listing.len() {
-                                let Some(source_index) = listing.source_index_at_row(row) else {
-                                    continue;
-                                };
-                                let Some(entry) = listing.entry(source_index) else {
-                                    continue;
-                                };
-                                if !selection
-                                    .contains(&SelectionKey::for_entry(listing.parent(), entry))
-                                {
-                                    continue;
-                                }
-                                match entry.kind() {
-                                    EntryKind::File => summary.files += 1,
-                                    EntryKind::Directory => {
-                                        summary.folders += 1;
-                                        summary
-                                            .folder_paths
-                                            .push(listing.parent().join_name(entry.name()));
-                                    }
-                                    _ => summary.other += 1,
-                                }
-                                if entry.kind() != EntryKind::Directory {
-                                    if let Some(metadata) = listing.metadata(source_index) {
-                                        summary.known_bytes =
-                                            summary.known_bytes.saturating_add(metadata.size);
-                                    } else {
-                                        summary.unknown_sizes += 1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    SummarySource::Resolved { rows, .. } => {
-                        for row in rows {
-                            if !selection.contains(&row.key) {
-                                continue;
-                            }
-                            match row.kind {
-                                EntryKind::File => summary.files += 1,
-                                EntryKind::Directory => {
-                                    summary.folders += 1;
-                                    summary.folder_paths.push(row.path);
-                                }
-                                _ => summary.other += 1,
-                            }
-                            if row.kind != EntryKind::Directory {
-                                if let Some(metadata) = row.metadata {
-                                    summary.known_bytes =
-                                        summary.known_bytes.saturating_add(metadata.size);
-                                } else {
-                                    summary.unknown_sizes += 1;
-                                }
-                            }
-                        }
-                    }
-                }
-                let _ = input.send(AppMsg::SelectionSummaryReady {
-                    generation,
-                    summary,
-                });
-            }) {
-            Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => {
-                self.inspector_selection.loading = false;
-                self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not summarize selection: {error}"));
-            }
-        }
-    }
-
-    pub(super) fn start_folder_measurement(
-        &mut self,
-        paths: Vec<VPath>,
-        sender: &ComponentSender<Self>,
-    ) {
+    pub(super) fn start_folder_measurement(&mut self, path: VPath, sender: &ComponentSender<Self>) {
         self.folder_measure.reset();
-        if paths.is_empty() || !self.workflow.inspector_folder_sizes {
+        if !self.workflow.inspector_folder_sizes {
             return;
         }
         self.folder_measure.loading = true;
@@ -345,7 +250,7 @@ impl AppModel {
         match thread::Builder::new()
             .name("dualpane-folder-measure".to_owned())
             .spawn(move || {
-                let result = measure_folder_paths(vfs.as_ref(), &paths, &cancel);
+                let result = measure_folder_paths(vfs.as_ref(), BTreeSet::from([path]), &cancel);
                 let _ = input.send(AppMsg::FolderMeasureReady { generation, result });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
@@ -409,8 +314,11 @@ impl AppModel {
             match result {
                 Ok(preview) => {
                     let measure_path = (preview.metadata.kind == EntryKind::Directory
-                        && !self.folder_measure.loading)
-                        .then(|| preview.path.clone());
+                        && !self.preview_state.in_selection
+                        && !self.folder_measure.loading
+                        && self.folder_measure.result.is_none()
+                        && self.folder_measure.error.is_none())
+                    .then(|| preview.path.clone());
                     if matches!(preview.payload, PreviewPayload::Image { .. }) {
                         self.preview_state
                             .image_cache
@@ -423,7 +331,7 @@ impl AppModel {
                     self.preview_state.content = Some(preview);
                     self.preview_state.error = None;
                     if let Some(path) = measure_path {
-                        self.start_folder_measurement(vec![path], sender);
+                        self.start_folder_measurement(path, sender);
                     }
                 }
                 Err(PreviewError::Cancelled) => {}
@@ -432,20 +340,6 @@ impl AppModel {
                     self.preview_state.error = Some(error.to_string());
                 }
             }
-        }
-    }
-
-    pub(super) fn on_selection_summary_ready(
-        &mut self,
-        generation: u64,
-        summary: SelectionSummary,
-        sender: &ComponentSender<Self>,
-    ) {
-        if generation == self.inspector_selection.generation {
-            self.inspector_selection.loading = false;
-            let folder_paths = summary.folder_paths.clone();
-            self.inspector_selection.summary = Some(summary);
-            self.start_folder_measurement(folder_paths, sender);
         }
     }
 

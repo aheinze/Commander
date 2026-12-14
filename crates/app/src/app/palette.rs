@@ -2,6 +2,102 @@
 
 use super::*;
 
+pub(super) fn folder_items(
+    query: &str,
+    current: &VPath,
+    recent: &[VPath],
+    visits: &BTreeMap<String, u32>,
+) -> Vec<PaletteItem> {
+    let mut ranked = Vec::new();
+    for (age, path) in recent.iter().enumerate() {
+        if path == current {
+            continue;
+        }
+        let label = path.to_string();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let Some(score) = palette_match_score(query, &[&name, &label]) else {
+            continue;
+        };
+        // Prioritize text relevance. Decay the weight of repeat visits as
+        // other folders move ahead of this one in the most-recent list.
+        let count = visits.get(&path.to_storage_string()).copied().unwrap_or(1);
+        let weight = (1 + count.max(1).ilog2()) * 100 / (age as u32 + 3);
+        ranked.push((
+            score,
+            weight,
+            PaletteItem {
+                action: PaletteAction::Navigate(path.clone()),
+                label: format!("{name} · {label}"),
+                binding: String::new(),
+            },
+        ));
+    }
+    ranked.sort_by_key(|(score, weight, _)| std::cmp::Reverse((*score, *weight)));
+    ranked.into_iter().map(|(_, _, item)| item).collect()
+}
+
+#[test]
+fn folder_ranking_balances_frequency_recency_and_relevance() {
+    let recent: Vec<_> = ["/other", "/work/docs", "/work/demo", "/demo"]
+        .map(|p| VPath::from(std::path::Path::new(p)))
+        .into();
+    let visits = BTreeMap::from([(recent[2].to_storage_string(), 6)]);
+    let choices = |q| {
+        folder_items(q, &recent[0], &recent, &visits)
+            .into_iter()
+            .map(|item| item.label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        choices(""),
+        ["demo · /work/demo", "docs · /work/docs", "demo · /demo"]
+    );
+    assert_eq!(choices("DOCS work"), ["docs · /work/docs"]);
+    assert_eq!(choices("demo").len(), 2);
+    assert!(choices("absent").is_empty());
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_folder_jumper_navigates_and_forgets_visits() {
+    use super::ux_tests::{launch, wait};
+    use relm4::ComponentController;
+    let fixture = tempfile::tempdir().unwrap();
+    let folder = fixture.path().join("Jump target");
+    std::fs::create_dir(&folder).unwrap();
+    let app = launch(fixture.path());
+    {
+        let mut state = app.state().get_mut();
+        state.model.record_recent(folder.clone().into());
+        assert_eq!(
+            state
+                .model
+                .keymap
+                .command_for(gdk::Key::k, gdk::ModifierType::CONTROL_MASK),
+            Some(CommandId::JumpFolder)
+        );
+    }
+    app.emit(AppMsg::ExecuteCommand(CommandId::JumpFolder));
+    wait(|| app.model().palette_open && app.model().folder_jumper);
+    app.widgets().palette_entry.set_text("target");
+    wait(|| app.model().palette_query == "target");
+    app.emit(AppMsg::ActivatePaletteSelection);
+    wait(|| {
+        !app.model().palette_open
+            && app.model().pane(PaneId::Left).current_directory().as_path() == folder
+    });
+    assert_eq!(app.model().folder_visits.values().next(), Some(&2));
+    app.emit(AppMsg::RemoveRecent(folder.clone().into()));
+    wait(|| app.model().recent.is_empty());
+    assert!(app.model().folder_visits.is_empty());
+    app.emit(AppMsg::NavigateActive(fixture.path().into()));
+    wait(|| !app.model().folder_visits.is_empty());
+    app.emit(AppMsg::ClearRecent);
+    wait(|| app.model().recent.is_empty());
+    assert!(app.model().folder_visits.is_empty());
+    app.widget().close();
+}
+
 pub(super) fn matching_commands(query: &str) -> Vec<&'static CommandDefinition> {
     let mut scored: Vec<(i32, usize, &'static CommandDefinition)> = COMMANDS
         .iter()

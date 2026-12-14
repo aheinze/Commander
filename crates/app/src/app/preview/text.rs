@@ -36,7 +36,7 @@ const STYLES: [(SyntaxKind, &str, &str, &str); 9] = [
     ),
 ];
 
-pub(super) fn new_view(class: &str) -> gtk::TextView {
+pub(in crate::app) fn new_view(class: &str) -> gtk::TextView {
     let view = gtk::TextView::new();
     view.set_editable(false);
     view.set_cursor_visible(false);
@@ -76,11 +76,16 @@ pub(super) fn render(view: &gtk::TextView, content: &str, highlights: &[SyntaxSp
     // Replacing the text clears the previous file's tag ranges. Reuse the fixed
     // tag table rather than accumulating one tag per token or per preview.
     buffer.set_text(content);
+    apply_highlights(&buffer, highlights);
+}
+
+pub(in crate::app) fn apply_highlights(buffer: &gtk::TextBuffer, highlights: &[SyntaxSpan]) {
     let length = buffer.char_count();
     for (kind, name, _, _) in STYLES {
         let Some(tag) = buffer.tag_table().lookup(name) else {
             continue;
         };
+        buffer.remove_tag(&tag, &buffer.start_iter(), &buffer.end_iter());
         for span in highlights.iter().filter(|span| span.kind == kind) {
             let (Ok(start), Ok(end)) = (i32::try_from(span.start), i32::try_from(span.end)) else {
                 continue;

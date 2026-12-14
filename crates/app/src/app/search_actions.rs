@@ -117,6 +117,15 @@ impl AppModel {
         let first = &hits[0];
         match command {
             CommandId::Open => {
+                if let Some(found) = &first.content_match {
+                    editor_view::open_match(
+                        self,
+                        first,
+                        (found.line, found.column, found.length),
+                        sender,
+                    );
+                    return;
+                }
                 if first.kind.is_directory()
                     || (self.workflow.browse_archives && is_archive_path(&first.path))
                 {
@@ -167,7 +176,7 @@ impl AppModel {
             CommandId::BatchRename => {
                 // Renaming a folder and a child in the same batch invalidates
                 // the child's source. Use the same non-overlapping target set.
-                show_batch_rename_dialog(operation_paths(hits), sender);
+                batch_rename_view::show(operation_paths(hits), self.rename_presets.clone(), sender);
             }
             CommandId::Trash | CommandId::DeletePermanent
                 if hits
@@ -211,7 +220,8 @@ mod tests {
             path: VPath::from(path),
             kind,
             size: 1,
-            content_match: false,
+            path_match: None,
+            content_match: None,
         }
     }
 

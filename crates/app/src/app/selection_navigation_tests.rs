@@ -93,6 +93,10 @@ fn assert_selection(app: &App, rows: &[u32], marked: bool) {
         "{:?}: operation targets",
         pane.view_mode
     );
+    assert_eq!(
+        app.widgets().panes[0].root.has_css_class("pane-marked"),
+        marked
+    );
     let selection = model(app).selection();
     assert_eq!(selection.size(), rows.len() as u64, "GTK selection size");
     for &row in rows {
@@ -163,6 +167,10 @@ fn gtk_selection_follows_navigation_and_preserves_marks_in_all_views() {
     }
     let other = tempfile::tempdir().unwrap();
     let app = ux_tests::launch(fixture.path());
+    for pane in &app.widgets().panes {
+        assert!(!pane.column_view.enables_rubberband());
+        assert!(!pane.grid_view.enables_rubberband());
+    }
     // Navigation history is keyed by folder. Set up a tab at another folder
     // before marking files so the new-tab entry does not replace that history.
     app.emit(AppMsg::NewTab(PaneId::Left));
@@ -193,6 +201,11 @@ fn gtk_selection_follows_navigation_and_preserves_marks_in_all_views() {
                 && !app.model().pane(PaneId::Left).loading
         });
         settle();
+        if mode == PaneViewMode::Columns {
+            let widgets = app.widgets();
+            let view = widgets.panes[0].miller_columns[0].view.as_ref().unwrap();
+            assert!(!view.enables_rubberband());
+        }
         click(&app, 2, false, false);
         assert_selection(&app, &[2], false);
         let step = if mode == PaneViewMode::Grid {
@@ -253,6 +266,14 @@ fn gtk_selection_follows_navigation_and_preserves_marks_in_all_views() {
 
         click(&app, 1, false, false);
         click(&app, 4, false, true);
+        snapshot(&app, &format!("marked-rows-{mode:?}"));
+        if mode == PaneViewMode::List {
+            apply_appearance(AppearanceMode::Light);
+            settle();
+            snapshot(&app, "marked-rows-light");
+            apply_appearance(AppearanceMode::Dark);
+            settle();
+        }
         assert_selection(&app, &[1, 2, 3, 4], true);
         command(&app, CommandId::CursorLast);
         assert_selection(&app, &[1, 2, 3, 4], true);
@@ -329,4 +350,251 @@ fn gtk_selection_follows_navigation_and_preserves_marks_in_all_views() {
         assert_selection(&app, &[2], true);
     }
     app.widget().close();
+}
+
+fn descendant(
+    widget: &gtk::Widget,
+    matches: &impl Fn(&gtk::Widget) -> bool,
+) -> Option<gtk::Widget> {
+    if matches(widget) {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(widget) = child {
+        if let Some(found) = descendant(&widget, matches) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+fn by_class(root: &impl IsA<gtk::Widget>, class: &str) -> gtk::Widget {
+    descendant(root.as_ref(), &|widget| widget.has_css_class(class)).unwrap()
+}
+
+fn footer_action(root: &impl IsA<gtk::Widget>, name: &str) {
+    let button = descendant(root.as_ref(), &|widget| {
+        widget.is::<gtk::Button>()
+            && widget.tooltip_text().as_deref() == Some(name)
+            && widget.is_mapped()
+    })
+    .unwrap_or_else(|| panic!("Missing {name}"));
+    button.downcast::<gtk::Button>().unwrap().emit_clicked();
+    settle();
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_file_pane_density_and_selection_review() {
+    let fixture = tempfile::tempdir().unwrap();
+    let long = "01 – Art & design <draft> for the November exhibition in Copenhagen.tar.gz";
+    std::fs::write(fixture.path().join(long), b"archive").unwrap();
+    for index in 2..=90 {
+        std::fs::write(
+            fixture
+                .path()
+                .join(format!("{index:02} – exhibition notes.txt")),
+            b"test",
+        )
+        .unwrap();
+    }
+    let app = ux_tests::launch(fixture.path());
+    app.widget().set_default_size(1440, 800);
+    let root = app.widgets().panes[0].root.clone();
+    let other = app.widgets().panes[1].root.clone();
+    let menu = by_class(&root, "pane-summary")
+        .downcast::<gtk::MenuButton>()
+        .unwrap();
+    let view_menu = app.widgets().topbar.view_menu.clone();
+    let view_options = view_menu.popover().unwrap();
+    let review = menu.popover().unwrap();
+    let list = by_class(&review, "selection-items")
+        .downcast::<gtk::ListView>()
+        .unwrap();
+    for (mode, class) in [
+        (PaneViewMode::List, "file-name-cell"),
+        (PaneViewMode::Grid, "file-card"),
+        (PaneViewMode::Columns, "column-browser-row"),
+    ] {
+        app.emit(AppMsg::SetViewMode(mode));
+        ux_tests::wait(|| app.model().pane(PaneId::Left).view_mode == mode);
+        settle();
+        let first = || {
+            descendant(root.upcast_ref(), &|w| {
+                w.is_mapped() && w.has_css_class(class)
+            })
+            .unwrap()
+        };
+        let label = descendant(&first(), &|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.label() == long)
+        })
+        .unwrap()
+        .downcast::<gtk::Label>()
+        .unwrap();
+        assert_eq!(label.ellipsize(), gtk::pango::EllipsizeMode::Middle);
+        assert!(label.attributes().is_some());
+        let row_height = || {
+            first()
+                .parent()
+                .unwrap()
+                .compute_bounds(&root)
+                .unwrap()
+                .height()
+        };
+        let comfortable = row_height();
+        view_menu.popup();
+        settle();
+        app.widgets().topbar.density_buttons[1].emit_clicked();
+        settle();
+        assert!(app.model().compact_rows);
+        assert!(root.has_css_class("compact-files") && other.has_css_class("compact-files"));
+        if mode == PaneViewMode::List {
+            miller_tests::snapshot_popover(app.widget(), &view_options, "pane-density");
+        }
+        view_menu.popdown();
+        settle();
+        app.widgets().panes[0].focus_files(app.model().pane(PaneId::Left));
+        settle();
+        let compact = row_height();
+        assert!(
+            compact < comfortable,
+            "{mode:?} compact height {compact}, comfortable {comfortable}"
+        );
+        click(&app, 0, false, false);
+        click(&app, 4, true, false);
+        click(&app, 80, true, false);
+        assert_selection(&app, &[0, 4, 80], true);
+        footer_action(&root, "Next marked item");
+        assert_eq!(cursor(&app), 0);
+        footer_action(&root, "Previous marked item");
+        assert_eq!(cursor(&app), 80);
+        assert_selection(&app, &[0, 4, 80], true);
+        menu.popup();
+        settle();
+        assert!(list.is_mapped());
+        assert_eq!(list.model().unwrap().n_items(), 3);
+        if mode == PaneViewMode::List {
+            miller_tests::snapshot_popover(app.widget(), &review, "pane-selection-review");
+        }
+        list.emit_by_name::<()>("activate", &[&1u32]);
+        settle();
+        assert!(!review.is_mapped());
+        assert_eq!(cursor(&app), 4);
+        assert_selection(&app, &[0, 4, 80], true);
+        snapshot(&app, &format!("pane-compact-{mode:?}"));
+        if mode == PaneViewMode::List {
+            let paned = app.widgets().paned.clone();
+            let position = paned.position();
+            paned.set_position(270);
+            ux_tests::wait(|| root.width() < 365);
+            snapshot(&app, "pane-marks-narrow");
+            assert!(!app.widgets().panes[0].status.layout().is_ellipsized());
+            menu.popup();
+            settle();
+            footer_action(&review, "Next marked item");
+            assert_eq!(cursor(&app), 80);
+            menu.popup();
+            settle();
+            footer_action(&review, "Previous marked item");
+            assert_eq!(cursor(&app), 4);
+            paned.set_position(position);
+            ux_tests::wait(|| root.width() > 365);
+        }
+        let stale = path(&app, 0);
+        app.emit(AppMsg::ActivatePane(PaneId::Right));
+        settle();
+        footer_action(&root, "Clear selection");
+        assert_eq!(app.model().active_pane, PaneId::Left);
+        assert!(app.model().pane(PaneId::Left).selection.is_empty());
+        assert_eq!(model(&app).selection().size(), 0);
+        assert_eq!(
+            app.model().operation_sources(PaneId::Left),
+            vec![path(&app, 4)]
+        );
+        assert!(!menu.is_sensitive());
+        app.emit(AppMsg::JumpSelection(
+            PaneId::Left,
+            SelectionJump::File(stale),
+        ));
+        settle();
+        assert_eq!(cursor(&app), 4);
+        assert!(app.model().pane(PaneId::Left).selection.is_empty());
+        command(&app, CommandId::CursorFirst);
+        app.widgets().topbar.density_buttons[0].emit_clicked();
+        settle();
+        assert!(!app.model().compact_rows);
+        assert!(!root.has_css_class("compact-files") && !other.has_css_class("compact-files"));
+    }
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_file_pane_recovery_and_filtered_empty_states() {
+    let fixture = tempfile::tempdir().unwrap();
+    let app = ux_tests::launch(fixture.path());
+    let root = app.widgets().panes[0].root.clone();
+    for mode in [
+        PaneViewMode::List,
+        PaneViewMode::Grid,
+        PaneViewMode::Columns,
+    ] {
+        let path = fixture.path().join(format!("unavailable-{mode:?}"));
+        app.emit(AppMsg::SetViewMode(mode));
+        app.emit(AppMsg::NavigateExact(PaneId::Left, path.clone().into()));
+        ux_tests::wait(|| app.model().pane(PaneId::Left).listing_error.is_some());
+        settle();
+        let error = app
+            .model()
+            .pane(PaneId::Left)
+            .listing_error
+            .clone()
+            .unwrap();
+        let placeholder = by_class(
+            &root,
+            if mode == PaneViewMode::Columns {
+                "miller-placeholder"
+            } else {
+                "pane-empty-state"
+            },
+        );
+        let retry = ux_tests::button(&placeholder, "Try Again").unwrap();
+        assert!(retry.is_mapped());
+        assert!(
+            ux_tests::button(&placeholder, "Details")
+                .unwrap()
+                .is_mapped()
+        );
+        snapshot(&app, &format!("pane-error-{mode:?}"));
+        assert!(!notifications::test_messages().contains(&error));
+        std::fs::create_dir(&path).unwrap();
+        retry.emit_clicked();
+        ux_tests::wait(|| {
+            let model = app.model();
+            let pane = model.pane(PaneId::Left);
+            !pane.loading && pane.listing_error.is_none() && pane.active().listing.is_some()
+        });
+        settle();
+        assert_eq!(app.widgets().panes[0].status.text(), "0 items");
+        assert!(!retry.is_mapped());
+        assert!(!notifications::test_messages().contains(&error));
+        let generation = app.model().pane(PaneId::Left).generation;
+        retry.emit_clicked();
+        settle();
+        assert_eq!(app.model().pane(PaneId::Left).generation, generation);
+        app.emit(AppMsg::SetPaneFilter(PaneId::Left, "nonexistent".into()));
+        ux_tests::wait(|| {
+            descendant(root.upcast_ref(), &|w| {
+                w.has_css_class("pane-empty-action") && w.is_mapped()
+            })
+            .is_some()
+        });
+        let clear = descendant(root.upcast_ref(), &|w| {
+            w.has_css_class("pane-empty-action") && w.is_mapped()
+        })
+        .unwrap();
+        clear.downcast::<gtk::Button>().unwrap().emit_clicked();
+        ux_tests::wait(|| app.model().pane(PaneId::Left).filter_query.is_empty());
+    }
 }

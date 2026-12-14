@@ -2,18 +2,24 @@
 
 use super::*;
 
+mod actions;
 mod audio;
+mod feedback;
+#[cfg(test)]
+mod interaction_tests;
+pub use actions::{Action, Step};
 mod markdown;
 mod pdf;
 #[cfg(test)]
 mod svg_tests;
 mod table;
-mod text;
+pub(super) mod text;
 #[cfg(test)]
 mod video_tests;
 
 pub(super) struct QuickLookWidgets {
     pub(super) dialog: adw::Dialog,
+    standalone: bool,
     pub(super) parent: adw::ApplicationWindow,
     pub(super) stack: gtk::Stack,
     pub(super) icon: gtk::Image,
@@ -25,8 +31,14 @@ pub(super) struct QuickLookWidgets {
     table_view: table::TableView,
     pdf_view: pdf::PdfView,
     loading: LoadingPage,
-    pub(super) status: gtk::Label,
-    status_icon: gtk::Image,
+    feedback: feedback::Feedback,
+    generation: Rc<Cell<u64>>,
+    navigation: gtk::Box,
+    position: gtk::Label,
+    previous: gtk::Button,
+    next: gtk::Button,
+    open_button: gtk::Button,
+    rendered_navigation: Cell<Option<(PaneId, [u64; 5])>>,
     edit_button: gtk::Button,
     pub(super) title: gtk::Label,
     pub(super) detail: gtk::Label,
@@ -36,6 +48,78 @@ pub(super) struct QuickLookWidgets {
 
 impl QuickLookWidgets {
     pub(super) fn new(parent: &adw::ApplicationWindow, sender: &ComponentSender<AppModel>) -> Self {
+        Self::build(parent, sender.input_sender(), false)
+    }
+
+    /// Show a captured result without changing the focus, selection or
+    /// inspector of either pane. Only this sheet owns the preview worker.
+    pub(super) fn preview_path(vfs: Arc<dyn Vfs>, path: VPath, input: &relm4::Sender<AppMsg>) {
+        let Some(window) = relm4::main_application()
+            .active_window()
+            .and_downcast::<adw::ApplicationWindow>()
+        else {
+            return;
+        };
+        let ui = Rc::new(Self::build(&window, input, true));
+        let token = CancelToken::new();
+        let stop = token.clone();
+        let weak = Rc::downgrade(&ui);
+        let retry = {
+            let path = path.clone();
+            let vfs = Arc::clone(&vfs);
+            let token = token.clone();
+            move |_: &gtk::Button| {
+                if let Some(ui) = weak.upgrade() {
+                    ui.load_captured(Arc::clone(&vfs), path.clone(), token.clone());
+                }
+            }
+        };
+        ui.feedback.retry.connect_clicked(retry);
+        let keep = RefCell::new(Some(Rc::clone(&ui)));
+        ui.dialog.connect_closed(move |_| {
+            stop.cancel();
+            if let Some(ui) = keep.take() {
+                clear_video(&ui.video);
+                ui.audio_visualizer.deactivate();
+                ui.pdf_view.clear();
+                ui.loading.cancel();
+            }
+        });
+        ui.load_captured(vfs, path, token);
+        ui.dialog.present(Some(&window));
+    }
+
+    fn load_captured(self: &Rc<Self>, vfs: Arc<dyn Vfs>, path: VPath, token: CancelToken) {
+        let mut state = PreviewState::new();
+        state.path = Some(path.clone());
+        state.loading = true;
+        self.render_state(&state, false);
+        let ui = Rc::clone(self);
+        let check = token.clone();
+        power_tools::background(
+            token.clone(),
+            move || {
+                dualpane_thumbs::load_preview(vfs.as_ref(), path, &token).map_err(|e| e.to_string())
+            },
+            move |result| {
+                if check.is_cancelled() {
+                    return;
+                }
+                state.loading = false;
+                match result {
+                    Ok(content) => state.content = Some(content),
+                    Err(message) => state.error = Some(message),
+                }
+                ui.render_state(&state, false);
+            },
+        );
+    }
+
+    fn build(
+        parent: &adw::ApplicationWindow,
+        sender: &relm4::Sender<AppMsg>,
+        standalone: bool,
+    ) -> Self {
         let dialog = adw::Dialog::builder()
             .title("Quick Look")
             .content_width(980)
@@ -62,58 +146,39 @@ impl QuickLookWidgets {
         let header = chrome::dialog_header(&dialog);
         header.set_title_widget(Some(&heading));
 
-        // Navigation controls on the start of the headerbar
-        let prev_btn = gtk::Button::from_icon_name("commander-chevron-left-symbolic");
-        prev_btn.add_css_class("flat");
-        prev_btn.add_css_class("quick-look-action");
-        prev_btn.set_tooltip_text(Some("Previous item (←)"));
-        {
-            let input = sender.input_sender().clone();
-            prev_btn.connect_clicked(move |_| {
-                let _ = input.send(AppMsg::MoveCursor(-1, false));
-            });
+        let generation = Rc::new(Cell::new(0));
+        let previous = icon_button("commander-chevron-left-symbolic", "Previous item (←)");
+        let next = icon_button("commander-chevron-right-symbolic", "Next item (→)");
+        let position = gtk::Label::new(None);
+        position.add_css_class("preview-position");
+        position.set_tooltip_text(Some("First or last item · Home / End"));
+        let edit_button = icon_button("commander-file-pen-line-symbolic", "Quick Edit");
+        let open_button = icon_button("commander-app-window-symbolic", "Open (Enter)");
+        for button in [&previous, &next, &edit_button, &open_button] {
+            button.add_css_class("flat");
+            button.add_css_class("quick-look-action");
+            button.set_focus_on_click(false);
         }
-        let next_btn = gtk::Button::from_icon_name("commander-chevron-right-symbolic");
-        next_btn.add_css_class("flat");
-        next_btn.add_css_class("quick-look-action");
-        next_btn.set_tooltip_text(Some("Next item (→)"));
-        {
-            let input = sender.input_sender().clone();
-            next_btn.connect_clicked(move |_| {
-                let _ = input.send(AppMsg::MoveCursor(1, false));
-            });
+        let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        if !standalone {
+            for (button, step) in [(&previous, Step::Previous), (&next, Step::Next)] {
+                let input = sender.clone();
+                button.connect_clicked(move |_| {
+                    let _ = input.send(AppMsg::BrowsePreview(step));
+                });
+                navigation.append(button);
+            }
+            navigation.append(&position);
+            header.pack_start(&navigation);
+            header.pack_end(&open_button);
+            header.pack_end(&edit_button);
+            actions::connect(&edit_button, sender, &generation, Action::Edit);
+            actions::connect(&open_button, sender, &generation, Action::Open);
         }
-        header.pack_start(&prev_btn);
-        header.pack_start(&next_btn);
-
-        // Quick Edit & Open actions on the end (beside Close)
-        let edit_button = gtk::Button::from_icon_name("commander-file-pen-line-symbolic");
-        edit_button.add_css_class("flat");
-        edit_button.add_css_class("quick-look-action");
-        edit_button.set_tooltip_text(Some("Quick Edit"));
-        edit_button.set_visible(false);
-        {
-            let input = sender.input_sender().clone();
-            edit_button.connect_clicked(move |_| {
-                let _ = input.send(AppMsg::ToggleQuickLook);
-                let _ = input.send(AppMsg::ExecuteCommand(CommandId::QuickEdit));
-            });
-        }
-        let open_button = gtk::Button::from_icon_name("commander-app-window-symbolic");
-        open_button.add_css_class("flat");
-        open_button.add_css_class("quick-look-action");
-        open_button.set_tooltip_text(Some("Open (Enter)"));
-        {
-            let input = sender.input_sender().clone();
-            open_button.connect_clicked(move |_| {
-                let _ = input.send(AppMsg::ToggleQuickLook);
-                let _ = input.send(AppMsg::ExecuteCommand(CommandId::Open));
-            });
-        }
-        header.pack_end(&open_button);
-        header.pack_end(&edit_button);
 
         let stack = gtk::Stack::new();
+        stack.set_focusable(true);
+        dialog.set_focus(Some(&stack));
         stack.set_hexpand(true);
         stack.set_vexpand(true);
         stack.set_transition_type(gtk::StackTransitionType::Crossfade);
@@ -153,21 +218,8 @@ impl QuickLookWidgets {
         let loading = LoadingPage::new();
         stack.add_named(&loading.root, Some("loading"));
 
-        let status_page = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        status_page.set_halign(gtk::Align::Center);
-        status_page.set_valign(gtk::Align::Center);
-        let status_icon = gtk::Image::from_icon_name("commander-info-symbolic");
-        status_icon.set_pixel_size(32);
-        status_icon.add_css_class("dim-label");
-        let status = gtk::Label::new(None);
-        status.set_wrap(true);
-        status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        status.set_max_width_chars(56);
-        status.set_justify(gtk::Justification::Center);
-        status.add_css_class("quick-look-status");
-        status_page.append(&status_icon);
-        status_page.append(&status);
-        stack.add_named(&status_page, Some("status"));
+        let feedback = feedback::Feedback::new(sender, (!standalone).then_some(&generation));
+        stack.add_named(&feedback.root, Some("status"));
         root.append(&stack);
         let view = adw::ToolbarView::new();
         view.add_top_bar(&header);
@@ -178,7 +230,7 @@ impl QuickLookWidgets {
         {
             // Escape and the close button are handled by the sheet itself; the
             // model only needs to hear about it when the sheet closed on its own.
-            let input = sender.input_sender().clone();
+            let input = sender.clone();
             let rendered_open = Rc::clone(&rendered_open);
             dialog.connect_closed(move |_| {
                 if rendered_open.replace(false) {
@@ -187,27 +239,45 @@ impl QuickLookWidgets {
             });
         }
         let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         {
-            let input = sender.input_sender().clone();
+            let input = sender.clone();
             let stack_for_keys = stack.clone();
             let video_for_keys = video.clone();
             let dialog_for_keys = dialog.downgrade();
-            keys.connect_key_pressed(move |_, key, _, _| {
+            let generation = Rc::clone(&generation);
+            keys.connect_key_pressed(move |_, key, _, modifiers| {
+                if modifiers.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SHIFT_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                ) {
+                    return glib::Propagation::Proceed;
+                }
                 // Never steal keys when typing in an inline entry (e.g. PDF page jump).
-                let in_editable = dialog_for_keys
+                let focus = dialog_for_keys
                     .upgrade()
                     .and_then(|d| d.root())
-                    .and_then(|r| r.focus())
-                    .is_some_and(|w| {
-                        w.is::<gtk::Text>() || w.is::<gtk::Entry>() || w.is::<gtk::SearchEntry>()
-                    });
-                if in_editable {
+                    .and_then(|r| r.focus());
+                if focus.as_ref().is_some_and(|w| {
+                    w.is::<gtk::Editable>()
+                        || w.is::<gtk::Range>()
+                        || (w.is::<gtk::Button>()
+                            && matches!(
+                                key,
+                                gdk::Key::space | gdk::Key::Return | gdk::Key::KP_Enter
+                            ))
+                }) {
                     return glib::Propagation::Proceed;
                 }
                 let page = stack_for_keys.visible_child_name();
                 let page_name = page.as_deref().unwrap_or("");
                 let scrollable_vertical =
                     matches!(page_name, "text" | "markdown" | "pdf" | "table");
+                if standalone && key != gdk::Key::space {
+                    return glib::Propagation::Proceed;
+                }
                 if key == gdk::Key::space {
                     if page_name == "media"
                         && let Some(stream) = video_for_keys.media_stream()
@@ -219,32 +289,38 @@ impl QuickLookWidgets {
                         }
                         return glib::Propagation::Stop;
                     }
-                    let _ = input.send(AppMsg::ToggleQuickLook);
+                    if standalone {
+                        if let Some(dialog) = dialog_for_keys.upgrade() {
+                            dialog.close();
+                        }
+                    } else {
+                        let _ = input.send(AppMsg::ToggleQuickLook);
+                    }
                     return glib::Propagation::Stop;
                 }
                 if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) {
-                    let _ = input.send(AppMsg::ToggleQuickLook);
-                    let _ = input.send(AppMsg::ExecuteCommand(CommandId::Open));
+                    let _ = input.send(AppMsg::PreviewAction(generation.get(), Action::Open));
                     return glib::Propagation::Stop;
                 }
                 if scrollable_vertical && matches!(key, gdk::Key::Up | gdk::Key::Down) {
                     return glib::Propagation::Proceed;
                 }
-                if key == gdk::Key::Left || key == gdk::Key::Up {
-                    let _ = input.send(AppMsg::MoveCursor(-1, false));
-                    return glib::Propagation::Stop;
-                }
-                if key == gdk::Key::Right || key == gdk::Key::Down {
-                    let _ = input.send(AppMsg::MoveCursor(1, false));
-                    return glib::Propagation::Stop;
-                }
-                glib::Propagation::Proceed
+                let step = match key {
+                    gdk::Key::Left | gdk::Key::KP_Left | gdk::Key::Up => Step::Previous,
+                    gdk::Key::Right | gdk::Key::KP_Right | gdk::Key::Down => Step::Next,
+                    gdk::Key::Home | gdk::Key::KP_Home => Step::First,
+                    gdk::Key::End | gdk::Key::KP_End => Step::Last,
+                    _ => return glib::Propagation::Proceed,
+                };
+                let _ = input.send(AppMsg::BrowsePreview(step));
+                glib::Propagation::Stop
             });
         }
         dialog.add_controller(keys);
 
         Self {
             dialog,
+            standalone,
             parent: parent.clone(),
             stack,
             icon,
@@ -256,8 +332,14 @@ impl QuickLookWidgets {
             table_view,
             pdf_view,
             loading,
-            status,
-            status_icon,
+            feedback,
+            generation,
+            previous,
+            next,
+            navigation,
+            position,
+            open_button,
+            rendered_navigation: Cell::new(None),
             edit_button,
             title,
             detail,
@@ -283,6 +365,66 @@ impl QuickLookWidgets {
             return;
         }
         let state = &model.preview_state;
+        self.generation.set(state.generation);
+        self.navigation
+            .set_visible(model.quick_look_folder.is_none());
+        self.render_state(state, model.preview_allows(Action::OpenWith));
+        self.open_button
+            .set_sensitive(model.preview_allows(Action::Open));
+        self.edit_button
+            .set_visible(model.preview_allows(Action::Edit));
+        if model.quick_look_folder.is_some() {
+            self.rendered_navigation.set(None);
+            return;
+        }
+        let pane = model.pane(model.active_pane);
+        let stamp = (
+            model.active_pane,
+            [
+                state.generation,
+                pane.selection_revision,
+                pane.revision,
+                pane.tree_revision,
+                pane.miller_revision,
+            ],
+        );
+        if self.rendered_navigation.replace(Some(stamp)) != Some(stamp) {
+            self.update_position(pane, state.path.as_ref());
+        }
+    }
+
+    fn update_position(&self, pane: &PaneState, path: Option<&VPath>) {
+        let marked = pane.selection.is_marked();
+        let (index, count) = if marked {
+            let index = pane
+                .selected_rows()
+                .position(|(_, _, item)| Some(&item) == path);
+            (index, pane.selection.len())
+        } else if pane.view_mode == PaneViewMode::Columns {
+            pane.active_miller_column().map_or((None, 0), |i| {
+                let col = &pane.miller_columns[i];
+                (
+                    col.selected_row.map(|row| row as usize),
+                    col.listing.as_ref().map_or(0, |l| l.len()),
+                )
+            })
+        } else {
+            (Some(pane.cursor_row as usize), pane.display_row_count())
+        };
+        let current = index.filter(|&i| i < count && path.is_some());
+        self.position.set_visible(current.is_some());
+        if let Some(index) = current {
+            let suffix = if marked { " marked" } else { "" };
+            self.position
+                .set_label(&format!("{} of {count}{suffix}", index + 1));
+        }
+        self.previous
+            .set_sensitive(count > 1 && (marked || current.is_some_and(|i| i > 0)));
+        self.next
+            .set_sensitive(count > 1 && (marked || current.is_some_and(|i| i + 1 < count)));
+    }
+
+    fn render_state(&self, state: &PreviewState, can_open: bool) {
         let key = (state.generation, state.loading);
         if self.rendered_preview.get() == key {
             return;
@@ -299,7 +441,8 @@ impl QuickLookWidgets {
                 .path
                 .as_ref()
                 .and_then(|path| path.file_name())
-                .and_then(OsStr::to_str)
+                .map(display_name)
+                .as_deref()
                 .unwrap_or("Quick Look"),
         );
         if state.loading {
@@ -308,41 +451,39 @@ impl QuickLookWidgets {
             return;
         }
         if let Some(error) = &state.error {
-            self.status_icon
-                .set_icon_name(Some("commander-triangle-alert-symbolic"));
-            self.status.set_label(error);
+            self.feedback.error(error, true);
             self.detail
                 .set_label("Preview unavailable · Space or Esc to close");
             self.stack.set_visible_child_name("status");
             return;
         }
         let Some(preview) = &state.content else {
-            self.status_icon
-                .set_icon_name(Some("commander-info-symbolic"));
-            self.status.set_label("No item is focused");
+            self.feedback.empty();
+            self.detail.set_label("Space or Esc to close");
             self.stack.set_visible_child_name("status");
             return;
         };
         let size_label = format_size(preview.metadata.size, preview.metadata.kind);
-        self.detail
-            .set_label(&format!("{size_label} · Space to close · ←/→ to browse"));
+        let shortcuts = if self.standalone || !self.navigation.is_visible() {
+            "Space to close"
+        } else {
+            "←/→ to browse · Space to close"
+        };
         match &preview.payload {
             PreviewPayload::Table(document) => {
                 self.table_view.render(document);
-                self.detail.set_label(&format!(
-                    "{size_label} · Table · ←/→ to browse · Space to close"
-                ));
+                self.detail
+                    .set_label(&format!("{size_label} · Table · {shortcuts}"));
                 self.stack.set_visible_child_name("table");
             }
             PreviewPayload::Markdown {
                 document,
                 truncated,
             } => {
-                self.edit_button.set_visible(true);
                 self.markdown_view
                     .render(document, &preview.path, *truncated);
                 self.detail.set_label(&format!(
-                    "{size_label} · Markdown{} · ←/→ to browse · Space to close",
+                    "{size_label} · Markdown{} · {shortcuts}",
                     if *truncated { " · truncated" } else { "" }
                 ));
                 self.stack.set_visible_child_name("markdown");
@@ -353,8 +494,12 @@ impl QuickLookWidgets {
                     preview.metadata.kind,
                     preview.path.file_name().unwrap_or_default(),
                 );
-                self.detail
-                    .set_label("Folder · Enter to open · ←/→ to browse · Space to close");
+                let kind = if self.standalone {
+                    "Folder"
+                } else {
+                    "Folder · Enter to open"
+                };
+                self.detail.set_label(&format!("{kind} · {shortcuts}"));
                 self.stack.set_visible_child_name("icon");
             }
             PreviewPayload::Image {
@@ -364,10 +509,8 @@ impl QuickLookWidgets {
             } => {
                 let (Ok(width), Ok(height)) = (i32::try_from(*width), i32::try_from(*height))
                 else {
-                    self.status_icon
-                        .set_icon_name(Some("commander-triangle-alert-symbolic"));
-                    self.status
-                        .set_label("Image dimensions are too large to preview.");
+                    self.feedback
+                        .error("Image dimensions are too large to preview.", false);
                     self.stack.set_visible_child_name("status");
                     return;
                 };
@@ -380,16 +523,16 @@ impl QuickLookWidgets {
                     usize::try_from(width).unwrap_or(0).saturating_mul(4),
                 );
                 self.picture.set_paintable(Some(&texture));
-                self.detail.set_label(&format!(
-                    "{size_label} · {width} × {height} · ←/→ to browse · Space to close"
-                ));
+                self.detail
+                    .set_label(&format!("{size_label} · {width} × {height} · {shortcuts}"));
                 self.stack.set_visible_child_name("image");
             }
             PreviewPayload::Pdf(document) => {
                 self.pdf_view.render(document);
                 self.detail.set_label(&format!(
-                    "{size_label} · PDF · {} pages · Ctrl+L to go to a page",
-                    document.pages.len()
+                    "{size_label} · PDF · {} page{} · Ctrl+L to go to a page",
+                    document.pages.len(),
+                    plural(document.pages.len())
                 ));
                 self.stack.set_visible_child_name("pdf");
             }
@@ -399,10 +542,9 @@ impl QuickLookWidgets {
                 truncated,
                 highlights,
             } => {
-                self.edit_button.set_visible(true);
                 text::render(&self.text_view, content, highlights);
                 self.detail.set_label(&format!(
-                    "{size_label} · {language}{} · ←/→ to browse · Space to close",
+                    "{size_label} · {language}{} · {shortcuts}",
                     if *truncated { " · truncated" } else { "" }
                 ));
                 self.stack.set_visible_child_name("text");
@@ -420,12 +562,10 @@ impl QuickLookWidgets {
                 self.stack.set_visible_child_name("media");
             }
             PreviewPayload::Unsupported => {
-                crate::icons::set_file_icon(
-                    &self.icon,
-                    preview.metadata.kind,
-                    preview.path.file_name().unwrap_or_default(),
-                );
-                self.stack.set_visible_child_name("icon");
+                self.detail
+                    .set_label(&format!("{size_label} · {shortcuts}"));
+                self.feedback.unsupported(preview, can_open);
+                self.stack.set_visible_child_name("status");
             }
         }
     }
@@ -447,13 +587,19 @@ pub(super) struct PreviewWidgets {
     markdown_view: markdown::MarkdownView,
     table_view: table::TableView,
     pdf_view: pdf::PdfView,
-    pub(super) content_status: gtk::Label,
+    feedback: feedback::Feedback,
+    actions: actions::Toolbar,
+    marked: gtk::Box,
+    marked_total: gtk::Label,
+    marked_kinds: gtk::Label,
+    permission_edit: gtk::Button,
+    detail_caption: gtk::Label,
     loading: LoadingPage,
-    pub(super) rendered_preview: Cell<(u64, bool, usize)>,
+    pub(super) rendered_preview: Cell<(u64, bool)>,
     pub(super) identity: gtk::Box,
     pub(super) name: gtk::Label,
     pub(super) meta: gtk::Label,
-    pub(super) details_section: gtk::Box,
+    pub(super) details_section: gtk::Expander,
     pub(super) detail_type_value: gtk::Label,
     pub(super) detail_dimensions_value: gtk::Label,
     pub(super) path_value: gtk::Label,
@@ -464,15 +610,15 @@ pub(super) struct PreviewWidgets {
     pub(super) extension_value: gtk::Label,
     pub(super) hidden_value: gtk::Label,
     pub(super) read_only_value: gtk::Label,
-    pub(super) general_section: gtk::Box,
-    pub(super) permissions_section: gtk::Box,
+    pub(super) general_section: gtk::Expander,
+    pub(super) permissions_section: gtk::Expander,
     pub(super) permission_owner_value: gtk::Label,
     pub(super) permission_group_value: gtk::Label,
     pub(super) permission_others_value: gtk::Label,
     pub(super) permission_mode_value: gtk::Label,
     pub(super) permission_octal_value: gtk::Label,
     pub(super) permission_identity_value: gtk::Label,
-    pub(super) git_section: gtk::Box,
+    pub(super) git_section: gtk::Expander,
     pub(super) git_state_pill: gtk::Label,
     pub(super) git_branch_value: gtk::Label,
     pub(super) git_upstream_value: gtk::Label,
@@ -483,7 +629,6 @@ pub(super) struct PreviewWidgets {
     pub(super) git_commit_hash: gtk::Label,
     pub(super) git_commit_meta: gtk::Label,
     pub(super) git_root_value: gtk::Label,
-    pub(super) work_summary: gtk::Label,
     pub(super) work_empty: gtk::Box,
     pub(super) work_scroll: gtk::ScrolledWindow,
     pub(super) work_list: job_view::JobListWidgets,
@@ -513,6 +658,7 @@ impl PreviewWidgets {
         let tab_title = gtk::Label::new(Some("Inspector"));
         tab_title.set_xalign(0.0);
         tab_title.set_hexpand(true);
+        tab_title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         tab_title.add_css_class("inspector-tabs-title");
         tab_bar.append(&tab_title);
         let info_tab = view_toggle_button("commander-info-symbolic", "Info");
@@ -562,6 +708,8 @@ impl PreviewWidgets {
         stack.set_vexpand(true);
         stack.set_transition_type(gtk::StackTransitionType::Crossfade);
         stack.set_transition_duration(120);
+        // An inactive page must not force a wider inspector than its divider.
+        stack.set_hhomogeneous(false);
         stack.set_vhomogeneous(false);
 
         let info_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -580,6 +728,7 @@ impl PreviewWidgets {
         picture.set_content_fit(gtk::ContentFit::Contain);
         content_stack.add_named(&picture, Some("image"));
         let pdf_view = pdf::PdfView::new();
+        content_stack.set_hhomogeneous(false);
         content_stack.set_vhomogeneous(false);
         content_stack.add_named(&pdf_view.root, Some("pdf"));
         let video = preview_video();
@@ -598,11 +747,9 @@ impl PreviewWidgets {
         content_stack.add_named(&table_view.root, Some("table"));
         let loading = LoadingPage::new();
         content_stack.add_named(&loading.root, Some("loading"));
-        let content_status = gtk::Label::new(None);
-        content_status.set_wrap(true);
-        content_status.set_justify(gtk::Justification::Center);
-        content_status.add_css_class("preview-content-status");
-        content_stack.add_named(&content_status, Some("status"));
+        let actions = actions::Toolbar::new(sender.input_sender());
+        let feedback = feedback::Feedback::new(sender.input_sender(), Some(&actions.generation));
+        content_stack.add_named(&feedback.root, Some("status"));
         let empty = gtk::Box::new(gtk::Orientation::Vertical, 8);
         empty.set_halign(gtk::Align::Center);
         empty.set_valign(gtk::Align::Center);
@@ -617,14 +764,6 @@ impl PreviewWidgets {
         empty.append(&empty_title);
         empty.append(&empty_copy);
         content_stack.add_named(&empty, Some("empty"));
-        let multi = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        multi.set_halign(gtk::Align::Center);
-        multi.set_valign(gtk::Align::Center);
-        multi.add_css_class("selection-stack-art");
-        let multi_icon = gtk::Image::from_icon_name("commander-layout-grid-symbolic");
-        multi_icon.set_pixel_size(72);
-        multi.append(&multi_icon);
-        content_stack.add_named(&multi, Some("multi"));
         hero.append(&content_stack);
         info_box.append(&hero);
 
@@ -635,20 +774,44 @@ impl PreviewWidgets {
         name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         let meta = gtk::Label::new(Some("Folder"));
         meta.add_css_class("preview-meta");
+        meta.set_wrap(true);
+        meta.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        name.set_selectable(true);
+        name.set_focusable(false);
+        name.set_xalign(0.0);
+        meta.set_xalign(0.0);
         identity.append(&name);
         identity.append(&meta);
         info_box.append(&identity);
+        info_box.append(&actions.root);
 
-        let details_section = inspector_section("Details");
+        let marked = gtk::Box::new(gtk::Orientation::Vertical, 3);
+        marked.add_css_class("inspector-marks");
+        let marked_total = gtk::Label::new(None);
+        let marked_kinds = gtk::Label::new(None);
+        for label in [&marked_total, &marked_kinds] {
+            label.set_xalign(0.0);
+            label.set_wrap(true);
+            label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            marked.append(label);
+        }
+        marked_total.add_css_class("inspector-total");
+        marked_kinds.add_css_class("inspector-key");
+        info_box.append(&marked);
+
+        let (details_section, details) = inspector_section("Content", true);
         let (detail_type_row, detail_type_value) = inspector_row("Kind");
         let (detail_dimensions_row, detail_dimensions_value) = inspector_row("Dimensions");
-        details_section.append(&detail_type_row);
-        details_section.append(&detail_dimensions_row);
+        let detail_caption = detail_dimensions_row
+            .first_child()
+            .and_downcast::<gtk::Label>()
+            .unwrap();
+        details.append(&detail_type_row);
+        details.append(&detail_dimensions_row);
         details_section.set_visible(false);
-        info_box.append(&details_section);
 
-        let general_section = inspector_section("General");
-        let (path_row, path_value) = inspector_row("Path");
+        let (general_section, general) = inspector_section("General", true);
+        let (path_row, path_value) = inspector_row("Location");
         path_row.add_css_class("inspector-path-row");
         path_row.set_orientation(gtk::Orientation::Vertical);
         path_row.set_spacing(4);
@@ -671,11 +834,12 @@ impl PreviewWidgets {
             &hidden_row,
             &read_only_row,
         ] {
-            general_section.append(row);
+            general.append(row);
         }
         info_box.append(&general_section);
+        info_box.append(&details_section);
 
-        let permissions_section = inspector_section("Permissions");
+        let (permissions_section, permissions) = inspector_section("Permissions", false);
         let (permission_owner_row, permission_owner_value) = inspector_row("Owner");
         let (permission_group_row, permission_group_value) = inspector_row("Group");
         let (permission_others_row, permission_others_value) = inspector_row("Others");
@@ -699,32 +863,30 @@ impl PreviewWidgets {
             &permission_octal_row,
             &permission_identity_row,
         ] {
-            permissions_section.append(row);
+            permissions.append(row);
         }
         let permission_edit = gtk::Button::with_label("Edit Permissions…");
         permission_edit.add_css_class("permission-edit-button");
         permission_edit.set_halign(gtk::Align::Start);
-        connect_button(&permission_edit, sender, || {
-            AppMsg::ExecuteCommand(CommandId::Permissions)
-        });
-        permissions_section.append(&permission_edit);
+        actions::connect(
+            &permission_edit,
+            sender.input_sender(),
+            &actions.generation,
+            Action::Permissions,
+        );
+        permissions.append(&permission_edit);
         info_box.append(&permissions_section);
 
-        let git_section = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        git_section.add_css_class("inspector-section");
-        let git_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        git_header.add_css_class("inspector-section-header");
-        let git_title = gtk::Label::new(Some("Git"));
-        git_title.add_css_class("section-title");
-        git_title.set_xalign(0.0);
-        git_title.set_hexpand(true);
-        git_header.append(&git_title);
+        let (git_section, git) = inspector_section("Git", false);
+        let git_header = git_section
+            .label_widget()
+            .and_downcast::<gtk::Box>()
+            .unwrap();
         let git_state_pill = gtk::Label::new(None);
         git_state_pill.add_css_class("inspector-section-pill");
         git_state_pill.add_css_class("git-pill");
         git_state_pill.set_valign(gtk::Align::Center);
         git_header.append(&git_state_pill);
-        git_section.append(&git_header);
         let (git_branch_row, git_branch_value) = inspector_row("Branch");
         let (git_upstream_row, git_upstream_value) = inspector_row("Upstream");
         let (git_item_row, git_item_value) = inspector_row("This item");
@@ -762,7 +924,7 @@ impl PreviewWidgets {
             &git_commit_row,
             &git_root_row,
         ] {
-            git_section.append(row);
+            git.append(row);
         }
         git_section.set_visible(false);
         info_box.append(&git_section);
@@ -776,19 +938,14 @@ impl PreviewWidgets {
 
         let work_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         work_box.add_css_class("inspector-page");
-        let work_header = inspector_page_actions();
-        let work_summary = gtk::Label::new(Some("Idle"));
-        work_summary.add_css_class("inspector-section-pill");
-        work_summary.set_valign(gtk::Align::Center);
-        work_header.append(&work_summary);
-        work_box.append(&work_header);
         let work_empty = inspector_panel_empty(
             "commander-refresh-cw-symbolic",
             "No file operations are running.",
         );
         work_box.append(&work_empty);
-        let work_list = job_view::JobListWidgets::new();
+        let work_list = job_view::JobListWidgets::new(sender.input_sender());
         let work_scroll = gtk::ScrolledWindow::builder()
+            .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
             .min_content_height(220)
@@ -837,9 +994,15 @@ impl PreviewWidgets {
             markdown_view,
             table_view,
             pdf_view,
-            content_status,
+            feedback,
+            actions,
+            marked,
+            marked_total,
+            marked_kinds,
+            permission_edit,
+            detail_caption,
             loading,
-            rendered_preview: Cell::new((u64::MAX, false, usize::MAX)),
+            rendered_preview: Cell::new((u64::MAX, false)),
             identity,
             name,
             meta,
@@ -873,7 +1036,6 @@ impl PreviewWidgets {
             git_commit_hash,
             git_commit_meta,
             git_root_value,
-            work_summary,
             work_empty,
             work_scroll,
             work_list,
@@ -895,7 +1057,7 @@ impl PreviewWidgets {
         .grab_focus();
     }
 
-    pub(super) fn render(&self, model: &AppModel, sender: &ComponentSender<AppModel>) {
+    pub(super) fn render(&self, model: &AppModel) {
         self.tab_title.set_label(model.inspector_page.title());
         self.float_toggle
             .set_tooltip_text(Some(if model.preview_floating {
@@ -929,114 +1091,96 @@ impl PreviewWidgets {
                 }
             }
         }
-        let selected_count = model.pane(model.active_pane).selection.len();
-        self.render_content(&model.preview_state, selected_count);
-        self.render_operation_list(model, sender);
+        self.actions.render(model);
+        self.permission_edit
+            .set_visible(model.preview_allows(Action::Permissions));
+        self.render_content(&model.preview_state);
+        self.render_operation_list(model);
         self.render_log(model);
-        if selected_count > 1 {
-            self.render_selection_summary(model, selected_count);
-        } else if let Some(preview) = model.preview_state.content.as_ref() {
+        let pane = model.pane(model.active_pane);
+        self.render_marks(pane);
+        let state = &model.preview_state;
+        if let Some(preview) = state.content.as_ref().filter(|_| !state.loading) {
             self.render_preview_metadata(preview, model);
-        } else if model.preview_state.loading {
-            self.identity.set_visible(true);
-            self.name.set_label(
-                model
-                    .preview_state
-                    .path
-                    .as_ref()
-                    .and_then(|path| path.file_name())
-                    .and_then(OsStr::to_str)
-                    .unwrap_or("Loading…"),
-            );
-            self.meta.set_label("Loading metadata…");
-            self.set_sections_visible(false, false, false, false);
         } else {
-            self.identity.set_visible(false);
+            self.identity.set_visible(state.path.is_some());
             self.set_sections_visible(false, false, false, false);
+            if let Some(path) = &state.path {
+                self.set_name(&model.archive_mounts.display(path));
+                self.meta.set_label(if state.loading {
+                    "Loading preview…"
+                } else {
+                    "Preview unavailable"
+                });
+            }
         }
     }
 
-    pub(super) fn render_selection_summary(&self, model: &AppModel, selected_count: usize) {
-        self.identity.set_visible(true);
-        self.name
-            .set_label(&format!("{selected_count} items selected"));
-        self.set_sections_visible(true, false, false, false);
-        let Some(summary) = model.inspector_selection.summary.as_ref() else {
-            self.meta.set_label("Calculating selection…");
-            self.path_value.set_label("—");
-            self.size_value.set_label("Calculating…");
-            self.modified_value.set_label("—");
-            self.clear_general_metadata();
-            return;
-        };
-        self.name
-            .set_label(&format!("{} items selected", summary.count));
-        let mut types = Vec::new();
-        if summary.files > 0 {
-            types.push(format!("{} file{}", summary.files, plural(summary.files)));
-        }
-        if summary.folders > 0 {
-            types.push(format!(
-                "{} folder{}",
-                summary.folders,
-                plural(summary.folders)
-            ));
-        }
-        if summary.other > 0 {
-            types.push(format!("{} other", summary.other));
-        }
-        self.meta.set_label(&types.join(" · "));
-        self.path_value.set_label(
-            &summary
-                .location
-                .as_ref()
-                .map_or_else(|| "Multiple locations".to_owned(), ToString::to_string),
+    fn set_name(&self, path: &VPath) {
+        self.name.set_label(
+            &path
+                .file_name()
+                .map_or_else(|| path.to_string(), display_name),
         );
-        let folder_bytes = model
-            .folder_measure
-            .result
-            .as_ref()
-            .map_or(0, |result| result.bytes);
-        let total = summary.known_bytes.saturating_add(folder_bytes);
-        if model.folder_measure.loading {
-            let label = if total > 0 {
-                format!("{} + calculating…", format_size(total, EntryKind::File))
-            } else {
-                "Calculating…".to_owned()
-            };
-            self.size_value.set_label(&label);
-        } else {
-            let skipped = summary.unknown_sizes
-                + model
-                    .folder_measure
-                    .result
-                    .as_ref()
-                    .map_or(0, |result| result.skipped as usize);
-            self.size_value.set_label(&if skipped == 0 {
-                format_size(total, EntryKind::File)
-            } else {
-                format!(
-                    "{} · {} not counted",
-                    format_size(total, EntryKind::File),
-                    skipped
-                )
-            });
+        self.name.set_tooltip_text(Some(&path.to_string()));
+    }
+
+    fn render_marks(&self, pane: &PaneState) {
+        let count = pane.selection.len();
+        let show = pane.selection.is_marked() || count > 1;
+        self.marked.set_visible(show);
+        if !show {
+            return;
         }
-        self.modified_value.set_label("—");
-        self.clear_general_metadata();
+        let label = if pane.selection.is_marked() {
+            "marked"
+        } else {
+            "selected"
+        };
+        self.marked_total.set_label(&format!(
+            "{count} {label} · {}",
+            pane.selection_size_label()
+        ));
+        let mut kinds = Vec::new();
+        if let Some(total) = &pane.selection_size.result {
+            let folders = total.folders.len();
+            if total.files > 0 {
+                kinds.push(format!("{} file{}", total.files, plural(total.files)));
+            }
+            if folders > 0 {
+                kinds.push(format!("{folders} folder{}", plural(folders)));
+            }
+            let other = count.saturating_sub(total.files + folders);
+            if other > 0 {
+                kinds.push(format!("{other} other"));
+            }
+            if total.skipped > 0 {
+                kinds.push(format!("{} skipped", total.skipped));
+            }
+        }
+        self.marked_kinds.set_visible(!kinds.is_empty());
+        self.marked_kinds.set_label(&kinds.join(" · "));
     }
 
     pub(super) fn render_preview_metadata(&self, preview: &Preview, model: &AppModel) {
         let display_path = model.archive_mounts.display(&preview.path);
         self.identity.set_visible(true);
         self.set_sections_visible(true, true, true, true);
-        self.name.set_label(
-            display_path
-                .file_name()
-                .and_then(OsStr::to_str)
-                .unwrap_or("Item"),
-        );
-        let type_label = preview_type_label(preview);
+        self.set_name(&display_path);
+        let mut type_label = preview_type_label(preview);
+        if preview.metadata.kind == EntryKind::File {
+            type_label.push_str(&format!(
+                " · {}",
+                format_size(preview.metadata.size, EntryKind::File)
+            ));
+        }
+        if model.pane(model.active_pane).selection.is_marked() {
+            type_label.push_str(if model.preview_state.in_selection {
+                " · Marked"
+            } else {
+                " · Not marked"
+            });
+        }
         self.meta.set_label(&type_label);
         let parent = display_path
             .parent()
@@ -1044,27 +1188,7 @@ impl PreviewWidgets {
         self.path_value.set_label(&parent);
         self.path_value
             .set_tooltip_text(Some(&display_path.to_string()));
-        self.size_value
-            .set_label(&if preview.metadata.kind == EntryKind::Directory {
-                if model.folder_measure.loading {
-                    "Calculating…".to_owned()
-                } else if let Some(result) = model.folder_measure.result.as_ref() {
-                    let suffix = if result.skipped == 0 {
-                        String::new()
-                    } else {
-                        format!(" · {} skipped", result.skipped)
-                    };
-                    format!(
-                        "{} · {} items{suffix}",
-                        format_size(result.bytes, EntryKind::File),
-                        result.items
-                    )
-                } else {
-                    "—".to_owned()
-                }
-            } else {
-                format_size(preview.metadata.size, preview.metadata.kind)
-            });
+        self.size_value.set_label(&item_size(model, preview));
         self.modified_value.set_label(
             &preview
                 .metadata
@@ -1165,14 +1289,14 @@ impl PreviewWidgets {
             }
             PreviewPayload::Pdf(document) => Some((
                 "PDF document".to_owned(),
-                format!("{} pages", document.pages.len()),
+                format!(
+                    "{} page{}",
+                    document.pages.len(),
+                    plural(document.pages.len())
+                ),
             )),
-            PreviewPayload::Text {
-                language,
-                truncated,
-                ..
-            } => Some((
-                format!("{language} text"),
+            PreviewPayload::Text { truncated, .. } => Some((
+                preview_type_label(preview),
                 if *truncated {
                     "Preview truncated".to_owned()
                 } else {
@@ -1184,19 +1308,17 @@ impl PreviewWidgets {
             }
             _ => None,
         };
+        self.detail_caption.set_label(match &preview.payload {
+            PreviewPayload::Image { .. } => "Dimensions",
+            PreviewPayload::Pdf(_) => "Length",
+            PreviewPayload::Table(_) => "Contents",
+            _ => "Preview",
+        });
         self.details_section.set_visible(details.is_some());
         if let Some((kind, detail)) = details {
             self.detail_type_value.set_label(&kind);
             self.detail_dimensions_value.set_label(&detail);
         }
-    }
-
-    pub(super) fn clear_general_metadata(&self) {
-        self.created_value.set_label("—");
-        self.accessed_value.set_label("—");
-        self.extension_value.set_label("—");
-        self.hidden_value.set_label("—");
-        self.read_only_value.set_label("—");
     }
 
     fn render_git(&self, info: &GitInfo) {
@@ -1273,8 +1395,8 @@ impl PreviewWidgets {
         self.git_section.set_visible(git);
     }
 
-    pub(super) fn render_content(&self, state: &PreviewState, selected_count: usize) {
-        let key = (state.generation, state.loading, selected_count);
+    fn render_content(&self, state: &PreviewState) {
+        let key = (state.generation, state.loading);
         if self.rendered_preview.get() == key {
             return;
         }
@@ -1285,17 +1407,12 @@ impl PreviewWidgets {
         self.content_stack.set_height_request(220);
         self.table_view.clear();
         self.pdf_view.clear();
-        if selected_count > 1 {
-            self.content_stack.set_visible_child_name("multi");
-            return;
-        }
         if state.loading {
             self.loading.show(&self.content_stack);
             return;
         }
         if let Some(error) = &state.error {
-            notifications::error(error);
-            self.content_status.set_label("");
+            self.feedback.error(error, true);
             self.content_stack.set_visible_child_name("status");
             return;
         }
@@ -1330,14 +1447,12 @@ impl PreviewWidgets {
                 height,
             } => {
                 let Ok(width_i32) = i32::try_from(*width) else {
-                    notifications::error("Image is too wide to preview");
-                    self.content_status.set_label("");
+                    self.feedback.error("Image is too wide to preview", false);
                     self.content_stack.set_visible_child_name("status");
                     return;
                 };
                 let Ok(height_i32) = i32::try_from(*height) else {
-                    notifications::error("Image is too tall to preview");
-                    self.content_status.set_label("");
+                    self.feedback.error("Image is too tall to preview", false);
                     self.content_stack.set_visible_child_name("status");
                     return;
                 };
@@ -1385,12 +1500,9 @@ impl PreviewWidgets {
                 self.content_stack.set_visible_child_name("media");
             }
             PreviewPayload::Unsupported => {
-                crate::icons::set_file_icon(
-                    &self.icon,
-                    preview.metadata.kind,
-                    preview.path.file_name().unwrap_or_default(),
-                );
-                self.content_stack.set_visible_child_name("icon");
+                // Open With is already in the item's action bar.
+                self.feedback.unsupported(preview, false);
+                self.content_stack.set_visible_child_name("status");
             }
         }
     }
@@ -1446,28 +1558,10 @@ impl PreviewWidgets {
         }
     }
 
-    pub(super) fn render_operation_list(
-        &self,
-        model: &AppModel,
-        sender: &ComponentSender<AppModel>,
-    ) {
-        let active_count = model
-            .operations
-            .values()
-            .filter(|operation| operation.is_active())
-            .count();
-        self.work_summary
-            .set_label(&if model.operations.is_empty() {
-                "Idle".to_owned()
-            } else if active_count > 0 {
-                format!("{active_count} active")
-            } else {
-                "Recent".to_owned()
-            });
+    fn render_operation_list(&self, model: &AppModel) {
         self.work_empty.set_visible(model.operations.is_empty());
         self.work_scroll.set_visible(!model.operations.is_empty());
-        self.work_list
-            .render(&model.operations, sender.input_sender());
+        self.work_list.render(&model.operations);
     }
 }
 
@@ -1487,14 +1581,59 @@ pub(super) fn inspector_row(name: &str) -> (gtk::Box, gtk::Label) {
     (row, value)
 }
 
-pub(super) fn inspector_section(title: &str) -> gtk::Box {
-    let section = gtk::Box::new(gtk::Orientation::Vertical, 0);
+fn inspector_section(title: &str, expanded: bool) -> (gtk::Expander, gtk::Box) {
+    let section = gtk::Expander::new(None);
     section.add_css_class("inspector-section");
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    header.add_css_class("inspector-section-header");
     let title = gtk::Label::new(Some(title));
     title.add_css_class("section-title");
+    title.set_hexpand(true);
     title.set_xalign(0.0);
-    section.append(&title);
-    section
+    header.append(&title);
+    section.set_label_widget(Some(&header));
+    section.set_expanded(expanded);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    body.add_css_class("inspector-fields");
+    section.set_child(Some(&body));
+    (section, body)
+}
+
+fn item_size(model: &AppModel, preview: &Preview) -> String {
+    if !preview.metadata.kind.is_directory() {
+        return format_size(preview.metadata.size, preview.metadata.kind);
+    }
+    if !model.workflow.inspector_folder_sizes {
+        return "—".to_owned();
+    }
+    let measure = if model.preview_state.in_selection {
+        &model.pane(model.active_pane).selection_size
+    } else {
+        &model.folder_measure
+    };
+    if measure.loading {
+        return "Calculating…".to_owned();
+    }
+    let Some(total) = measure
+        .result
+        .as_ref()
+        .and_then(|r| r.folders.get(&preview.path))
+    else {
+        return "Size unavailable".to_owned();
+    };
+    if total.skipped > 0 && total.items == 0 {
+        return "Size unavailable".to_owned();
+    }
+    let mut label = format!(
+        "{} · {} item{}",
+        format_size(total.bytes, EntryKind::File),
+        total.items,
+        if total.items == 1 { "" } else { "s" }
+    );
+    if total.skipped > 0 {
+        label.push_str(&format!(" · {} skipped", total.skipped));
+    }
+    label
 }
 
 pub(super) fn inspector_page_actions() -> gtk::Box {
@@ -1530,50 +1669,87 @@ pub(super) fn inspector_panel_empty(icon_name: &str, message: &str) -> gtk::Box 
 
 pub(super) fn measure_folder_paths(
     vfs: &dyn Vfs,
-    paths: &[VPath],
+    mut pending: BTreeSet<VPath>,
     cancel: &CancelToken,
 ) -> Result<FolderMeasureResult, String> {
+    enum Visit {
+        Entry(VPath),
+        Finish(VPath, FolderSubtotal),
+    }
     let mut result = FolderMeasureResult::default();
-    let mut stack = paths.to_vec();
     let mut visited = HashSet::new();
-    while let Some(path) = stack.pop() {
-        cancel
-            .check()
-            .map_err(|_| "Folder size calculation cancelled".to_owned())?;
-        let Ok(metadata) = vfs.stat(&path, false) else {
-            result.skipped = result.skipped.saturating_add(1);
-            continue;
-        };
-        if metadata.kind != EntryKind::Directory {
-            result.bytes = result.bytes.saturating_add(metadata.size);
-            result.items = result.items.saturating_add(1);
-            continue;
-        }
-        // Avoid directory cycles while summing logical file sizes: two hard links
-        // are two selected entries, and each contributes its displayed size.
-        if let Some(identity) = metadata.identity
-            && !visited.insert(identity)
-        {
-            continue;
-        }
-        let Ok(entries) = vfs.read_dir(&path, cancel) else {
-            result.skipped = result.skipped.saturating_add(1);
-            continue;
-        };
-        for entry in entries {
+    let mut stack = Vec::new();
+    // Parents sort before their descendants. A mark encountered inside a
+    // selected folder gets its own subtotal without adding its bytes twice.
+    while let Some(root) = pending.pop_first() {
+        stack.push(Visit::Entry(root.clone()));
+        while let Some(visit) = stack.pop() {
             cancel
                 .check()
                 .map_err(|_| "Folder size calculation cancelled".to_owned())?;
-            match entry {
-                Ok(entry) => {
-                    let child = path.join_name(entry.name());
-                    if entry.kind() == EntryKind::Directory {
-                        result.items = result.items.saturating_add(1);
-                    }
-                    // stat(false) measures links themselves without following them.
-                    stack.push(child);
+            let path = match visit {
+                Visit::Entry(path) => path,
+                Visit::Finish(folder, start) => {
+                    result.folders.insert(
+                        folder,
+                        FolderSubtotal {
+                            bytes: result.bytes - start.bytes,
+                            items: result.items - start.items,
+                            skipped: result.skipped - start.skipped,
+                        },
+                    );
+                    continue;
                 }
-                Err(_) => result.skipped = result.skipped.saturating_add(1),
+            };
+            let selected = path == root || pending.remove(&path);
+            let Ok(metadata) = vfs.stat(&path, false) else {
+                result.skipped = result.skipped.saturating_add(1);
+                continue;
+            };
+            if selected && metadata.kind == EntryKind::File {
+                result.files += 1;
+            }
+            if metadata.kind != EntryKind::Directory {
+                result.bytes = result.bytes.saturating_add(metadata.size);
+                result.items = result.items.saturating_add(1);
+                continue;
+            }
+            if selected {
+                stack.push(Visit::Finish(
+                    path.clone(),
+                    FolderSubtotal {
+                        bytes: result.bytes,
+                        items: result.items,
+                        skipped: result.skipped,
+                    },
+                ));
+            }
+            // Avoid directory cycles while summing logical file sizes: two hard links
+            // are two selected entries, and each contributes its displayed size.
+            if let Some(identity) = metadata.identity
+                && !visited.insert(identity)
+            {
+                continue;
+            }
+            let Ok(entries) = vfs.read_dir(&path, cancel) else {
+                result.skipped = result.skipped.saturating_add(1);
+                continue;
+            };
+            for entry in entries {
+                cancel
+                    .check()
+                    .map_err(|_| "Folder size calculation cancelled".to_owned())?;
+                match entry {
+                    Ok(entry) => {
+                        let child = path.join_name(entry.name());
+                        if entry.kind() == EntryKind::Directory {
+                            result.items = result.items.saturating_add(1);
+                        }
+                        // stat(false) measures links themselves without following them.
+                        stack.push(Visit::Entry(child));
+                    }
+                    Err(_) => result.skipped = result.skipped.saturating_add(1),
+                }
             }
         }
     }
@@ -1873,7 +2049,7 @@ mod tests {
 
         let result = measure_folder_paths(
             &LocalFs,
-            &[VPath::from(temporary.path())],
+            BTreeSet::from([VPath::from(temporary.path())]),
             &CancelToken::new(),
         )
         .expect("folder measurement");
@@ -1881,6 +2057,20 @@ mod tests {
         assert_eq!(result.bytes, 10);
         assert_eq!(result.items, 3);
         assert_eq!(result.skipped, 0);
+        let parent = VPath::from(temporary.path());
+        let child = VPath::from(temporary.path().join("nested"));
+        let file = VPath::from(temporary.path().join("nested/two"));
+        let overlapping = measure_folder_paths(
+            &LocalFs,
+            BTreeSet::from([parent.clone(), child.clone(), file]),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(overlapping.bytes, 10);
+        assert_eq!(overlapping.files, 1);
+        assert_eq!(overlapping.folders[&parent].bytes, 10);
+        assert_eq!(overlapping.folders[&child].bytes, 6);
+        assert_eq!(overlapping.folders[&child].items, 1);
     }
 }
 

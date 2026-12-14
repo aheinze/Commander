@@ -106,6 +106,20 @@ impl Screen {
         (size.rows, size.cols)
     }
 
+    /// Retained rows above the live screen, independent of the viewport.
+    #[must_use]
+    pub fn history_len(&self) -> usize {
+        self.grid().history_len()
+    }
+
+    /// All retained rows followed by the live screen, oldest first. The flag
+    /// indicates a soft wrap into the next row. Reading never moves the viewport.
+    pub fn history_rows(&self) -> impl Iterator<Item = (&[crate::Cell], bool)> {
+        self.grid()
+            .history_rows()
+            .map(|row| (row.cells.as_slice(), row.wrapped()))
+    }
+
     /// Scrolls to the given position in the scrollback.
     ///
     /// This position indicates the offset from the top of the screen, and

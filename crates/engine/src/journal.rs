@@ -18,6 +18,9 @@ pub struct BackupRecord {
     pub original: VPath,
     pub backup: VPath,
     pub metadata: Metadata,
+    /// Proof of the original descendants, absent in older journals.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory_fingerprint: Option<String>,
 }
 
 /// A byte-verified archive replacement and the durable original needed to reverse it.

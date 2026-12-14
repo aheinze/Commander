@@ -92,10 +92,11 @@ mod tests {
     fn pending_history_is_preserved_for_review_instead_of_replayed() {
         let fixture = tempfile::tempdir().unwrap();
         let file = fixture.path().join("history.json");
-        let entry = HistoryEntry::Rename {
+        let entry = HistoryEntry::Rename(Box::new(crate::app::RenameRecord {
+            metadata: None,
             from: VPath::from("/before"),
             to: VPath::from("/after"),
-        };
+        }));
         let history = HistoryState {
             undo: Vec::new(),
             redo: Vec::new(),

@@ -79,6 +79,7 @@ fn gtk_pdf_scrolls_navigates_zooms_and_switches_documents() {
         inspector.scroll.width() < 400,
         "toolbar must not widen the inspector"
     );
+    assert!(app.widgets().preview.panel.width() <= app.model().preview_width);
     snapshot(app.widget(), "pdf-inspector-dark");
     inspector.scroll.vadjustment().set_value(600.0);
     wait_until(|| inspector.document.borrow().as_ref().unwrap().current > 0);

@@ -3,6 +3,11 @@
 use super::*;
 
 mod collapse;
+pub(super) mod favorites;
+mod locations;
+pub(super) use locations::{
+    Connection, device_button, recent_button, recent_labels, remote_button,
+};
 pub(super) mod menus;
 pub(super) use collapse::{CollapsibleGroup, favorite_group_key};
 
@@ -29,10 +34,11 @@ pub(super) fn build_sidebar(
     revealer.set_transition_type(gtk::RevealerTransitionType::SlideRight);
     revealer.set_hexpand(false);
     revealer.set_vexpand(true);
+    // Keep the minimum stable while the revealer animates inside the paned.
+    revealer.set_width_request(SIDEBAR_MIN_WIDTH);
     let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 4);
     sidebar.add_css_class("sidebar-surface");
     sidebar.set_hexpand(false);
-    sidebar.set_width_request(SIDEBAR_WIDTH);
 
     let window_region = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     window_region.add_css_class("sidebar-window-region");
@@ -41,7 +47,7 @@ pub(super) fn build_sidebar(
     window_handle.set_child(Some(&window_region));
     sidebar.append(&window_handle);
 
-    let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let body = gtk::Box::new(gtk::Orientation::Vertical, 1);
     body.add_css_class("sidebar-scroll-content");
 
     let mut places = Vec::new();
@@ -128,42 +134,6 @@ pub(super) fn build_sidebar(
         place_group.content.append(&button);
     }
 
-    if let Some(trash_dir) = crate::features::trash::trash_files_dir() {
-        let trash_button = sidebar_button("Trash", "commander-trash-symbolic");
-        trash_button.set_tooltip_text(Some("Browse, restore, or empty trashed files"));
-        {
-            let input = sender.input_sender().clone();
-            trash_button.connect_clicked(move |_| {
-                let _ = input.send(AppMsg::OpenTrash);
-            });
-        }
-        {
-            let (menu, actions) = menus::new(&trash_button, "Trash");
-            let input = sender.input_sender();
-            menus::message(
-                &menu,
-                &actions,
-                "Open Trash",
-                "commander-trash-symbolic",
-                input,
-                || AppMsg::OpenTrash,
-            );
-            menus::separator(&actions);
-            let empty = menus::message(
-                &menu,
-                &actions,
-                "Empty Trash…",
-                "commander-x-symbolic",
-                input,
-                || AppMsg::ConfirmEmptyTrash,
-            );
-            empty.add_css_class("destructive-action");
-            menus::install(&trash_button, &menu);
-        }
-        places.push((trash_dir, trash_button.clone()));
-        place_group.content.append(&trash_button);
-    }
-
     let focus_target = place_group.toggle.clone().upcast();
     groups.push(place_group);
     let favorite_group = sidebar_section(
@@ -178,24 +148,6 @@ pub(super) fn build_sidebar(
         sender,
     );
     let bookmarks = favorite_group.content.clone();
-    let favorite_drop = gtk::DropTarget::new(String::static_type(), gdk::DragAction::MOVE);
-    {
-        let input = sender.input_sender().clone();
-        favorite_drop.connect_drop(move |_, value, _, _| {
-            let Ok(value) = value.get::<String>() else {
-                return false;
-            };
-            let Some(index) = value
-                .strip_prefix("favorite-index:")
-                .and_then(|index| index.parse::<usize>().ok())
-            else {
-                return false;
-            };
-            let _ = input.send(AppMsg::MoveBookmarkToEnd(index));
-            true
-        });
-    }
-    bookmarks.add_controller(favorite_drop);
     favorite_group.append_to(&body);
     groups.push(favorite_group);
 
@@ -255,7 +207,9 @@ pub(super) fn build_sidebar(
         let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         dot.add_css_class("sidebar-tag-dot");
         dot.add_css_class(&format!("tag-swatch-{color}"));
-        dot.set_size_request(14, 14);
+        dot.set_size_request(10, 10);
+        dot.set_margin_start(3);
+        dot.set_margin_end(3);
         dot.set_halign(gtk::Align::Center);
         dot.set_valign(gtk::Align::Center);
         let text = gtk::Label::new(Some(label));
@@ -313,23 +267,38 @@ pub(super) fn build_sidebar(
     // need scrolling to reach.
     let pinned = gtk::Box::new(gtk::Orientation::Vertical, 0);
     pinned.add_css_class("sidebar-pinned");
-    let trash_destination = local_trash_path();
     let trash = sidebar_button("Trash", "commander-trash-symbolic");
-    trash.set_tooltip_text(Some("Open the local trash contents"));
-    menus::location(
-        &trash,
-        "Trash",
-        &trash_destination,
-        false,
-        sender.input_sender(),
-    );
-    places.push((trash_destination.clone(), trash.clone()));
-    {
-        let input = sender.input_sender().clone();
-        trash.connect_clicked(move |_| {
-            let _ = input.send(AppMsg::NavigateActive(local_trash_path()));
-        });
+    trash.set_tooltip_text(Some("Browse, restore, or empty trashed files"));
+    let input = sender.input_sender();
+    let (menu, actions) = menus::new(&trash, "Trash");
+    if let Some(path) = crate::features::trash::trash_files_dir() {
+        menus::location_actions(&menu, &actions, &path, false, input);
+        places.push((path, trash.clone()));
+    } else {
+        menus::message(
+            &menu,
+            &actions,
+            "Open Trash",
+            "commander-trash-symbolic",
+            input,
+            || AppMsg::OpenTrash,
+        );
     }
+    menus::separator(&actions);
+    let empty = menus::message(
+        &menu,
+        &actions,
+        "Empty Trash…",
+        "commander-x-symbolic",
+        input,
+        || AppMsg::ConfirmEmptyTrash,
+    );
+    empty.add_css_class("destructive-action");
+    menus::install(&trash, &menu);
+    let input = input.clone();
+    trash.connect_clicked(move |_| {
+        let _ = input.send(AppMsg::OpenTrash);
+    });
     pinned.append(&trash);
     sidebar.append(&pinned);
 
@@ -372,6 +341,10 @@ pub(super) fn sidebar_section(
 }
 
 pub(super) fn sidebar_button(label: &str, icon: &str) -> gtk::Button {
+    location_button(label, icon, None)
+}
+
+fn location_button(label: &str, icon: &str, detail: Option<&gtk::Widget>) -> gtk::Button {
     let accessible_label = label.to_owned();
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 9);
     let image = gtk::Image::from_icon_name(icon);
@@ -383,8 +356,19 @@ pub(super) fn sidebar_button(label: &str, icon: &str) -> gtk::Button {
     label.set_max_width_chars(SIDEBAR_LABEL_WIDTH_CHARS);
     label.set_single_line_mode(true);
     content.append(&image);
-    content.append(&label);
+    if let Some(detail) = detail {
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        column.set_hexpand(true);
+        column.append(&label);
+        column.append(detail);
+        content.append(&column);
+    } else {
+        content.append(&label);
+    }
     let button = gtk::Button::new();
+    if detail.is_some() {
+        button.add_css_class("sidebar-row-detailed");
+    }
     button.add_css_class("flat");
     button.add_css_class("sidebar-row");
     button.set_halign(gtk::Align::Fill);

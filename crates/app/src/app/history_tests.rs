@@ -9,10 +9,11 @@ use relm4::ComponentController;
 fn gtk_history_drops_unredoable_entries_and_discards_evicted_backups() {
     let fixture = tempfile::tempdir().unwrap();
     let app = launch(fixture.path());
-    let rename = HistoryEntry::Rename {
+    let rename = HistoryEntry::Rename(Box::new(crate::app::RenameRecord {
+        metadata: None,
         from: VPath::from(fixture.path().join("before")),
         to: VPath::from(fixture.path().join("after")),
-    };
+    }));
     let finish = |result: fileops::Reversal| {
         app.state().get_mut().model.history_busy = true;
         app.emit(AppMsg::HistoryFinished {

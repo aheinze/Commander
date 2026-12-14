@@ -304,7 +304,7 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     let remember = toggle(
         &history_card,
         "Remember recent locations",
-        "Turning this off also clears the existing recent-location list when you apply.",
+        "Also remembers search queries and filters. Turning this off clears both histories when you apply.",
         initial.workflow.remember_recent,
         {
             let draft = draft.clone();
@@ -317,7 +317,7 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     row(
         &history_card,
         "Recent-location limit",
-        "Keep between 5 and 100 locations.",
+        "Keep 5 to 100 entries in each history.",
         &limit,
     );
     limit.connect_value_changed({
@@ -331,7 +331,7 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     let clear = action(
         &history_card,
         "Clear recent locations",
-        "Bookmarks, saved workspaces, and undo history are kept.",
+        "Also clears recent searches. Named searches and bookmarks are kept.",
         "Clear…",
     );
     clear.connect_clicked({
@@ -344,7 +344,7 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     });
     card_note(
         &privacy,
-        "This controls the Recent list only. Tabs, per-folder view state, and file-operation recovery records are stored separately.",
+        "Tabs, per-folder view state, and file-operation recovery records are stored separately.",
     );
 
     let about = page(&stack, "about", "", "");

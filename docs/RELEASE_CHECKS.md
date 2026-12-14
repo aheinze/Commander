@@ -92,13 +92,16 @@ with Copy preserving the full diagnostic. The inline status retains the result
 count and search progress. An inaccessible root or invalid query produces an
 error toast instead of reporting an empty successful search.
 
-Results are sorted and capped at 10,000 with an explicit limit toast. All returned
-matches remain accessible through a virtualized list. Type, extension, size, and
-date filters run before content reads. Content scans default to 8 MiB per file and
-allow up to 64 MiB; larger files and binary files are not scanned. Symbolic-link
-entries can be included, but linked directories are not traversed. Stop and dialog
-closure invalidate late completions. Content reads check cancellation between
-128 KiB chunks; a filesystem call already blocked in the OS must return first.
+New searches append batches as they arrive. Completion sorts by path and
+retains selections. Repeat a search with the Wildcards chip and check that
+enabling Contents or Regex turns off Wildcards. Results are capped at 10,000
+with an explicit limit toast. All matches remain accessible through a virtualized
+list. Type, extension, size, and date filters run before content reads.
+Content scans default to 8 MiB per file and allow up to 64 MiB. Larger files
+and binary files are skipped. Symbolic-link entries can be included, but linked
+directories are never traversed. Stop and dialog closure invalidate late batches
+and completions. Content reads check cancellation at least every 128 KiB.
+A filesystem call already blocked in the OS must return first.
 
 ## Sidebar group regressions
 
@@ -129,9 +132,16 @@ must remain available. Keep the affected native workflow tests in the release ga
 
 Run Compare directories from the command palette with the two pane folders open.
 Choose the source direction, optionally compare file contents with SHA-256, and
-review the complete action list before applying it. The list is virtualized rather
-than truncated. Update preserves destination-only items; Mirror lists them as
-Move to Trash. File/folder type conflicts and unsupported entries block the plan.
+review the complete action list before applying it. Update keeps destination-only
+items. Mirror offers to move them to Trash. Checked type conflicts and unsupported
+entries block Apply. Uncheck them and verify that unrelated changes can proceed.
+
+Run `python3 scripts/test-native.py --backend wayland --filter gtk_compare`.
+Check that folder selection updates its children and space totals, that changing
+filters preserves checked changes, and that **Clear all** also clears hidden rows.
+Open a side-by-side comparison, close it, and verify the selection is intact.
+Save and reload a profile from another folder pair. Check that the saved paths
+and rules return and no files change before Apply.
 
 Metadata comparison uses file sizes and modification times. Content comparison
 also detects different bytes with identical sizes and timestamps. Directories are
@@ -142,8 +152,9 @@ Apply rechecks the reviewed snapshot before making changes and checks each targe
 again before its operation. Identical/nested roots and redirected parent symlinks
 are rejected. Copies use staged writes, content verification, durable writes, and
 retained replacement backups through the operation engine. Mirror removals run
-after copies and recheck directory contents before moving them to Trash. Internal
-recovery files are excluded; a folder containing one cannot be removed by Mirror.
+after copies and recheck directory contents before moving them to Trash. Confirm
+that a nested excluded or unchecked file survives while selected siblings move to
+Trash, in both directions. Internal recovery files also prevent whole-folder removal.
 
 A sync is not a transaction across the whole tree. On failure or cancellation,
 already completed actions remain applied and the status reports how many finished.

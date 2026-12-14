@@ -36,6 +36,7 @@ fn gtk_sidebar_context_menus_cover_entries_and_target_the_clicked_folder() {
             vertical_split: None,
             split_position: None,
             sidebar_visible: None,
+            sidebar_width: None,
             preview_visible: None,
             preview_width: None,
         }],
@@ -205,6 +206,30 @@ fn gtk_sidebar_context_menus_cover_entries_and_target_the_clicked_folder() {
     );
     app.emit(AppMsg::ClearRecent);
     wait_until(|| app.model().recent.is_empty());
+    let trash = app.widgets().sidebar_places.last().unwrap().1.clone();
+    let menu = open(trash.upcast_ref(), true);
+    for label in [
+        "Open Trash",
+        "Open in new tab",
+        "Open in other pane",
+        "Open in terminal",
+        "Copy path",
+    ] {
+        item(&menu, label);
+    }
+    let empty = item(&menu, "Empty Trash…");
+    assert!(empty.has_css_class("destructive-action"));
+    snapshot(&menu, "trash-menu-light");
+    empty.emit_clicked();
+    wait_until(|| app.widget().visible_dialog().is_some());
+    let dialog = app.widget().visible_dialog().unwrap();
+    assert!(descendants(dialog.upcast_ref()).iter().any(|child| {
+        child
+            .downcast_ref::<gtk::Label>()
+            .is_some_and(|label| label.text() == "Empty Trash?")
+    }));
+    dialog.close();
+    wait_until(|| app.widget().visible_dialog().is_none());
     app.widget().destroy();
 }
 

@@ -19,7 +19,11 @@ pub(super) struct TerminalTabs {
     next: gtk::Button,
     #[cfg(test)]
     new: gtk::Button,
+    pub(super) find: gtk::Button,
     close_all: gtk::Button,
+    follow: gtk::CheckButton,
+    insert: gtk::Button,
+    syncing: Rc<Cell<bool>>,
     rows: RefCell<BTreeMap<u64, TerminalTab>>,
     active: Rc<RefCell<Option<glib::WeakRef<gtk::Box>>>>,
     rendered_active: Cell<Option<u64>>,
@@ -35,7 +39,7 @@ fn reveal_tab(tabs: &gtk::Box, scroll: &gtk::ScrolledWindow, tab: &gtk::Box) {
 }
 
 impl TerminalTabs {
-    pub(super) fn new(input: &relm4::Sender<AppMsg>) -> Self {
+    pub(super) fn new(input: &relm4::Sender<AppMsg>, surface: &gtk::DrawingArea) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         root.add_css_class("terminal-header");
         let tabs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -155,6 +159,42 @@ impl TerminalTabs {
         menu.add_css_class("terminal-menu");
         let (popover, menu_actions) = context_menu::context_action_menu();
         popover.add_css_class("compact-context-menu");
+        let follow = gtk::CheckButton::with_label("Follow shell folder in active pane");
+        follow.set_tooltip_text(Some(
+            "Keep the active file pane in sync with this local shell",
+        ));
+        let syncing = Rc::new(Cell::new(false));
+        {
+            let input = input.clone();
+            let syncing = Rc::clone(&syncing);
+            follow.connect_toggled(move |check| {
+                if !syncing.get() {
+                    let _ = input.send(AppMsg::TerminalFollow(check.is_active()));
+                }
+            });
+        }
+        let insert = context_menu_item_button(
+            "Insert cd to active folder",
+            "commander-folder-symbolic",
+            None,
+        );
+        {
+            let input = input.clone();
+            let menu = popover.downgrade();
+            let surface = surface.downgrade();
+            insert.connect_clicked(move |_| {
+                if let Some(menu) = menu.upgrade() {
+                    menu.popdown();
+                }
+                if let Some(surface) = surface.upgrade() {
+                    surface.grab_focus();
+                }
+                let _ = input.send(AppMsg::TerminalInsertFolder);
+            });
+        }
+        menu_actions.append(&follow);
+        menu_actions.append(&insert);
+        menu_actions.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let close_all =
             context_menu_item_button("Close all terminals", "commander-x-symbolic", None);
         close_all.add_css_class("destructive-action");
@@ -183,6 +223,13 @@ impl TerminalTabs {
                 let _ = input.send(AppMsg::CloseAllTerminals);
             });
         }
+        let find = icon_button(
+            "commander-search-symbolic",
+            "Find in terminal · Ctrl+Shift+F",
+        );
+        find.add_css_class("terminal-action");
+        find.add_css_class("flat");
+        actions.append(&find);
         actions.append(&new);
         actions.append(&menu);
         actions.append(&hide);
@@ -198,6 +245,10 @@ impl TerminalTabs {
             #[cfg(test)]
             new,
             close_all,
+            find,
+            follow,
+            insert,
+            syncing,
             rows: RefCell::new(BTreeMap::new()),
             active,
             rendered_active: Cell::new(None),
@@ -211,7 +262,18 @@ impl TerminalTabs {
         input: &relm4::Sender<AppMsg>,
         surface: &gtk::DrawingArea,
     ) {
+        self.find.set_sensitive(active.is_some());
         self.close_all.set_sensitive(!states.is_empty());
+        let local = states
+            .iter()
+            .find(|t| Some(t.id) == active && t.local_cwd.is_some() && t.session.is_some());
+        self.syncing.set(true);
+        self.follow
+            .set_active(local.is_some_and(|t| t.follow_shell));
+        self.follow
+            .set_sensitive(cfg!(target_os = "linux") && local.is_some());
+        self.insert.set_sensitive(local.is_some());
+        self.syncing.set(false);
         let mut rows = self.rows.borrow_mut();
         rows.retain(|id, row| {
             let keep = states.iter().any(|tab| tab.id == *id);
@@ -304,7 +366,7 @@ impl TerminalTabs {
             row.status.set_label(status);
             row.status.set_visible(!status.is_empty());
             row.select.set_tooltip_text(Some(&format!(
-                "{title}\nStarted in {}{}",
+                "{title}\nFolder: {}{}",
                 state.cwd,
                 if status.is_empty() {
                     String::new()
@@ -377,6 +439,116 @@ mod tests {
             }
             thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    #[ignore = "requires an isolated GTK session; run in the native suite"]
+    fn gtk_terminal_follow_drop_find_and_reveal() {
+        let fixture = tempfile::tempdir().unwrap();
+        let folder = fixture.path().join("two words");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("result.txt");
+        std::fs::write(&file, "example").unwrap();
+        let app = crate::app::ux_tests::launch(fixture.path());
+        app.emit(AppMsg::NewTerminal);
+        wait_until(|| {
+            app.model()
+                .terminal_tabs
+                .first()
+                .is_some_and(|tab| tab.session.is_some())
+        });
+        let id = app.model().active_terminal.unwrap();
+        app.widgets().terminal.tabs.follow.set_active(true);
+        wait_until(|| app.model().terminal_tabs[0].follow_shell);
+        app.emit(AppMsg::TerminalInput(b"cd ".to_vec()));
+        let surface = app.widgets().terminal.surface.clone();
+        let controllers = surface.observe_controllers();
+        let drop = (0..controllers.n_items())
+            .find_map(|index| controllers.item(index).and_downcast::<gtk::DropTarget>())
+            .unwrap();
+        let files = gdk::FileList::from_array(&[gio::File::for_path(&folder)]);
+        assert!(
+            drop.emit_by_name::<bool>("drop", &[&glib::BoxedValue(files.to_value()), &0.0, &0.0])
+        );
+        drain_frames();
+        assert_eq!(
+            app.model().pane(PaneId::Left).current_directory().as_path(),
+            fixture.path()
+        );
+        app.emit(AppMsg::TerminalInput(b"\r".to_vec()));
+        wait_until(|| app.model().pane(PaneId::Left).current_directory().as_path() == folder);
+        assert!(app.widgets().terminal.surface.is_focus());
+        app.emit(AppMsg::TerminalPath(id, "result.txt".into()));
+        wait_until(|| {
+            app.model().focused_path(PaneId::Left).as_ref() == Some(&VPath::from(file.as_path()))
+        });
+        app.emit(AppMsg::TerminalInput(
+            b"printf 'scroll-target\\n'; seq 1 80\r".to_vec(),
+        ));
+        wait_until(|| {
+            app.model().terminal_tabs[0]
+                .screen
+                .borrow()
+                .parser
+                .screen()
+                .history_len()
+                > 40
+        });
+        let keys = (0..controllers.n_items())
+            .find_map(|index| {
+                controllers
+                    .item(index)
+                    .and_downcast::<gtk::EventControllerKey>()
+            })
+            .unwrap();
+        let modifiers = gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK;
+        assert!(keys.emit_by_name::<bool>("key-pressed", &[&gdk::Key::F, &0_u32, &modifiers]));
+        assert!(app.widgets().terminal.find.root.is_visible());
+        app.widgets().terminal.find.entry.set_text("scroll-target");
+        wait_until(|| {
+            app.model().terminal_tabs[0]
+                .screen
+                .borrow()
+                .parser
+                .screen()
+                .scrollback()
+                > 0
+        });
+        app.emit(AppMsg::NewTerminal);
+        wait_until(|| app.model().terminal_tabs.len() == 2);
+        assert!(!app.widgets().terminal.find.root.is_visible());
+        assert!(!app.widgets().terminal.tabs.follow.is_active());
+        wait_until(|| app.model().terminal_tabs[1].session.is_some());
+        app.emit(AppMsg::NavigateExact(PaneId::Left, fixture.path().into()));
+        wait_until(|| {
+            app.model().pane(PaneId::Left).current_directory().as_path() == fixture.path()
+        });
+        app.widgets().terminal.tabs.insert.emit_clicked();
+        drain_frames();
+        assert_eq!(
+            app.model().terminal_tabs[1]
+                .local_cwd
+                .as_ref()
+                .unwrap()
+                .as_path(),
+            folder
+        );
+        assert!(surface.is_focus());
+        app.emit(AppMsg::TerminalInput(b"\r".to_vec()));
+        wait_until(|| {
+            app.model().terminal_tabs[1]
+                .local_cwd
+                .as_ref()
+                .unwrap()
+                .as_path()
+                == fixture.path()
+        });
+        app.emit(AppMsg::SelectTerminal(id));
+        wait_until(|| app.model().pane(PaneId::Left).current_directory().as_path() == folder);
+        app.emit(AppMsg::CloseAllTerminals);
+        wait_until(|| app.model().terminal_tabs.is_empty());
+        app.widget().close();
     }
 
     fn assert_visible(strip: &TerminalTabs, id: u64) {

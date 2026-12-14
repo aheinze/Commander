@@ -10,7 +10,7 @@ use crate::{
     scan_sources,
 };
 
-/// Moves sources with O(1) rename when possible and verified copy-delete otherwise.
+/// Moves sources by rename when possible and verified copy-delete otherwise.
 ///
 /// # Errors
 ///
@@ -157,7 +157,20 @@ pub fn move_paths(
             });
             continue;
         }
+        // A directory rename commits one transfer record. Retain a proof of
+        // its descendants for undo and reuse the scan for a cross-device copy.
+        let mut directory_plan = None;
         if target_metadata.is_none() {
+            if source_metadata.kind == EntryKind::Directory {
+                directory_plan = Some(scan_sources(
+                    vfs,
+                    std::slice::from_ref(source),
+                    scan_options,
+                    control,
+                    |_| {},
+                )?);
+            }
+            control.checkpoint()?;
             let intent = match control.intent("move", Some(source), target) {
                 Ok(intent) => intent,
                 Err(error) => {
@@ -174,7 +187,9 @@ pub fn move_paths(
                         metadata: source_metadata.clone(),
                         created: true,
                         source_removed: true,
-                        fingerprint: None,
+                        fingerprint: directory_plan
+                            .as_ref()
+                            .and_then(crate::ScanPlan::directory_fingerprint),
                     });
                     if let Err(error) = control.applied(intent) {
                         outcome.errors.push(error);
@@ -205,13 +220,16 @@ pub fn move_paths(
                 }
             }
         }
-        let mut plan = scan_sources(
-            vfs,
-            std::slice::from_ref(source),
-            scan_options,
-            control,
-            |_| {},
-        )?;
+        let mut plan = match directory_plan {
+            Some(plan) => plan,
+            None => scan_sources(
+                vfs,
+                std::slice::from_ref(source),
+                scan_options,
+                control,
+                |_| {},
+            )?,
+        };
         let Some(name) = target.file_name() else {
             continue;
         };
@@ -408,6 +426,9 @@ pub fn delete_permanently(
 }
 
 fn trash_one(vfs: &dyn Vfs, source: &VPath, control: &JobControl) -> Result<TrashRecord, JobError> {
+    let metadata = vfs
+        .stat(source, false)
+        .map_err(|error| JobError::from_vfs(source.clone(), "inspect trash source", &error))?;
     let location = vfs
         .prepare_trash(source)
         .map_err(|error| JobError::from_vfs(source.clone(), "prepare trash", &error))?;
@@ -455,6 +476,7 @@ fn trash_one(vfs: &dyn Vfs, source: &VPath, control: &JobControl) -> Result<Tras
         trashed,
         info,
         info_contents: contents,
+        metadata: Some(metadata),
     })
 }
 

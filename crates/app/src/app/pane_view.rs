@@ -1,8 +1,57 @@
 //! The file view: list, grid, and Miller-column widgets, their factories, and drag and drop.
 
+mod placeholder;
+mod selection_review;
+use placeholder::Placeholder;
+mod sort_menu;
+
 use super::context_menu::{CONTEXT_SPECIAL_KINDS, context_target_at};
 use super::shortcuts::widget_has_ancestor_css_class;
 use super::*;
+
+// Pango ranges are byte offsets in the displayed UTF-8 string. Keep the
+// underlying name intact for accessibility, including literal markup characters.
+fn set_file_name(label: &gtk::Label, name: &str, kind: EntryKind) {
+    label.set_label(name);
+    let extension = name
+        .rfind('.')
+        .filter(|&i| !kind.is_directory() && i > 0 && i + 1 < name.len());
+    let attrs = extension.map(|start| {
+        let attrs = gtk::pango::AttrList::new();
+        let mut suffix = gtk::pango::AttrInt::new_foreground_alpha(56_000);
+        suffix.set_start_index(start as u32);
+        attrs.insert(suffix);
+        attrs
+    });
+    // GTK reuses this label for files, folders and dotfiles.
+    label.set_attributes(attrs.as_ref());
+}
+
+fn item_count(count: usize) -> String {
+    let noun = if count == 1 { "item" } else { "items" };
+    format!("{count} {noun}")
+}
+
+fn pane_status(state: &PaneState, active: bool, count: String) -> String {
+    // With no selection, commands target the keyboard cursor in the active pane.
+    if active && state.selection.is_empty() {
+        let focus = if state.view_mode == PaneViewMode::Columns {
+            state
+                .miller_focus
+                .as_ref()
+                .and_then(|(path, _)| path.file_name())
+                .map(display_name)
+        } else {
+            state
+                .display_row_info(state.cursor_row)
+                .map(|row| display_name(&row.name))
+        };
+        if let Some(name) = focus {
+            return format!("{count} · Focus on {name}");
+        }
+    }
+    count
+}
 
 pub(super) fn file_list_provider(paths: &[VPath]) -> Option<gdk::ContentProvider> {
     if paths.is_empty() {
@@ -14,21 +63,6 @@ pub(super) fn file_list_provider(paths: &[VPath]) -> Option<gdk::ContentProvider
         .collect::<Vec<_>>();
     let files = gdk::FileList::from_array(&files);
     Some(gdk::ContentProvider::for_value(&files.to_value()))
-}
-
-pub(super) fn selected_drag_paths(state: &PaneState) -> Vec<VPath> {
-    if state.selection.is_empty() {
-        return Vec::new();
-    }
-    if state.view_mode == PaneViewMode::Columns {
-        return state.selected_miller_sources();
-    }
-    state
-        .all_display_rows()
-        .into_iter()
-        .filter(|row| state.selection.contains(&row.key))
-        .map(|row| row.path)
-        .collect()
 }
 
 pub(super) fn paths_from_file_list(value: &glib::Value) -> Option<Vec<VPath>> {
@@ -165,7 +199,7 @@ pub(super) fn install_file_drag_source(
                     badge.add_css_class("file-drag-badge");
                     let icon = gtk::Image::from_icon_name("commander-files-symbolic");
                     icon.set_pixel_size(14);
-                    let label = gtk::Label::new(Some(&format!("{count} items")));
+                    let label = gtk::Label::new(Some(&item_count(count)));
                     badge.append(&icon);
                     badge.append(&label);
                     let drag_icon = gtk::DragIcon::for_drag(drag);
@@ -284,8 +318,7 @@ pub(super) struct PaneWidgets {
     pub(super) path_entry: gtk::Entry,
     location_display: String,
     location_focus: gtk::EventControllerFocus,
-    pub(super) sort_dropdown: gtk::DropDown,
-    pub(super) sort_direction: gtk::Button,
+    sort_menu: sort_menu::SortMenu,
     pub(super) glob_revealer: gtk::Revealer,
     pub(super) glob_label: gtk::Label,
     pub(super) glob_entry: gtk::Entry,
@@ -296,9 +329,7 @@ pub(super) struct PaneWidgets {
     pub(super) loading_revealer: gtk::Revealer,
     pub(super) loading_label: gtk::Label,
     empty_state: gtk::Box,
-    empty_icon: gtk::Image,
-    empty_title: gtk::Label,
-    empty_clear: gtk::Button,
+    rendered_empty: Option<Placeholder>,
     pub(super) column_view: gtk::ColumnView,
     /// Set while rendering applies the pane's sort to the column headers.
     syncing_sort_headers: Rc<Cell<bool>>,
@@ -318,6 +349,7 @@ pub(super) struct PaneWidgets {
     pub(super) miller_reveal_pending: Rc<Cell<bool>>,
     pub(super) miller_columns: Vec<MillerColumnWidgets>,
     pub(super) status: gtk::Label,
+    review: selection_review::SelectionReview,
     free_space_label: gtk::Label,
     rendered_free_space: Option<(VPath, u64)>,
     pub(super) git: pane_git::GitStatusWidgets,
@@ -336,7 +368,7 @@ pub(super) struct PaneWidgets {
     pub(super) rendered_sort: Option<SortSpec>,
     pub(super) rendered_glob: Option<(bool, bool, String)>,
     pub(super) rendered_active: Option<bool>,
-    pub(super) rendered_status: String,
+    rendered_status: (Option<String>, String),
     pub(super) rendered_spinner: Option<bool>,
     pub(super) rendered_loading_overlay: Option<(bool, String)>,
     pub(super) paint_pending: Rc<Cell<bool>>,
@@ -369,8 +401,7 @@ pub(super) struct MillerColumnWidgets {
     pub(super) model: Option<ListingListModel>,
     pub(super) view: Option<gtk::ListView>,
     rows: Rc<MillerRows>,
-    pub(super) loading: bool,
-    pub(super) error: Option<String>,
+    rendered_empty: Option<Placeholder>,
 }
 
 #[derive(Default)]
@@ -575,22 +606,10 @@ impl PaneWidgets {
         breadcrumb_stack.add_named(&breadcrumb_row, Some("breadcrumbs"));
         breadcrumb_stack.add_named(&path_entry, Some("location"));
         breadcrumb_stack.set_visible_child_name("breadcrumbs");
-        let sort_dropdown = gtk::DropDown::from_strings(&["Name", "Size", "Modified", "Type"]);
-        sort_dropdown.update_property(&[gtk::accessible::Property::Label("Sort files by")]);
-        sort_dropdown.add_css_class("sort-dropdown");
-        sort_dropdown.set_tooltip_text(Some("Sort field"));
-        sort_dropdown.set_valign(gtk::Align::Center);
-        let sort_direction = icon_button("commander-arrow-down-a-z-symbolic", "Reverse sort order");
-        sort_direction.add_css_class("flat");
-        sort_direction.add_css_class("sort-direction");
-        let sort_control = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        sort_control.add_css_class("sort-control");
-        sort_control.set_valign(gtk::Align::Center);
-        sort_control.append(&sort_dropdown);
-        sort_control.append(&sort_direction);
+        let sort_menu = sort_menu::SortMenu::new(pane, sender);
         controls.append(&up);
         controls.append(&breadcrumb_stack);
-        controls.append(&sort_control);
+        controls.append(&sort_menu.button);
         let controls_scrolled = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .vscrollbar_policy(gtk::PolicyType::Never)
@@ -661,21 +680,6 @@ impl PaneWidgets {
         path_entry.add_controller(keys);
         {
             let input = sender.input_sender().clone();
-            sort_dropdown.connect_selected_notify(move |dropdown| {
-                let key = match dropdown.selected() {
-                    1 => SortKey::Size,
-                    2 => SortKey::Modified,
-                    3 => SortKey::Kind,
-                    _ => SortKey::Name,
-                };
-                let _ = input.send(AppMsg::SetSort(pane, key));
-            });
-        }
-        connect_button(&sort_direction, sender, move || {
-            AppMsg::ToggleSortDirection(pane)
-        });
-        {
-            let input = sender.input_sender().clone();
             glob_entry.connect_changed(move |entry| {
                 let _ = input.send(AppMsg::SetGlob(pane, entry.text().to_string()));
             });
@@ -693,7 +697,7 @@ impl PaneWidgets {
         filter_revealer.set_reveal_child(false);
         let filter_banner = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         filter_banner.add_css_class("pane-filter-banner");
-        let filter_icon = gtk::Image::from_icon_name("commander-search-symbolic");
+        let filter_icon = gtk::Image::from_icon_name("commander-filter-symbolic");
         filter_icon.set_pixel_size(12);
         let filter_label = gtk::Label::new(None);
         filter_label.set_xalign(0.0);
@@ -722,6 +726,7 @@ impl PaneWidgets {
                 let _ = input.send(AppMsg::SelectionChanged(pane, selection, cursor_row));
             });
         }
+        // Keep GTK's default rectangle selection off so file drags own the gesture.
         let column_view = gtk::ColumnView::new(Some(model.clone()));
         column_view.update_property(&[
             gtk::accessible::Property::Label("Files in this pane"),
@@ -730,7 +735,6 @@ impl PaneWidgets {
         column_view.set_hexpand(true);
         column_view.set_vexpand(true);
         column_view.add_css_class("file-list");
-        column_view.set_enable_rubberband(true);
         column_view.set_reorderable(true);
         column_view.set_show_column_separators(false);
         column_view.set_show_row_separators(false);
@@ -833,8 +837,9 @@ impl PaneWidgets {
         grid_view.add_css_class("file-grid");
         grid_view.set_hexpand(true);
         grid_view.set_vexpand(true);
-        grid_view.set_enable_rubberband(true);
-        grid_view.set_min_columns(2);
+        // The stack measures even its hidden Grid page. Two mandatory cards
+        // would push the leading edge of every view out of a narrow split.
+        grid_view.set_min_columns(1);
         grid_view.set_max_columns(12);
         {
             let input = sender.input_sender().clone();
@@ -926,28 +931,6 @@ impl PaneWidgets {
         empty_state.set_halign(gtk::Align::Center);
         empty_state.set_valign(gtk::Align::Center);
         empty_state.set_visible(false);
-        let empty_icon = gtk::Image::from_icon_name("commander-folder-open-symbolic");
-        empty_icon.set_pixel_size(28);
-        empty_icon.add_css_class("pane-empty-icon");
-        let empty_title = gtk::Label::new(Some("This folder is empty"));
-        empty_title.add_css_class("pane-empty-title");
-        empty_title.set_wrap(true);
-        empty_title.set_max_width_chars(36);
-        empty_title.set_justify(gtk::Justification::Center);
-        let empty_clear = gtk::Button::with_label("Clear filter");
-        empty_clear.add_css_class("pane-empty-action");
-        empty_clear.set_halign(gtk::Align::Center);
-        empty_clear.set_visible(false);
-        {
-            let input = sender.input_sender().clone();
-            empty_clear.connect_clicked(move |_| {
-                let _ = input.send(AppMsg::SetPaneFilter(pane, String::new()));
-            });
-        }
-        empty_state.append(&empty_icon);
-        empty_state.append(&empty_title);
-        empty_state.append(&empty_clear);
-
         let view_overlay = gtk::Overlay::new();
         view_overlay.set_hexpand(true);
         view_overlay.set_vexpand(true);
@@ -962,17 +945,20 @@ impl PaneWidgets {
         let status = gtk::Label::new(Some("Loading…"));
         status.set_xalign(0.0);
         status.set_hexpand(true);
+        status.set_single_line_mode(true);
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
         // Reserve the item count before sharing spare width with the branch
         // name and available space. All three labels can shrink in a split.
         status.set_width_chars(10);
         status_box.append(&spinner);
-        status_box.append(&status);
+        let review = selection_review::SelectionReview::new(pane, sender, &status_box, &status);
         let free_space_label = gtk::Label::new(None);
         free_space_label.add_css_class("pane-free-space");
         free_space_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         free_space_label.set_visible(false);
-        status_box.append(&free_space_label);
+        let space_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        space_slot.append(&free_space_label);
+        status_box.append(&space_slot);
         let git = pane_git::GitStatusWidgets::new();
         status_box.append(&git.root);
         let terminal = icon_button(
@@ -989,7 +975,29 @@ impl PaneWidgets {
             });
         }
         status_box.append(&terminal);
-        root.append(&status_box);
+        // Adapt to this pane's allocation, including unequal splits. Keep the
+        // target and terminal action visible before fitting secondary details.
+        let footer = adw::BreakpointBin::new();
+        footer.set_size_request(180, 31);
+        footer.set_child(Some(&status_box));
+        for width in [500, 365] {
+            let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+                adw::BreakpointConditionLengthType::MaxWidth,
+                f64::from(width),
+                adw::LengthUnit::Px,
+            ));
+            // The label itself stays under the filesystem probe's control.
+            compact.add_setter(&space_slot, "visible", Some(&false.to_value()));
+            if width == 365 {
+                compact.add_setter(&review.count_slot, "visible", Some(&false.to_value()));
+                compact.add_setter(&review.step_slot, "visible", Some(&false.to_value()));
+                compact.add_setter(&git.branch, "visible", Some(&false.to_value()));
+            } else {
+                compact.add_setter(&git.branch, "max-width-chars", Some(&11_i32.to_value()));
+            }
+            footer.add_breakpoint(compact);
+        }
+        root.append(&footer);
 
         Self {
             pane,
@@ -1002,8 +1010,7 @@ impl PaneWidgets {
             path_entry,
             location_display: String::new(),
             location_focus,
-            sort_dropdown,
-            sort_direction,
+            sort_menu,
             glob_revealer,
             glob_label,
             glob_entry,
@@ -1014,9 +1021,7 @@ impl PaneWidgets {
             loading_revealer,
             loading_label,
             empty_state,
-            empty_icon,
-            empty_title,
-            empty_clear,
+            rendered_empty: None,
             column_view,
             syncing_sort_headers,
             syncing_columns,
@@ -1033,6 +1038,7 @@ impl PaneWidgets {
             miller_reveal_pending: Rc::default(),
             miller_columns: Vec::new(),
             status,
+            review,
             free_space_label,
             rendered_free_space: None,
             git,
@@ -1051,7 +1057,7 @@ impl PaneWidgets {
             rendered_sort: None,
             rendered_glob: None,
             rendered_active: None,
-            rendered_status: String::new(),
+            rendered_status: (None, String::new()),
             rendered_spinner: None,
             rendered_loading_overlay: None,
             paint_pending: Rc::new(Cell::new(false)),
@@ -1150,6 +1156,7 @@ impl PaneWidgets {
                     .is_none()
             });
         let drag_state_changed = self.rendered_revision != state.revision
+            || self.rendered_tree_revision != state.tree_revision
             || self.rendered_selection_revision != state.selection_revision
             || self.rendered_miller_revision != state.miller_revision
             || self.rendered_view_mode != Some(state.view_mode)
@@ -1158,7 +1165,7 @@ impl PaneWidgets {
         if drag_state_changed {
             let mut pane_drag = self.pane_drag.borrow_mut();
             pane_drag.current_directory = Some(state.current_directory().clone());
-            pane_drag.selected = selected_drag_paths(state);
+            pane_drag.selected = state.selected_paths();
         }
         let mut thumbnail_rebind = HashSet::new();
         if self.thumbnail_generation.get() != state.generation {
@@ -1167,6 +1174,13 @@ impl PaneWidgets {
                 .thumbnail_ui
                 .borrow_mut()
                 .begin_generation(self.pane, state.generation);
+        }
+        if state.selection.is_marked() != self.root.has_css_class("pane-marked") {
+            if state.selection.is_marked() {
+                self.root.add_css_class("pane-marked");
+            } else {
+                self.root.remove_css_class("pane-marked");
+            }
         }
         if self.rendered_active != Some(active) {
             self.rendered_active = Some(active);
@@ -1311,7 +1325,7 @@ impl PaneWidgets {
                 if listing.is_empty() {
                     "Loading items…".to_owned()
                 } else {
-                    format!("Loading… {} items", listing.len())
+                    format!("Loading… {}", item_count(listing.len()))
                 }
             },
         );
@@ -1336,10 +1350,9 @@ impl PaneWidgets {
         let status_listing = miller_column.map_or(state.active().listing.as_ref(), |column| {
             column.listing.as_ref()
         });
-        let status_error = state
-            .error
-            .as_ref()
-            .or_else(|| miller_column.and_then(|column| column.error.as_ref()));
+        let status_error = miller_column.map_or(state.listing_error.as_deref(), |column| {
+            column.error.as_deref()
+        });
         let mut status = if let Some(source) = opening_archive {
             format!(
                 "Opening {}… · Esc to cancel",
@@ -1351,24 +1364,34 @@ impl PaneWidgets {
         } else if let Some(listing) = status_listing {
             if listing.is_complete() {
                 let item_count = if state.filter_query.is_empty() || state.filtering {
-                    format!("{} items", listing.len())
+                    item_count(listing.len())
                 } else {
-                    format!("{} of {} items", listing.len(), listing.source_len())
+                    format!("{} of {}", listing.len(), item_count(listing.source_len()))
                 };
-                let mut status = format!("{item_count}, {} selected", state.selection.len());
-                if !state.selection.is_empty() {
-                    status.push_str(" · ");
-                    status.push_str(&state.selection_size_label());
-                }
-                status
+                pane_status(state, active, item_count)
             } else {
-                format!("Loading… {} items", listing.len())
+                format!("Loading… {}", item_count(listing.len()))
             }
         } else if status_error.is_some() {
-            String::new()
+            "Folder unavailable".to_owned()
         } else {
             "Loading…".to_owned()
         };
+        // Keep the actionable summary intact when a narrow split hides the total.
+        let selection_count =
+            (!spinning && !self.pane_drag.borrow().selected.is_empty()).then(|| {
+                let kind = if state.selection.is_marked() {
+                    "marked"
+                } else {
+                    "selected"
+                };
+                let summary = format!(
+                    "{} {kind} · {}",
+                    state.selection.len(),
+                    state.selection_size_label()
+                );
+                std::mem::replace(&mut status, summary)
+            });
         if archives.contains(state.current_directory()) && opening_archive.is_none() {
             status.push_str(
                 if archives
@@ -1381,13 +1404,19 @@ impl PaneWidgets {
                 },
             );
         }
-        if self.rendered_status != status {
-            self.rendered_status.clone_from(&status);
-            self.status.set_label(&status);
+        let next_status = (selection_count, status);
+        if drag_state_changed || self.rendered_status != next_status {
+            let (count, summary) = &next_status;
+            let full = count
+                .as_ref()
+                .map_or_else(|| summary.clone(), |count| format!("{count} · {summary}"));
             let tooltip = archives
                 .read_only_reason(state.current_directory())
-                .map_or_else(|| status.clone(), |reason| format!("{status}\n{reason}"));
-            self.status.set_tooltip_text(Some(&tooltip));
+                .map_or_else(|| full.clone(), |reason| format!("{full}\n{reason}"));
+            self.review
+                .render(state, drag_state_changed, count.as_deref(), &tooltip);
+            self.status.set_label(summary);
+            self.rendered_status = next_status;
         }
         let free_key = (state.current_directory().clone(), state.revision);
         if self.rendered_free_space.as_ref() != Some(&free_key) {
@@ -1418,10 +1447,10 @@ impl PaneWidgets {
                 && !state.filtering
             {
                 format!(
-                    "Filtered by “{}” · {} of {} items",
+                    "Filtered by “{}” · {} of {}",
                     state.filter_query,
                     listing.len(),
-                    listing.source_len()
+                    item_count(listing.source_len())
                 )
             } else {
                 format!("Filtering by “{}”…", state.filter_query)
@@ -1430,28 +1459,27 @@ impl PaneWidgets {
                 self.filter_label.set_label(&summary);
             }
         }
-        let show_empty = state.view_mode != PaneViewMode::Columns
+        let empty = (state.view_mode != PaneViewMode::Columns
             && !spinning
-            && status_error.is_none()
-            && status_listing.is_some_and(|listing| listing.is_complete() && listing.is_empty());
-        if show_empty {
-            if has_filter {
-                self.empty_icon
-                    .set_icon_name(Some("commander-search-symbolic"));
-                self.empty_title
-                    .set_label(&format!("No items match “{}”", state.filter_query));
-                self.empty_clear.set_visible(true);
-                self.empty_state.set_can_target(true);
-            } else {
-                self.empty_icon
-                    .set_icon_name(Some("commander-folder-open-symbolic"));
-                self.empty_title.set_label("This folder is empty");
-                self.empty_clear.set_visible(false);
-                self.empty_state.set_can_target(false);
+            && (status_error.is_some()
+                || status_listing
+                    .is_some_and(|listing| listing.is_complete() && listing.is_empty())))
+        .then(|| {
+            Placeholder::for_folder(state.current_directory(), status_error, &state.filter_query)
+        });
+        if self.rendered_empty != empty {
+            if let Some(placeholder) = &empty {
+                placeholder.render(&self.empty_state, self.pane, sender);
             }
+            self.empty_state.set_visible(empty.is_some());
+            self.rendered_empty = empty;
         }
-        self.empty_state.set_visible(show_empty);
         self.git.render(state.git.info.as_ref());
+        if self.rendered_sort != Some(state.sort)
+            || self.rendered_view_mode != Some(state.view_mode)
+        {
+            self.sort_menu.render(state.sort, state.view_mode);
+        }
         if self.rendered_view_mode != Some(state.view_mode) {
             self.rendered_view_mode = Some(state.view_mode);
             self.rendered_cursor = None;
@@ -1469,19 +1497,21 @@ impl PaneWidgets {
             self.rendered_miller_revision = state.miller_revision;
             self.render_miller(state, active, tags_changed, archives, sender);
         }
+        if drag_state_changed {
+            let mut models = self.review.models.borrow_mut();
+            models.clear();
+            if state.view_mode == PaneViewMode::Columns {
+                models.extend(
+                    self.miller_columns
+                        .iter()
+                        .filter_map(|column| column.model.clone()),
+                );
+            } else {
+                models.push(self.model.clone());
+            }
+        }
         if self.rendered_sort != Some(state.sort) {
             self.rendered_sort = Some(state.sort);
-            self.sort_dropdown.set_selected(match state.sort.key {
-                SortKey::Name => 0,
-                SortKey::Size => 1,
-                SortKey::Modified => 2,
-                SortKey::Kind => 3,
-            });
-            self.sort_direction
-                .set_icon_name(match state.sort.direction {
-                    SortDirection::Ascending => "commander-arrow-down-a-z-symbolic",
-                    SortDirection::Descending => "commander-arrow-down-z-a-symbolic",
-                });
             // Sync column sort arrows for sortable columns.
             let column = ColumnKind::ALL
                 .into_iter()
@@ -1776,14 +1806,7 @@ impl PaneWidgets {
             .iter()
             .zip(&state.miller_columns)
             .take_while(|(widgets, column)| {
-                let empty = column
-                    .listing
-                    .as_ref()
-                    .is_none_or(|listing| listing.is_empty());
-                widgets.path == column.path
-                    && widgets.model.is_some() == column.listing.is_some()
-                    && (!empty
-                        || (widgets.loading == column.loading && widgets.error == column.error))
+                widgets.path == column.path && widgets.model.is_some() == column.listing.is_some()
             })
             .count();
         while self.miller_columns.len() > reusable {
@@ -1840,65 +1863,6 @@ impl PaneWidgets {
             placeholder.add_css_class("miller-placeholder");
             placeholder.set_vexpand(true);
             placeholder.set_valign(gtk::Align::Center);
-            if column.loading {
-                let spinner = gtk::Spinner::new();
-                spinner.set_spinning(true);
-                placeholder.append(&spinner);
-            } else {
-                let icon = gtk::Image::from_icon_name(if column.error.is_some() {
-                    "commander-triangle-alert-symbolic"
-                } else {
-                    "commander-folder-open-symbolic"
-                });
-                icon.set_pixel_size(28);
-                placeholder.append(&icon);
-            }
-            let message = gtk::Label::new(Some(if column.error.is_some() {
-                "Couldn’t open this folder"
-            } else if column.loading {
-                "Loading…"
-            } else {
-                "This folder is empty"
-            }));
-            message.set_wrap(true);
-            message.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-            message.set_width_chars(1);
-            message.set_justify(gtk::Justification::Center);
-            placeholder.append(&message);
-            if let Some(error) = &column.error {
-                message.add_css_class("miller-error-message");
-                let retry = gtk::Button::with_label("Try Again");
-                retry.set_halign(gtk::Align::Center);
-                let path = column.path.clone();
-                let pane = self.pane;
-                connect_button(&retry, sender, move || {
-                    AppMsg::MillerRetry(pane, column_index, path.clone())
-                });
-                placeholder.append(&retry);
-                let details = gtk::Button::with_label("Details");
-                details.add_css_class("flat");
-                details.add_css_class("miller-error-details");
-                details.set_halign(gtk::Align::Center);
-                let error = error.clone();
-                details.connect_clicked(move |button| {
-                    let Some(parent) = button.root().and_downcast::<gtk::Window>() else {
-                        return;
-                    };
-                    let dialog = AlertSheet::new(Some("Couldn’t open this folder"), Some(&error));
-                    dialog.add_response("copy", "Copy Details");
-                    dialog.add_response("close", "Close");
-                    dialog.set_default_response(Some("close"));
-                    dialog.set_close_response("close");
-                    let error = error.clone();
-                    dialog.connect_response(Some("copy"), move |_, _| {
-                        if let Some(display) = gdk::Display::default() {
-                            display.clipboard().set_text(&error);
-                        }
-                    });
-                    dialog.present(Some(&parent));
-                });
-                placeholder.append(&details);
-            }
             let rows = Rc::new(MillerRows::default());
             let (model, view, scroll) = if let Some(listing) = column.listing.clone() {
                 let model = ListingListModel::new();
@@ -2080,13 +2044,12 @@ impl PaneWidgets {
                 count,
                 placeholder,
                 scroll,
-                loading: column.loading,
-                error: column.error.clone(),
+                rendered_empty: None,
             });
         }
         for (index, (widgets, column)) in self
             .miller_columns
-            .iter()
+            .iter_mut()
             .zip(&state.miller_columns)
             .enumerate()
         {
@@ -2107,13 +2070,31 @@ impl PaneWidgets {
                 column
                     .listing
                     .as_ref()
-                    .map(|listing| format!("{} items", listing.len()))
+                    .map(|listing| item_count(listing.len()))
                     .as_deref(),
             );
             let empty = column
                 .listing
                 .as_ref()
                 .is_none_or(|listing| listing.is_empty());
+            let placeholder = empty.then(|| {
+                if column.loading {
+                    Placeholder::Loading
+                } else {
+                    let query = if deepest {
+                        state.filter_query.as_str()
+                    } else {
+                        ""
+                    };
+                    Placeholder::for_folder(&column.path, column.error.as_deref(), query)
+                }
+            });
+            if widgets.rendered_empty != placeholder {
+                if let Some(content) = &placeholder {
+                    content.render(&widgets.placeholder, self.pane, sender);
+                }
+                widgets.rendered_empty = placeholder;
+            }
             widgets.placeholder.set_visible(empty);
             if let Some(scroll) = &widgets.scroll {
                 scroll.set_visible(!empty);
@@ -2629,7 +2610,7 @@ pub(super) fn build_grid_factory(
         preview.set_visible_child_name("icon");
         let label = gtk::Label::new(None);
         label.add_css_class("file-card-name");
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         label.set_max_width_chars(18);
         label.set_lines(1);
         label.set_justify(gtk::Justification::Center);
@@ -2696,7 +2677,7 @@ pub(super) fn build_grid_factory(
             return;
         };
         crate::icons::set_file_icon(&icon, entry.kind(), entry.name());
-        label.set_label(&display_name(entry.name()));
+        set_file_name(&label, &display_name(entry.name()), entry.kind());
         let path = row.listing.parent().join_name(entry.name());
         set_context_target_metadata(&card, &path, entry.kind());
         bind_pane_drag
@@ -2839,7 +2820,7 @@ pub(super) fn build_column_browser_factory(
             return;
         };
         crate::icons::set_file_icon(&icon, entry.kind(), entry.name());
-        label.set_label(&display_name(entry.name()));
+        set_file_name(&label, &display_name(entry.name()), entry.kind());
         container.set_tooltip_text(Some(&display_name(entry.name())));
         arrow.set_visible(entry.kind().is_directory());
         let path = row.listing.parent().join_name(entry.name());
@@ -2992,7 +2973,11 @@ pub(super) fn append_column(
         } else {
             0.0
         });
-        label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        label.set_ellipsize(if matches!(kind, ColumnKind::Name) {
+            gtk::pango::EllipsizeMode::Middle
+        } else {
+            gtk::pango::EllipsizeMode::End
+        });
         if matches!(kind, ColumnKind::Name) {
             label.set_hexpand(true);
             label.set_width_chars(1);
@@ -3178,7 +3163,11 @@ pub(super) fn append_column(
                 }
             }
         };
-        label.set_label(&text);
+        if matches!(kind, ColumnKind::Name) {
+            set_file_name(&label, &text, entry_kind);
+        } else {
+            label.set_label(&text);
+        }
         if matches!(kind, ColumnKind::Name)
             && row.child.is_none()
             && metadata.is_none()
@@ -3211,7 +3200,9 @@ pub(super) fn append_column(
     }
     column.set_resizable(true);
     if matches!(kind, ColumnKind::Name) {
-        column.set_fixed_width(80);
+        // Keep enough of the name and suffix visible beside the mark. Custom
+        // widths from the column settings still take precedence.
+        column.set_fixed_width(174);
         column.set_expand(true);
     } else {
         column.set_fixed_width(match kind {
@@ -3395,7 +3386,7 @@ mod tests {
         let (row, key) = pane.find_display_row_by_path(&child_path).unwrap();
         assert_eq!(row, 1);
         pane.selection.replace([key]);
-        assert_eq!(selected_drag_paths(&pane), vec![child_path.clone()]);
+        assert_eq!(pane.selected_paths(), vec![child_path.clone()]);
 
         // Collapsing clears child selection and clamps cursor safely.
         pane.cursor_row = 2;

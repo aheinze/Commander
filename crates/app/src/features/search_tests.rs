@@ -136,7 +136,7 @@ fn unreadable_files_folders_and_entries_retain_accessible_results() {
     let result = recursive_search(&vfs, &root, &options(), &CancelToken::new()).unwrap();
     assert_eq!(result.hits.len(), 1);
     assert_eq!(result.hits[0].path.file_name().unwrap(), "readable.txt");
-    assert!(result.hits[0].content_match);
+    assert!(result.hits[0].content_match.is_some());
     assert_eq!(result.skipped_entries, 4);
     assert!(result.first_error.unwrap().contains("test access"));
     assert!(!result.limit_reached);
@@ -357,4 +357,140 @@ fn search_filters_by_tag_and_browses_tagged_files() {
     let browsed = super::search_tagged_files(&LocalFs, &tags, "blue");
     assert_eq!(browsed.hits.len(), 1);
     assert_eq!(browsed.hits[0].path, VPath::from(blue.as_path()));
+}
+
+#[test]
+fn wildcard_names_and_paths_match_whole_components() {
+    let glob = |pattern| wildcard_matcher(pattern, false).unwrap();
+    assert!(glob("*.rs").is_match("/root/nested/LIB.RS"));
+    assert!(!glob("*.rs").is_match("/root/lib.rs.bak"));
+    assert!(glob("file?.[1]").is_match("/root/file字.[1]"));
+    assert!(!glob("file?.[1]").is_match("/root/file22.[1]"));
+    assert!(glob("src/**/*.rs").is_match("/root/src/lib.rs"));
+    assert!(glob("src/**/*.rs").is_match("/root/src/app/lib.rs"));
+    assert!(!glob("src/*.rs").is_match("/root/src/app/lib.rs"));
+    assert!(
+        !wildcard_matcher("*.rs", true)
+            .unwrap()
+            .is_match("/root/LIB.RS")
+    );
+}
+
+#[test]
+fn streams_unsorted_batches_then_sorts_and_honors_cancellation() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = VPath::from(fixture.path());
+    let vfs = FaultFs {
+        synthetic_entries: Some(301),
+        ..FaultFs::default()
+    };
+    let options = SearchOptions {
+        query: "hit-?????".into(),
+        wildcards: true,
+        ..SearchOptions::default()
+    };
+    let mut batches = Vec::new();
+    let result = stream_search(&vfs, &root, &options, &CancelToken::new(), |hits| {
+        batches.push(hits.to_vec())
+    })
+    .unwrap();
+    assert!(batches.len() >= 3);
+    assert_eq!(batches[0][0].path.file_name().unwrap(), "hit-00300");
+    assert_eq!(result.hits[0].path.file_name().unwrap(), "hit-00000");
+    assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 301);
+    let cancel = CancelToken::new();
+    assert_eq!(
+        stream_search(&vfs, &root, &options, &cancel, |_| cancel.cancel()).unwrap_err(),
+        "Search cancelled"
+    );
+}
+
+#[test]
+fn streaming_content_search_matches_literal_metacharacters_and_checks_binary_prefix() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = VPath::from(fixture.path());
+    for (name, bytes) in [
+        ("text", "Hello [abc]*\n"),
+        ("noise", "Hello abc\n"),
+        ("binary", "[abc]*\n\0"),
+    ] {
+        std::fs::write(fixture.path().join(name), bytes).unwrap();
+    }
+    let result = recursive_search(
+        &LocalFs,
+        &root,
+        &SearchOptions {
+            query: "[ABC]*".into(),
+            ..options()
+        },
+        &CancelToken::new(),
+    )
+    .unwrap();
+    assert_eq!(result.hits.len(), 1);
+    assert_eq!(result.hits[0].path.file_name().unwrap(), "text");
+    assert!(result.hits[0].content_match.is_some());
+}
+
+#[test]
+fn content_excerpts_use_character_positions_and_bound_long_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("source.txt");
+    let run = |opts: &SearchOptions| {
+        let result = recursive_search(
+            &LocalFs,
+            &VPath::from(dir.path()),
+            opts,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let Some(hit) = &result.hits[0].content_match else {
+            panic!("missing content match")
+        };
+        hit.clone()
+    };
+    std::fs::write(&path, "intro\r\né☕ <Needle> & more\r\nneedle").unwrap();
+    for opts in [
+        options(),
+        SearchOptions {
+            query: "nee.le".into(),
+            regex: true,
+            ..options()
+        },
+    ] {
+        let hit = run(&opts);
+        assert_eq!((hit.line, hit.column, hit.length), (1, 4, 6));
+        assert_eq!(hit.before, "é☕ <");
+        assert_eq!(hit.text, "Needle");
+        assert_eq!(hit.after, "> & more");
+    }
+    std::fs::write(
+        &path,
+        format!("{}needle{}", "ñ".repeat(9000), "x".repeat(9000)),
+    )
+    .unwrap();
+    let hit = run(&options());
+    assert_eq!((hit.line, hit.column), (0, 9000));
+    assert!(hit.before.starts_with('…'));
+    assert!(hit.before.len() + hit.after.len() <= 200);
+}
+
+#[test]
+fn matching_names_retain_content_locations_and_survive_read_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = VPath::from(dir.path());
+    let file = dir.path().join("needle.txt");
+    std::fs::write(&file, "first\nneedle").unwrap();
+    let res = recursive_search(&LocalFs, &root, &options(), &CancelToken::new()).unwrap();
+    assert_eq!(res.hits.len(), 1);
+    assert!(res.hits[0].path_match.is_some());
+    assert_eq!(res.hits[0].content_match.as_ref().unwrap().line, 1);
+    let vfs = FaultFs {
+        denied_read: Some(file.into()),
+        ..Default::default()
+    };
+    let res = recursive_search(&vfs, &root, &options(), &CancelToken::new()).unwrap();
+    assert_eq!(res.hits.len(), 1);
+    assert!(res.hits[0].path_match.is_some());
+    assert!(res.hits[0].content_match.is_none());
+    assert_eq!(res.skipped_entries, 1);
 }
