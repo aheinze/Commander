@@ -24,6 +24,8 @@ impl SimpleComponent for AppModel {
         window: Self::Root,
         sender: ComponentSender<Self>,
     ) -> ComponentParts<Self> {
+        #[cfg(test)]
+        ux_tests::track_dialog_presentation(&window);
         crate::icons::install(&gtk::prelude::WidgetExt::display(&window));
         let shutdown = shutdown::State::new(&window, sender.input_sender());
         let saved = init.session.unwrap_or_default();

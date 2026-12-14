@@ -1,6 +1,58 @@
 use super::*;
 use relm4::{Component, ComponentController};
 
+// AdwDialog 1.5 opens its sheet on the second frame after mapping. A click
+// or close sent before then can be lost even though visible_dialog() is set.
+// Track only the top dialog and let the usual bounded test waits drive GTK.
+thread_local! {
+    static OPENING: RefCell<Option<glib::WeakRef<adw::Dialog>>> = const { RefCell::new(None) };
+}
+
+pub(super) fn track_dialog_presentation(window: &adw::ApplicationWindow) {
+    if adw::minor_version() >= 6 {
+        return;
+    }
+    window.connect_visible_dialog_notify(|window| {
+        let dialog = window.visible_dialog();
+        OPENING.replace(dialog.as_ref().map(|d| d.downgrade()));
+        if let Some(dialog) = dialog {
+            let ticks = Cell::new(0);
+            dialog.add_tick_callback(move |dialog, _| {
+                ticks.set(ticks.get() + 1);
+                if ticks.get() < 3 {
+                    return glib::ControlFlow::Continue;
+                }
+                OPENING.with_borrow_mut(|pending| {
+                    if pending.as_ref().and_then(glib::WeakRef::upgrade).as_ref() == Some(dialog) {
+                        *pending = None;
+                    }
+                });
+                glib::ControlFlow::Break
+            });
+        }
+    });
+}
+
+pub(super) fn dialog_opening() -> bool {
+    OPENING.with_borrow(|pending| pending.as_ref().and_then(glib::WeakRef::upgrade).is_some())
+}
+
+pub(super) fn window_texture(window: &adw::ApplicationWindow, name: &str) -> gdk::Texture {
+    let child = gtk::prelude::GtkWindowExt::child(window).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let snapshot = gtk::Snapshot::new();
+        window.snapshot_child(&child, &snapshot);
+        if let Some(node) = snapshot.to_node() {
+            return window.renderer().unwrap().render_texture(&node, None);
+        }
+        assert!(Instant::now() < deadline, "No rendered frame for {name}");
+        window.queue_draw();
+        glib::MainContext::default().iteration(false);
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 pub(super) fn launch(path: &std::path::Path) -> relm4::Controller<AppModel> {
     assert_eq!(std::env::var("COMMANDER_ISOLATED_TEST").as_deref(), Ok("1"));
     adw::init().unwrap();
@@ -32,7 +84,7 @@ pub(super) fn launch(path: &std::path::Path) -> relm4::Controller<AppModel> {
 }
 pub(super) fn wait(mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !check() {
+    while crate::app::ux_tests::dialog_opening() || !check() {
         assert!(Instant::now() < deadline, "UI condition timed out");
         let context = glib::MainContext::default();
         while context.pending() {

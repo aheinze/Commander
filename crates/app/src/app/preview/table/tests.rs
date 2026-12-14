@@ -259,13 +259,8 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
         glib::MainContext::default().iteration(false);
         thread::sleep(Duration::from_millis(2));
     }
-    let child = gtk::prelude::GtkWindowExt::child(window).unwrap();
-    let snapshot = gtk::Snapshot::new();
-    window.snapshot_child(&child, &snapshot);
-    window
-        .renderer()
-        .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+    let texture = crate::app::ux_tests::window_texture(window, name);
+    texture
         .save_to_png(
             std::path::Path::new(&std::env::var_os("COMMANDER_TEST_ARTIFACTS").unwrap())
                 .join("snapshots")

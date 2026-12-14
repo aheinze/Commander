@@ -294,7 +294,7 @@ fn find_label(widget: &gtk::Widget, label: &str) -> bool {
 fn wait_until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(8);
     let context = glib::MainContext::default();
-    while !condition() {
+    while crate::app::ux_tests::dialog_opening() || !condition() {
         assert!(
             Instant::now() < deadline,
             "Tool manager condition timed out"

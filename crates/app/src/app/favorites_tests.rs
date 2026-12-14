@@ -232,7 +232,7 @@ fn snapshot_dialog(window: &adw::ApplicationWindow) {
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(8);
     let context = glib::MainContext::default();
-    while !ready() {
+    while crate::app::ux_tests::dialog_opening() || !ready() {
         assert!(Instant::now() < deadline, "favorite update timed out");
         while context.pending() {
             context.iteration(false);

@@ -203,7 +203,7 @@ fn gtk_bundled_icons_render_and_recycled_rows_keep_correct_colors() {
     let captured = errors.clone();
     provider
         .connect_parsing_error(move |_, _, error| captured.borrow_mut().push(error.to_string()));
-    provider.load_from_string(include_str!("../../assets/style.css"));
+    crate::app::load_stylesheet(&provider);
     assert!(
         errors.borrow().is_empty(),
         "CSS errors: {:?}",

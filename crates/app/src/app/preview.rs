@@ -351,6 +351,9 @@ impl QuickLookWidgets {
     pub(super) fn render(&self, model: &AppModel) {
         if self.rendered_open.replace(model.quick_look_open) != model.quick_look_open {
             if model.quick_look_open {
+                // Older AdwDialog versions forget the focus widget on close.
+                // Keep Space and Enter on the preview when it is reopened.
+                self.dialog.set_focus(Some(&self.stack));
                 self.dialog.present(Some(&self.parent));
             } else {
                 self.dialog.close();

@@ -166,6 +166,8 @@ use self::sidebar::{SidebarWidgets, build_sidebar, sidebar_button, window_contro
 use self::terminal_view::{
     TerminalScreenState, TerminalWidgets, replacement_terminal_index, terminal_title,
 };
+#[cfg(test)]
+pub(crate) use self::theme::load_stylesheet;
 use self::theme::{
     apply_appearance, apply_color_theme, install_omarchy_theme_monitor, install_styles,
 };

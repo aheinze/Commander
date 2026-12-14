@@ -4,7 +4,7 @@ use relm4::{Component, ComponentController};
 fn wait(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(30);
     let context = glib::MainContext::default();
-    while !ready() {
+    while crate::app::ux_tests::dialog_opening() || !ready() {
         assert!(Instant::now() < deadline, "Power tool UI timed out");
         while context.pending() {
             context.iteration(false);

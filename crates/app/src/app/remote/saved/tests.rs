@@ -126,7 +126,7 @@ fn edits_replace_in_place_deduplicate_and_never_persist_passwords() {
 #[track_caller]
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !ready() {
+    while crate::app::ux_tests::dialog_opening() || !ready() {
         assert!(
             Instant::now() < deadline,
             "Remote editor timed out at {}",

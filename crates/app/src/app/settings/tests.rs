@@ -322,7 +322,7 @@ fn settle() {
 
 pub(super) fn wait_until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while !condition() {
+    while crate::app::ux_tests::dialog_opening() || !condition() {
         assert!(Instant::now() < deadline, "Settings condition timed out");
         glib::MainContext::default().iteration(false);
         thread::sleep(Duration::from_millis(2));

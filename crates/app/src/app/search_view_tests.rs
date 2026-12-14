@@ -5,7 +5,7 @@ use relm4::{Component, ComponentController};
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     let context = glib::MainContext::default();
-    while !ready() {
+    while crate::app::ux_tests::dialog_opening() || !ready() {
         assert!(
             Instant::now() < deadline,
             "search reveal timed out at {}",
@@ -796,7 +796,7 @@ fn gtk_search_actionable_results_keep_targets_and_refresh_after_changes() {
         .unwrap();
     wait_until(|| menu.is_mapped());
     app.widget().set_focus_visible(true);
-    assert!(search_button(&menu, "Open").has_focus());
+    wait_until(|| search_button(&menu, "Open").has_focus());
     let controllers = menu.observe_controllers();
     for index in 0..controllers.n_items() {
         if let Some(controller) = controllers

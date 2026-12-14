@@ -9,15 +9,19 @@ thread_local! {
     static THEME_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
 }
 
-pub(super) fn install_styles(appearance: AppearanceMode) {
-    apply_appearance(appearance);
-    let provider = gtk::CssProvider::new();
+pub(crate) fn load_stylesheet(provider: &gtk::CssProvider) {
     let css = include_str!("../../assets/style.css");
     if gtk::minor_version() < 16 {
         provider.load_from_string(&compatibility::legacy_stylesheet(css));
     } else {
         provider.load_from_string(css);
     }
+}
+
+pub(super) fn install_styles(appearance: AppearanceMode) {
+    apply_appearance(appearance);
+    let provider = gtk::CssProvider::new();
+    load_stylesheet(&provider);
     if let Some(display) = gdk::Display::default() {
         gtk::style_context_add_provider_for_display(
             &display,

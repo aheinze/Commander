@@ -69,15 +69,13 @@ fn schedule(paned: &gtk::Paned, pending: &Rc<Cell<bool>>) {
     });
 }
 
-pub(super) fn paned_separator_extent(paned: &gtk::Paned, horizontal: bool) -> i32 {
+fn paned_separator_extent(paned: &gtk::Paned) -> i32 {
     let mut child = paned.first_child();
     while let Some(widget) = child {
         if widget.css_name() == "separator" {
-            return if horizontal {
-                widget.width()
-            } else {
-                widget.height()
-            };
+            // The GTK 4.14 theme reserves part of the divider in its borders.
+            // Account for the whole allocation when centering or hit-testing.
+            return widget.measure(paned.orientation(), -1).0;
         }
         child = widget.next_sibling();
     }
@@ -99,7 +97,7 @@ pub(super) fn equal_split_position(paned: &gtk::Paned) -> Option<i32> {
     if total <= 0 {
         return None;
     }
-    let handle_size = paned_separator_extent(paned, horizontal);
+    let handle_size = paned_separator_extent(paned);
     let desired = (total - handle_size) / 2;
     let min_pos = paned.min_position();
     let max_pos = paned.max_position();
@@ -166,7 +164,7 @@ pub(super) fn install_divider_double_click<F: Fn(&gtk::Paned) + 'static>(
         let px = f64::from(point.x());
         let py = f64::from(point.y());
         let horizontal = paned_ref.orientation() == gtk::Orientation::Horizontal;
-        let handle_size = paned_separator_extent(&paned_ref, horizontal);
+        let handle_size = paned_separator_extent(&paned_ref);
         let pos = paned_ref.position();
         let handle_center = f64::from(pos) + f64::from(handle_size) * 0.5;
         let coord = if horizontal { px } else { py };

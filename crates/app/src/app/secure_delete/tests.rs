@@ -5,7 +5,7 @@ use std::path::Path;
 #[track_caller]
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !ready() {
+    while crate::app::ux_tests::dialog_opening() || !ready() {
         assert!(
             Instant::now() < deadline,
             "Secure delete timed out at {}",
@@ -53,13 +53,8 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
     let Some(directory) = std::env::var_os("COMMANDER_TEST_ARTIFACTS") else {
         return;
     };
-    let child = gtk::prelude::GtkWindowExt::child(window).unwrap();
-    let snapshot = gtk::Snapshot::new();
-    window.snapshot_child(&child, &snapshot);
-    window
-        .renderer()
-        .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+    let texture = crate::app::ux_tests::window_texture(window, name);
+    texture
         .save_to_png(
             Path::new(&directory)
                 .join("snapshots")

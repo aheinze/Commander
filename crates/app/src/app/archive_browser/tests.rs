@@ -160,7 +160,7 @@ fn nested_archives_parent_to_the_outer_archive_and_corrupt_or_cancelled_openings
 #[track_caller]
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !ready() {
+    while crate::app::ux_tests::dialog_opening() || !ready() {
         assert!(
             Instant::now() < deadline,
             "Archive browser timed out at {}",

@@ -4,7 +4,7 @@ use relm4::{Component, ComponentController};
 #[track_caller]
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
-    while !ready() {
+    while crate::app::ux_tests::dialog_opening() || !ready() {
         assert!(
             Instant::now() < deadline,
             "Toast check timed out at {}",

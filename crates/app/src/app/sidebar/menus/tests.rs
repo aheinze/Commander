@@ -311,7 +311,7 @@ fn item(menu: &gtk::Popover, label: &str) -> gtk::Button {
 
 fn wait_until(mut condition: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(12);
-    while !condition() {
+    while crate::app::ux_tests::dialog_opening() || !condition() {
         assert!(Instant::now() < deadline, "Sidebar menu timed out");
         glib::MainContext::default().iteration(false);
         thread::sleep(Duration::from_millis(2));

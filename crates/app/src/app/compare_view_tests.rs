@@ -5,7 +5,7 @@ use relm4::{Component, ComponentController};
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(15);
     let context = glib::MainContext::default();
-    while !ready() {
+    while crate::app::ux_tests::dialog_opening() || !ready() {
         assert!(
             Instant::now() < deadline,
             "comparison UI timed out at {}",
