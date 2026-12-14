@@ -102,8 +102,9 @@ def main():
     binary = str(output / "commander-tests")
     shutil.copy2(binaries[0], binary)
 
+    fixture = root / "scripts/remote-fixture"
     with (output / "image.log").open("w") as log:
-        subprocess.run([args.runtime, "build", "--tag", IMAGE, str(root / "scripts/remote-fixture")],
+        subprocess.run([args.runtime, "build", "--tag", IMAGE, "--file", str(fixture / "Containerfile"), str(fixture)],
                        stdout=log, stderr=subprocess.STDOUT, check=True)
     container = f"commander-remotes-{os.getpid()}"
     contained = set()
