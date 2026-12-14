@@ -198,10 +198,14 @@ fn show_password_dialog(source: VPath, request: Request) {
             }
         }
     ));
+    let closed = Rc::new(Cell::new(false));
     dialog.connect_closed(glib::clone!(
+        #[strong]
+        closed,
         #[weak]
         password,
         move |_| {
+            closed.set(true);
             password.set_text("");
             let _ = request.reply.try_send(None);
         }
@@ -211,6 +215,9 @@ fn show_password_dialog(source: VPath, request: Request) {
         let Some(dialog) = weak_dialog.upgrade() else {
             return glib::ControlFlow::Break;
         };
+        if closed.get() || dialog.root().is_none() {
+            return glib::ControlFlow::Break;
+        }
         if request.cancel.is_cancelled() {
             dialog.close();
             return glib::ControlFlow::Break;

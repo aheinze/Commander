@@ -460,8 +460,7 @@ impl SimpleComponent for AppModel {
         paned.set_wide_handle(true);
         paned.set_resize_start_child(true);
         paned.set_resize_end_child(true);
-        paned.set_shrink_start_child(true);
-        paned.set_shrink_end_child(true);
+        layout::configure_pane_shrinking(&paned);
         paned.set_position(model.split_position);
         paned.set_start_child(Some(&panes[0].root));
         paned.set_end_child(Some(&panes[1].root));
@@ -1859,6 +1858,7 @@ impl SimpleComponent for AppModel {
         widgets.topbar.render(self);
         if widgets.paned.orientation() != orientation {
             widgets.paned.set_orientation(orientation);
+            layout::configure_pane_shrinking(&widgets.paned);
             // GTK would rescale the old position against the other axis and leave
             // the panes lopsided; split the new direction evenly instead.
             let paned = widgets.paned.clone();

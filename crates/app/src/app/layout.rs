@@ -1,6 +1,14 @@
 //! Keep enabled file panes inside their allocated split, including late allocations.
 use super::*;
 
+// Stacked panes need their full headers and footers even at minimum window
+// height. Otherwise GTK measures one child below its minimum during resize.
+pub(super) fn configure_pane_shrinking(paned: &gtk::Paned) {
+    let horizontal = paned.orientation() == gtk::Orientation::Horizontal;
+    paned.set_shrink_start_child(horizontal);
+    paned.set_shrink_end_child(horizontal);
+}
+
 pub(super) fn install_pane_constraints(paned: &gtk::Paned) {
     let pending = Rc::new(Cell::new(false));
     // Width/height are getters on GtkWidget, not notifying GObject properties.
@@ -48,12 +56,12 @@ fn schedule(paned: &gtk::Paned, pending: &Rc<Cell<bool>>) {
         if available <= 0 {
             return;
         }
-        let pane_minimum = if paned.orientation() == gtk::Orientation::Horizontal {
-            240
+        // In the vertical layout GTK already includes both minimum heights.
+        let margin = if paned.orientation() == gtk::Orientation::Horizontal {
+            240.min(available / 2)
         } else {
-            120
+            0
         };
-        let margin = pane_minimum.min(available / 2);
         let position = paned.position().clamp(minimum + margin, maximum - margin);
         if position != paned.position() {
             paned.set_position(position);

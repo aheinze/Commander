@@ -178,6 +178,15 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
     let Some(directory) = std::env::var_os("COMMANDER_TEST_ARTIFACTS") else {
         return;
     };
+    // A divider adjustment can invalidate the layout between frames.
+    // Wait for the next allocation and paint before taking the snapshot.
+    let clock = window.frame_clock().unwrap();
+    let painted = Rc::new(Cell::new(false));
+    let ready = Rc::clone(&painted);
+    let handler = clock.connect_after_paint(move |_| ready.set(true));
+    window.queue_draw();
+    wait_until(|| painted.get());
+    clock.disconnect(handler);
     let child = gtk::prelude::GtkWindowExt::child(window).unwrap();
     let snapshot = gtk::Snapshot::new();
     window.snapshot_child(&child, &snapshot);
