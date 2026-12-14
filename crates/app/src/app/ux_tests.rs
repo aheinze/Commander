@@ -37,20 +37,38 @@ pub(super) fn dialog_opening() -> bool {
     OPENING.with_borrow(|pending| pending.as_ref().and_then(glib::WeakRef::upgrade).is_some())
 }
 
-pub(super) fn window_texture(window: &adw::ApplicationWindow, name: &str) -> gdk::Texture {
-    let child = gtk::prelude::GtkWindowExt::child(window).unwrap();
+// A model update can finish before GTK allocates the next frame. Keep the
+// requested widget and let the main loop render it before saving the image.
+#[track_caller]
+pub(super) fn snapshot_node(child: &impl IsA<gtk::Widget>) -> gtk::gsk::RenderNode {
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         let snapshot = gtk::Snapshot::new();
-        window.snapshot_child(&child, &snapshot);
+        child
+            .parent()
+            .expect("attached snapshot target")
+            .snapshot_child(child, &snapshot);
         if let Some(node) = snapshot.to_node() {
-            return window.renderer().unwrap().render_texture(&node, None);
+            return node;
         }
-        assert!(Instant::now() < deadline, "No rendered frame for {name}");
-        window.queue_draw();
+        assert!(
+            Instant::now() < deadline,
+            "No rendered frame for {}",
+            child.type_()
+        );
+        child.queue_draw();
         glib::MainContext::default().iteration(false);
         thread::sleep(Duration::from_millis(5));
     }
+}
+
+#[track_caller]
+pub(super) fn window_texture(window: &adw::ApplicationWindow) -> gdk::Texture {
+    let child = gtk::prelude::GtkWindowExt::child(window).unwrap();
+    window
+        .renderer()
+        .unwrap()
+        .render_texture(snapshot_node(&child), None)
 }
 
 pub(super) fn launch(path: &std::path::Path) -> relm4::Controller<AppModel> {

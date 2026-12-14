@@ -141,12 +141,11 @@ fn snapshot(app: &App, name: &str) {
     settle();
     let directory = std::path::PathBuf::from(std::env::var_os("COMMANDER_TEST_ARTIFACTS").unwrap());
     let child = gtk::prelude::GtkWindowExt::child(app.widget()).unwrap();
-    let snapshot = gtk::Snapshot::new();
-    app.widget().snapshot_child(&child, &snapshot);
+    let node = crate::app::ux_tests::snapshot_node(&child);
     app.widget()
         .renderer()
         .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+        .render_texture(node, None)
         .save_to_png(directory.join(format!("snapshots/{name}.png")))
         .unwrap();
 }

@@ -856,12 +856,11 @@ fn snapshot_dialog(dialog: &adw::Dialog, name: &str) {
     };
     let window = dialog.root().and_downcast::<gtk::Window>().unwrap();
     let child = gtk::prelude::GtkWindowExt::child(&window).unwrap();
-    let snapshot = gtk::Snapshot::new();
-    window.snapshot_child(&child, &snapshot);
+    let node = crate::app::ux_tests::snapshot_node(&child);
     window
         .renderer()
         .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+        .render_texture(node, None)
         .save_to_png(
             std::path::Path::new(&directory)
                 .join("snapshots")
@@ -898,9 +897,7 @@ fn snapshot(app: &relm4::Controller<AppModel>, popover: &gtk::Popover, name: &st
         return;
     };
     let child = popover.first_child().unwrap();
-    let snapshot = gtk::Snapshot::new();
-    popover.snapshot_child(&child, &snapshot);
-    let node = snapshot.to_node().unwrap();
+    let node = crate::app::ux_tests::snapshot_node(&child);
     popover
         .renderer()
         .unwrap()

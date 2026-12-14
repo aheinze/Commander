@@ -188,12 +188,11 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
     wait_until(|| painted.get());
     clock.disconnect(handler);
     let child = gtk::prelude::GtkWindowExt::child(window).unwrap();
-    let snapshot = gtk::Snapshot::new();
-    window.snapshot_child(&child, &snapshot);
+    let node = crate::app::ux_tests::snapshot_node(&child);
     window
         .renderer()
         .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+        .render_texture(node, None)
         .save_to_png(
             Path::new(&directory)
                 .join("snapshots")
@@ -317,11 +316,10 @@ fn gtk_saved_remotes_edit_from_sidebar_save_offline_cancel_and_keep_credentials_
     snapshot(app.widget(), "remote-saved-menu-dark");
     // Popovers use a separate native surface, outside the window snapshot.
     if let Some(directory) = std::env::var_os("COMMANDER_TEST_ARTIFACTS") {
-        let snapshot = gtk::Snapshot::new();
-        menu.snapshot_child(&menu.first_child().unwrap(), &snapshot);
+        let node = crate::app::ux_tests::snapshot_node(&menu.first_child().unwrap());
         menu.renderer()
             .unwrap()
-            .render_texture(snapshot.to_node().unwrap(), None)
+            .render_texture(node, None)
             .save_to_png(Path::new(&directory).join("snapshots/remote-saved-menu-content-dark.png"))
             .unwrap();
     }

@@ -73,15 +73,13 @@ fn gtk_fresh_folder_navigation_clears_selection_but_history_restores_it() {
         assert_clear(&app, mode);
         if mode == PaneViewMode::List {
             let window = app.widget();
-            let snapshot = gtk::Snapshot::new();
-            window.snapshot_child(
+            let node = crate::app::ux_tests::snapshot_node(
                 &gtk::prelude::GtkWindowExt::child(window).unwrap(),
-                &snapshot,
             );
             window
                 .renderer()
                 .unwrap()
-                .render_texture(snapshot.to_node().unwrap(), None)
+                .render_texture(node, None)
                 .save_to_png(
                     std::path::Path::new(&std::env::var_os("COMMANDER_TEST_ARTIFACTS").unwrap())
                         .join("snapshots/folder-with-no-selection.png"),

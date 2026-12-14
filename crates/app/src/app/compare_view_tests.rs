@@ -155,12 +155,11 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
         thread::sleep(Duration::from_millis(5));
     }
     let child = gtk::prelude::GtkWindowExt::child(window).unwrap();
-    let snapshot = gtk::Snapshot::new();
-    window.snapshot_child(&child, &snapshot);
+    let node = crate::app::ux_tests::snapshot_node(&child);
     window
         .renderer()
         .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+        .render_texture(node, None)
         .save_to_png(std::path::Path::new(&directory).join(format!("{name}.png")))
         .unwrap();
 }

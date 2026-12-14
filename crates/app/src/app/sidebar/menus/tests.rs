@@ -324,11 +324,10 @@ fn snapshot(menu: &gtk::Popover, name: &str) {
         glib::MainContext::default().iteration(false);
         thread::sleep(Duration::from_millis(2));
     }
-    let snapshot = gtk::Snapshot::new();
-    menu.snapshot_child(&menu.first_child().unwrap(), &snapshot);
+    let node = crate::app::ux_tests::snapshot_node(&menu.first_child().unwrap());
     menu.renderer()
         .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+        .render_texture(node, None)
         .save_to_png(
             std::path::Path::new(&std::env::var_os("COMMANDER_TEST_ARTIFACTS").unwrap())
                 .join("snapshots")

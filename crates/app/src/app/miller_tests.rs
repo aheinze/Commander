@@ -1194,9 +1194,7 @@ fn check_centered_topbar(app: &relm4::Controller<AppModel>) {
                 .is_ancestor(&widgets.global_search)
         );
         if let Some(directory) = std::env::var_os("COMMANDER_MILLER_SNAPSHOT_DIR") {
-            let snapshot = gtk::Snapshot::new();
-            bar.parent().unwrap().snapshot_child(bar, &snapshot);
-            let node = snapshot.to_node().unwrap();
+            let node = crate::app::ux_tests::snapshot_node(bar);
             app.widget()
                 .renderer()
                 .unwrap()
@@ -1387,11 +1385,9 @@ pub(super) fn snapshot_popover(
     let Some(directory) = std::env::var_os("COMMANDER_MILLER_SNAPSHOT_DIR") else {
         return;
     };
-    let snapshot = gtk::Snapshot::new();
     // Include the contents surface so light-menu screenshots are not transparent.
     let child = popover.child().unwrap().parent().unwrap();
-    child.parent().unwrap().snapshot_child(&child, &snapshot);
-    let node = snapshot.to_node().unwrap();
+    let node = crate::app::ux_tests::snapshot_node(&child);
     window
         .renderer()
         .unwrap()

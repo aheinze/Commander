@@ -56,7 +56,7 @@ fn capture(window: &adw::ApplicationWindow, name: &str) {
         }
         thread::sleep(Duration::from_millis(5));
     }
-    crate::app::ux_tests::window_texture(window, name)
+    crate::app::ux_tests::window_texture(window)
         .save_to_png(
             std::path::Path::new(&std::env::var_os("COMMANDER_TEST_ARTIFACTS").unwrap())
                 .join(format!("snapshots/{name}.png")),

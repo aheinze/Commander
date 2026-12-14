@@ -217,9 +217,7 @@ fn snapshot_dialog(window: &adw::ApplicationWindow) {
         thread::sleep(Duration::from_millis(5));
     }
     let child = gtk::prelude::GtkWindowExt::child(window).unwrap();
-    let snapshot = gtk::Snapshot::new();
-    child.parent().unwrap().snapshot_child(&child, &snapshot);
-    let node = snapshot.to_node().unwrap();
+    let node = crate::app::ux_tests::snapshot_node(&child);
     window
         .renderer()
         .unwrap()

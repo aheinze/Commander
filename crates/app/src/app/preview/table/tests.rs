@@ -259,7 +259,7 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
         glib::MainContext::default().iteration(false);
         thread::sleep(Duration::from_millis(2));
     }
-    let texture = crate::app::ux_tests::window_texture(window, name);
+    let texture = crate::app::ux_tests::window_texture(window);
     texture
         .save_to_png(
             std::path::Path::new(&std::env::var_os("COMMANDER_TEST_ARTIFACTS").unwrap())

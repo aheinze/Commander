@@ -474,9 +474,7 @@ fn snapshot(app: &relm4::Controller<AppModel>, name: &str) {
     }
     let widgets = app.widgets();
     let sidebar = &widgets.sidebar_revealer;
-    let snapshot = gtk::Snapshot::new();
-    sidebar.parent().unwrap().snapshot_child(sidebar, &snapshot);
-    let node = snapshot.to_node().unwrap();
+    let node = crate::app::ux_tests::snapshot_node(sidebar);
     app.widget()
         .renderer()
         .unwrap()

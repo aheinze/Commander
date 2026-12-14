@@ -321,9 +321,7 @@ fn snapshot(dialog: &adw::Dialog, name: &str) {
         return;
     };
     let child = dialog.first_child().unwrap();
-    let snapshot = gtk::Snapshot::new();
-    child.parent().unwrap().snapshot_child(&child, &snapshot);
-    let node = snapshot.to_node().unwrap();
+    let node = crate::app::ux_tests::snapshot_node(&child);
     let renderer = dialog
         .root()
         .and_downcast::<gtk::Window>()

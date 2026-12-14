@@ -208,12 +208,11 @@ fn gtk_breadcrumbs_navigate_exactly_and_preserve_location_edits() {
         drain();
         if let Some(directory) = std::env::var_os("COMMANDER_BREADCRUMB_SNAPSHOT_DIR") {
             let child = popover.first_child().unwrap();
-            let snapshot = gtk::Snapshot::new();
-            popover.snapshot_child(&child, &snapshot);
+            let node = crate::app::ux_tests::snapshot_node(&child);
             popover
                 .renderer()
                 .unwrap()
-                .render_texture(snapshot.to_node().unwrap(), None)
+                .render_texture(node, None)
                 .save_to_png(std::path::Path::new(&directory).join("breadcrumb-parents.png"))
                 .unwrap();
         }
@@ -404,12 +403,11 @@ fn snapshot(app: &relm4::Controller<AppModel>, name: &str) {
         return;
     };
     let child = gtk::prelude::GtkWindowExt::child(app.widget()).unwrap();
-    let snapshot = gtk::Snapshot::new();
-    child.parent().unwrap().snapshot_child(&child, &snapshot);
+    let node = crate::app::ux_tests::snapshot_node(&child);
     app.widget()
         .renderer()
         .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+        .render_texture(node, None)
         .save_to_png(std::path::Path::new(&directory).join(format!("{name}.png")))
         .unwrap();
 }

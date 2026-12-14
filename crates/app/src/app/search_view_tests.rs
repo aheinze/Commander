@@ -352,9 +352,7 @@ fn snapshot_search(app: &relm4::Controller<AppModel>, name: &str) {
         thread::sleep(Duration::from_millis(5));
     }
     let child = gtk::prelude::GtkWindowExt::child(app.widget()).unwrap();
-    let snapshot = gtk::Snapshot::new();
-    app.widget().snapshot_child(&child, &snapshot);
-    let node = snapshot.to_node().unwrap();
+    let node = crate::app::ux_tests::snapshot_node(&child);
     app.widget()
         .renderer()
         .unwrap()
@@ -907,14 +905,13 @@ fn snapshot_search_menu(app: &relm4::Controller<AppModel>, menu: &gtk::Popover, 
     assert!(menu.width() <= 410);
     assert!(menu.height() <= app.widget().height());
     let child = menu.first_child().unwrap();
-    let snapshot = gtk::Snapshot::new();
-    menu.snapshot_child(&child, &snapshot);
+    let node = crate::app::ux_tests::snapshot_node(&child);
     let Some(directory) = std::env::var_os("COMMANDER_SEARCH_SNAPSHOT_DIR") else {
         return;
     };
     menu.renderer()
         .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+        .render_texture(node, None)
         .save_to_png(std::path::Path::new(&directory).join(format!("{name}.png")))
         .unwrap();
 }

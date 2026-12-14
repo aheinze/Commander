@@ -16,15 +16,13 @@ fn snapshot(app: &relm4::Controller<AppModel>, name: &str) {
     let Some(directory) = std::env::var_os("COMMANDER_TEST_ARTIFACTS") else {
         return;
     };
-    let snapshot = gtk::Snapshot::new();
-    app.widget().snapshot_child(
+    let node = crate::app::ux_tests::snapshot_node(
         &gtk::prelude::GtkWindowExt::child(app.widget()).unwrap(),
-        &snapshot,
     );
     app.widget()
         .renderer()
         .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+        .render_texture(node, None)
         .save_to_png(std::path::Path::new(&directory).join(format!("snapshots/{name}.png")))
         .unwrap();
 }

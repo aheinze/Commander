@@ -53,7 +53,7 @@ fn snapshot(window: &adw::ApplicationWindow, name: &str) {
     let Some(directory) = std::env::var_os("COMMANDER_TEST_ARTIFACTS") else {
         return;
     };
-    let texture = crate::app::ux_tests::window_texture(window, name);
+    let texture = crate::app::ux_tests::window_texture(window);
     texture
         .save_to_png(
             Path::new(&directory)
