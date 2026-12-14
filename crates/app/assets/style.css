@@ -263,12 +263,14 @@ menubutton.topbar-more-menu > button {
   min-width: 30px;
   padding: 0;
 }
-.compact-topbar menubutton.topbar-menu > button {
-  min-width: 26px;
-  padding: 0 6px;
+.compact-topbar .toolbar-primary {
+  padding: 0 4px;
 }
-.compact-topbar menubutton.topbar-more-menu > button,
-.compact-topbar .topbar-utility-button {
+.compact-topbar .toolbar-window-controls {
+  margin: 0;
+}
+.compact-topbar .toolbar-icon,
+.compact-topbar menubutton.topbar-menu > button {
   min-width: 26px;
   padding: 0;
 }

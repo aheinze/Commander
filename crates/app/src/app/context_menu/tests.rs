@@ -301,12 +301,18 @@ fn gtk_context_menu_search_keyboard_selection_and_paste_destination() {
         .emit_clicked();
     snapshot(&app, &popover, "context-compact");
     key(&app, &popover, gdk::Key::End);
-    assert_eq!(focused_label(&app).as_deref(), Some("Clear tag"));
+    assert_eq!(focused_label(&app).as_deref(), Some("Secure delete…"));
     let scroll = find::<gtk::ScrolledWindow>(popover.upcast_ref()).unwrap();
     assert!(
         scroll.vadjustment().value() > 0.0,
         "Keyboard focus must scroll into view"
     );
+    // Tags are on the main page, directly before More actions.
+    key(&app, &popover, gdk::Key::Left);
+    key(&app, &popover, gdk::Key::End);
+    assert_eq!(focused_label(&app).as_deref(), Some("More actions"));
+    key(&app, &popover, gdk::Key::Up);
+    assert_eq!(focused_label(&app).as_deref(), Some("Clear tag"));
     popover.popdown();
     app.widget().close();
 }
@@ -559,12 +565,21 @@ fn gtk_tab_folder_menu_targets_inactive_tabs_and_preserves_selection() {
         show_permanent_delete_dialog(PaneId::Left, sources.clone(), true, app.sender().clone());
         wait_until(|| app.widget().visible_dialog().is_some());
         let dialog = app.widget().visible_dialog().unwrap();
-        let body = alert_body(dialog.upcast_ref()).unwrap();
-        assert!(body.contains("Trash is not available"));
-        assert!(body.contains("all 2 selected items"));
-        assert!(body.contains("cannot be undone"));
-        assert!(body.contains(&remote_folder.display().to_string()));
-        assert!(body.contains(&remote_file.display().to_string()));
+        // The warning, prompt and reviewed paths are separate visible labels.
+        let mut labels = Vec::new();
+        visible_labels(dialog.upcast_ref(), &mut labels);
+        assert!(
+            labels
+                .iter()
+                .any(|text| text.contains("Trash is not available"))
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|text| text.contains("2 selected items") && text.contains("cannot be undone"))
+        );
+        assert!(labels.contains(&remote_folder.display().to_string()));
+        assert!(labels.contains(&remote_file.display().to_string()));
         assert_eq!(
             dialog.default_widget().unwrap(),
             dialog_response(&dialog, "Cancel").upcast::<gtk::Widget>()
@@ -600,20 +615,18 @@ fn gtk_tab_folder_menu_targets_inactive_tabs_and_preserves_selection() {
     app.widget().close();
 }
 
-fn alert_body(widget: &gtk::Widget) -> Option<String> {
-    if let Some(label) = widget.downcast_ref::<gtk::Label>()
-        && label.has_css_class("alert-body")
-    {
-        return Some(label.text().to_string());
+fn visible_labels(widget: &gtk::Widget, labels: &mut Vec<String>) {
+    if !widget.is_visible() {
+        return;
+    }
+    if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+        labels.push(label.text().to_string());
     }
     let mut child = widget.first_child();
     while let Some(widget) = child {
         child = widget.next_sibling();
-        if let Some(body) = alert_body(&widget) {
-            return Some(body);
-        }
+        visible_labels(&widget, labels);
     }
-    None
 }
 
 fn dialog_response(dialog: &adw::Dialog, label: &str) -> gtk::Button {
@@ -871,7 +884,9 @@ fn snapshot(app: &relm4::Controller<AppModel>, popover: &gtk::Popover, name: &st
     );
     assert!(
         popover.height() <= app.widget().height(),
-        "Menu must fit the window height"
+        "Menu height {} must fit the {}px window",
+        popover.height(),
+        app.widget().height()
     );
     let directory = std::env::var_os("COMMANDER_CONTEXT_SNAPSHOT_DIR")
         .map(std::path::PathBuf::from)

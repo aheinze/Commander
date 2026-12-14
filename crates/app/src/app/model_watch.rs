@@ -973,7 +973,15 @@ mod tests {
             .position(|entry| entry.name() == "Child")
             .unwrap() as u32;
         app.emit(AppMsg::MillerOpen(PaneId::Left, 0, row));
-        wait_until(|| has_file(&app, PaneId::Left, "note.txt"));
+        // The parent retains keyboard focus while the new column loads.
+        wait_until(|| {
+            app.model()
+                .pane(PaneId::Left)
+                .miller_columns
+                .get(1)
+                .and_then(|column| column.listing.as_ref())
+                .is_some_and(|listing| listing.rows().any(|entry| entry.name() == "note.txt"))
+        });
         assert_eq!(
             app.model().focused_path(PaneId::Left),
             Some(VPath::from(child.as_path()))

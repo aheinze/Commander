@@ -372,9 +372,13 @@ fn gtk_archive_browser_navigation_copy_out_nested_archives_and_restore() {
     app.emit(AppMsg::ExecuteCommand(CommandId::SecureDelete));
     wait_until(|| app.model().pane(PaneId::Left).error.is_some());
     assert!(readme.as_path().exists());
+    // Archive refresh reopens the mount before starting the new listing.
+    let generation = app.model().pane(PaneId::Left).generation;
     app.emit(AppMsg::Refresh(PaneId::Left));
     wait_until(|| {
-        !app.model().pane(PaneId::Left).loading && app.model().pane(PaneId::Left).error.is_none()
+        let model = app.model();
+        let pane = model.pane(PaneId::Left);
+        pane.generation != generation && !pane.loading && pane.error.is_none()
     });
     app.emit(AppMsg::OpenRow(PaneId::Left, row(&app, "nested.zip")));
     let virtual_nested = VPath::from(bundle.join("Documents/nested.zip"));
@@ -1016,9 +1020,11 @@ fn gtk_archive_actions_undo_redo_restart_and_recovery() {
         .into_iter()
         .filter_map(|widget| widget.downcast::<gtk::Button>().ok())
         .find(|button| {
-            button
-                .label()
-                .is_some_and(|label| label.starts_with("Update archive"))
+            descendants(button).iter().any(|child| {
+                child
+                    .downcast_ref::<gtk::Label>()
+                    .is_some_and(|label| label.is_visible() && label.text() == "Update archive")
+            })
         })
         .unwrap();
     row.emit_clicked();

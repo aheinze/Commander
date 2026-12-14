@@ -172,9 +172,11 @@ fn gtk_list_headers_sort_files_and_follow_the_sort_controls() {
     settle(Duration::from_millis(200));
     let pointer = Pointer::connect();
     let click = |title: &str| {
-        let bounds = header_title(&view, title)
-            .compute_bounds(app.widget())
-            .unwrap();
+        let button = header_title(&view, title);
+        // A newly enabled column can be mapped a frame before allocation.
+        // Only aim the real pointer once the header has a hit area.
+        wait(|| button.is_mapped() && button.width() > 0 && button.height() > 0);
+        let bounds = button.compute_bounds(app.widget()).unwrap();
         pointer.move_to(
             &position,
             f64::from(bounds.x() + bounds.width() / 2.0),
@@ -204,10 +206,23 @@ fn gtk_list_headers_sort_files_and_follow_the_sort_controls() {
     wait(|| header() == (Some("modified".to_owned()), gtk::SortType::Ascending));
     app.emit(AppMsg::ToggleSortDirection(PaneId::Left));
     wait(|| header() == (Some("modified".to_owned()), gtk::SortType::Descending));
-    // Type has no column, so its sort clears the arrows.
+    // Type is a sortable column, hidden by default. Its arrow should be
+    // correct when the user enables the column after sorting from the menu.
     app.emit(AppMsg::SetSort(PaneId::Left, SortKey::Kind));
-    wait(|| header().0.is_none());
+    wait(|| header() == (Some("kind".to_owned()), gtk::SortType::Descending));
     assert_eq!(sort(&app), (SortKey::Kind, SortDirection::Descending));
+    let kind = sorter.primary_sort_column().unwrap();
+    assert!(!kind.is_visible());
+    let mut columns = app.model().list_columns.clone();
+    columns.kind = true;
+    app.emit(AppMsg::UpdateListColumns(columns));
+    wait(|| kind.is_visible());
+    assert_eq!(
+        header(),
+        (Some("kind".to_owned()), gtk::SortType::Descending)
+    );
+    click("Type");
+    wait(|| sort(&app) == (SortKey::Kind, SortDirection::Ascending));
     click("Size");
     wait(|| sort(&app) == (SortKey::Size, SortDirection::Ascending));
     app.widget().close();

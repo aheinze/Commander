@@ -75,6 +75,9 @@ fn menu(
     icon_slot.set_valign(gtk::Align::Center);
     icon_slot.append(&gtk::Image::from_icon_name(icon));
     let title = gtk::Label::new(Some(label));
+    // Let the window shrink below the inline layout's minimum before the
+    // next allocation moves the filter to its own row or hides these labels.
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     let chevron = gtk::Image::from_icon_name("commander-chevron-down-symbolic");
     chevron.set_pixel_size(9);
     chevron.add_css_class("topbar-menu-chevron");
@@ -659,6 +662,7 @@ impl TopBarWidgets {
         }
         // The breadcrumb still identifies the folder when the bar becomes icon-only.
         self.location.set_visible(layout < 2);
+        self.primary.set_spacing(if layout == 2 { 2 } else { 8 });
         let inline = layout == 0;
         // Three equal regions guarantee centering and prevent either side from
         // taking the filter's space. The title ellipsizes within its region.

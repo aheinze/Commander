@@ -671,12 +671,16 @@ pub(super) fn build_menu(
     }
     actions.append(&more_button);
     let height = parent.root().map_or(720, |root| root.height());
+    // Account for the title, search field and Back button even on the first
+    // page, so switching to More actions never pushes the menu off screen.
+    let header_height = shell.measure(gtk::Orientation::Vertical, -1).1;
+    let frame_height = 112; // Popover padding, border and shadow.
     let scroll = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
         .overlay_scrolling(false)
         .propagate_natural_height(true)
-        .max_content_height((height - 150).clamp(160, 500))
+        .max_content_height((height - header_height - frame_height).clamp(120, 500))
         .child(&actions)
         .build();
     shell.append(&scroll);

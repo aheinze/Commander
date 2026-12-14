@@ -143,8 +143,14 @@ fn gtk_archive_selected_folder_beside_it_and_round_trip_all_contents() {
     std::fs::remove_file(marker).unwrap();
     wait_until(|| !marker_visible());
 
-    // Opening the folder initially focuses its child. After focusing an ancestor,
-    // Right explicitly enters that child before its keyboard commands apply.
+    // Opening the folder keeps the parent selected. Right enters the child
+    // before End can select the last file in that column.
+    assert_eq!(
+        app.model().pane(PaneId::Left).active_miller_column(),
+        Some(0)
+    );
+    app.emit(AppMsg::MoveCursorHorizontal(1, false));
+    wait_until(|| app.model().pane(PaneId::Left).active_miller_column() == Some(1));
     app.emit(AppMsg::MoveCursorTo(CursorTarget::Last, false));
     wait_until(|| {
         app.model().operation_sources(PaneId::Left)

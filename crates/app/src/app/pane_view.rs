@@ -963,11 +963,14 @@ impl PaneWidgets {
         status.set_xalign(0.0);
         status.set_hexpand(true);
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        status.set_width_chars(1);
+        // Reserve the item count before sharing spare width with the branch
+        // name and available space. All three labels can shrink in a split.
+        status.set_width_chars(10);
         status_box.append(&spinner);
         status_box.append(&status);
         let free_space_label = gtk::Label::new(None);
         free_space_label.add_css_class("pane-free-space");
+        free_space_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         free_space_label.set_visible(false);
         status_box.append(&free_space_label);
         let git = pane_git::GitStatusWidgets::new();
@@ -1299,6 +1302,7 @@ impl PaneWidgets {
         let spinning = state.loading || opening_archive.is_some();
         if self.rendered_spinner != Some(spinning) {
             self.rendered_spinner = Some(spinning);
+            self.spinner.set_visible(spinning);
             self.spinner.set_spinning(spinning);
         }
         let loading_text = state.active().listing.as_ref().map_or_else(
