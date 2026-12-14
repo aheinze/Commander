@@ -56,15 +56,7 @@ fn capture(window: &adw::ApplicationWindow, name: &str) {
         }
         thread::sleep(Duration::from_millis(5));
     }
-    let snapshot = gtk::Snapshot::new();
-    window.snapshot_child(
-        &gtk::prelude::GtkWindowExt::child(window).unwrap(),
-        &snapshot,
-    );
-    window
-        .renderer()
-        .unwrap()
-        .render_texture(snapshot.to_node().unwrap(), None)
+    crate::app::ux_tests::window_texture(window, name)
         .save_to_png(
             std::path::Path::new(&std::env::var_os("COMMANDER_TEST_ARTIFACTS").unwrap())
                 .join(format!("snapshots/{name}.png")),
