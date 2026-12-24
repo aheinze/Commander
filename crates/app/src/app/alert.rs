@@ -7,6 +7,9 @@
 
 use super::*;
 
+/// The widest a sheet gets.
+const MAX_WIDTH: i32 = 540;
+
 struct Response {
     id: String,
     label: String,
@@ -109,10 +112,10 @@ impl AlertSheet {
         actions.set_halign(gtk::Align::End);
         root.append(&actions);
         let clamp = adw::Clamp::builder()
-            .maximum_size(540)
+            .maximum_size(MAX_WIDTH)
             // A lower threshold makes the clamp ask for more width than it
             // gives its child, which left wide empty margins around the sheet.
-            .tightening_threshold(540)
+            .tightening_threshold(MAX_WIDTH)
             .child(&root)
             .build();
         dialog.set_child(Some(&clamp));
@@ -257,7 +260,18 @@ impl AlertSheet {
     }
 
     pub(super) fn present(&self, parent: Option<&impl IsA<gtk::Widget>>) {
-        let default_button = self.build_actions();
+        let too_many = self
+            .responses
+            .borrow()
+            .iter()
+            .filter(|r| !r.in_menu)
+            .count()
+            > 3;
+        let mut default_button = self.build_actions(too_many);
+        // Long labels or a wide font would push the sheet past its width.
+        if !too_many && self.actions.measure(gtk::Orientation::Horizontal, -1).1 > MAX_WIDTH {
+            default_button = self.build_actions(true);
+        }
         let sheet = self.clone();
         self.dialog.connect_closed(move |_| {
             if sheet.responded.replace(true) {
@@ -278,13 +292,12 @@ impl AlertSheet {
         }
     }
 
-    fn build_actions(&self) -> Option<gtk::Button> {
+    fn build_actions(&self, stacked: bool) -> Option<gtk::Button> {
         while let Some(previous) = self.actions.first_child() {
             self.actions.remove(&previous);
         }
         self.buttons.borrow_mut().clear();
         let responses = self.responses.borrow();
-        let stacked = responses.iter().filter(|r| !r.in_menu).count() > 3;
         if stacked {
             self.actions.set_orientation(gtk::Orientation::Vertical);
             self.actions.set_halign(gtk::Align::Fill);

@@ -61,12 +61,12 @@ msgstr "Warten Sie, bis alle Dateivorgänge abgeschlossen sind, bevor Sie etwas 
 #: crates/app/src/app/action_policy.rs
 #: crates/app/src/app/model_jobs.rs
 msgid "There is nothing to undo"
-msgstr "Es gibt nichts rückgängig zu machen"
+msgstr "Nichts rückgängig zu machen"
 
 #: crates/app/src/app/action_policy.rs
 #: crates/app/src/app/model_jobs.rs
 msgid "There is nothing to redo"
-msgstr "Es gibt nichts zu wiederholen"
+msgstr "Nichts zu wiederholen"
 
 #: crates/app/src/app/action_policy.rs
 #: crates/app/src/app/archive_actions.rs
@@ -8182,11 +8182,11 @@ msgstr "Dateien sicher löschen …"
 
 #: crates/app/src/commands.rs
 msgid "Undo last file operation"
-msgstr "Letzten Vorgang rückgängig machen"
+msgstr "Vorgang rückgängig machen"
 
 #: crates/app/src/commands.rs
 msgid "Redo last file operation"
-msgstr "Letzten Vorgang wiederholen"
+msgstr "Vorgang wiederholen"
 
 #: crates/app/src/commands.rs
 msgid "Search file contents"

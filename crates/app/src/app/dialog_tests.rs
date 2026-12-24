@@ -175,6 +175,35 @@ fn gtk_an_alert_is_answered_once_and_shortcuts_are_listed_in_german() {
     wait(|| gallery.visible().is_none());
     assert_eq!(answers.get(), 1);
 
+    // Answers that do not fit side by side go below each other.
+    let rows = |name: &str, labels: [&str; 3]| {
+        let alert = AlertSheet::new(Some("Which one?"), None);
+        for label in labels {
+            alert.add_response(label, label);
+        }
+        alert.set_default_response(Some(labels[2]));
+        alert.present(Some(app.widget()));
+        let dialog = gallery.check(name);
+        let focused = button(&dialog, labels[2]).unwrap();
+        assert!(
+            focused.is_focus(),
+            "{name}: the default answer has no focus"
+        );
+        let tops = labels.map(|label| {
+            let bounds = button(&dialog, label).unwrap().compute_bounds(&dialog);
+            bounds.unwrap().y() as i32
+        });
+        gallery.close(&dialog);
+        tops.iter().collect::<std::collections::HashSet<_>>().len()
+    };
+    assert_eq!(rows("answers-short", ["Close", "Skip", "Replace"]), 1);
+    let long = [
+        "Close without changing anything",
+        "Restore every original file",
+        "Retry all of the remaining items",
+    ];
+    assert_eq!(rows("answers-long", long), 3);
+
     assert!(i18n::use_language("de"));
     dialogs::show_shortcut_reference(&app.model().keymap);
     let dialog = gallery.check("shortcuts-german");
