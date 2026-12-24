@@ -12,6 +12,8 @@ struct Response {
     label: String,
     appearance: adw::ResponseAppearance,
     enabled: bool,
+    /// Lives in the “More” menu instead of the button row.
+    in_menu: bool,
 }
 
 /// A response handler and the response id it listens for (`None` for all).
@@ -58,7 +60,8 @@ impl AlertSheet {
         let close = chrome::dialog_close_button(&dialog);
         close.set_valign(gtk::Align::Start);
         heading_row.append(&close);
-        content.append(&heading_row);
+        heading_row.add_css_class("alert-sheet-header");
+        root.append(&heading_row);
         if let Some(body) = body {
             let label = gtk::Label::new(Some(body));
             label.set_xalign(0.0);
@@ -91,14 +94,25 @@ impl AlertSheet {
         }
         extra.set_visible(false);
         content.append(&extra);
-        root.append(&content);
+        // In a small window the middle scrolls, so the heading and the buttons
+        // that answer it always stay in view.
+        let middle = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .propagate_natural_width(true)
+            .vexpand(true)
+            .child(&content)
+            .build();
+        root.append(&middle);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         actions.add_css_class("dialog-actions");
         actions.set_halign(gtk::Align::End);
         root.append(&actions);
         let clamp = adw::Clamp::builder()
             .maximum_size(540)
-            .tightening_threshold(440)
+            // A lower threshold makes the clamp ask for more width than it
+            // gives its child, which left wide empty margins around the sheet.
+            .tightening_threshold(540)
             .child(&root)
             .build();
         dialog.set_child(Some(&clamp));
@@ -133,7 +147,17 @@ impl AlertSheet {
             label: label.to_owned(),
             appearance: adw::ResponseAppearance::Default,
             enabled: true,
+            in_menu: false,
         });
+    }
+
+    /// Adds a less common choice to the “More” menu at the start of the button
+    /// row, so the usual answers stay short enough to read at a glance.
+    pub(super) fn add_menu_response(&self, id: &str, label: &str) {
+        self.add_response(id, label);
+        if let Some(response) = self.responses.borrow_mut().last_mut() {
+            response.in_menu = true;
+        }
     }
 
     pub(super) fn set_response_appearance(&self, id: &str, appearance: adw::ResponseAppearance) {
@@ -260,7 +284,7 @@ impl AlertSheet {
         }
         self.buttons.borrow_mut().clear();
         let responses = self.responses.borrow();
-        let stacked = responses.len() > 3;
+        let stacked = responses.iter().filter(|r| !r.in_menu).count() > 3;
         if stacked {
             self.actions.set_orientation(gtk::Orientation::Vertical);
             self.actions.set_halign(gtk::Align::Fill);
@@ -268,7 +292,9 @@ impl AlertSheet {
         }
         let default_response = self.default_response.borrow().clone();
         let close_response = self.close_response.borrow().clone();
-        let mut order: Vec<usize> = (0..responses.len()).collect();
+        let mut order: Vec<usize> = (0..responses.len())
+            .filter(|&idx| !responses[idx].in_menu)
+            .collect();
         if stacked {
             // In vertical button stacks, place the suggested/default CTA at the
             // top, secondary actions in the middle, destructive actions below
@@ -288,6 +314,10 @@ impl AlertSheet {
                 }
             });
         }
+        if responses.iter().any(|response| response.in_menu) {
+            self.actions.append(&self.build_menu(&responses));
+            self.actions.set_halign(gtk::Align::Fill);
+        }
         let mut default_button = None;
         for idx in order {
             let response = &responses[idx];
@@ -303,11 +333,7 @@ impl AlertSheet {
             }
             let sheet = self.clone();
             let id = response.id.clone();
-            button.connect_clicked(move |_| {
-                sheet.responded.set(true);
-                sheet.emit(&id);
-                sheet.dialog.close();
-            });
+            button.connect_clicked(move |_| sheet.respond(&id));
             if default_response.as_deref() == Some(response.id.as_str()) {
                 self.dialog.set_default_widget(Some(&button));
                 default_button = Some(button.clone());
@@ -318,6 +344,51 @@ impl AlertSheet {
             self.actions.append(&button);
         }
         default_button
+    }
+
+    fn build_menu(&self, responses: &[Response]) -> gtk::MenuButton {
+        let choices = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let popover = gtk::Popover::new();
+        popover.add_css_class("alert-menu");
+        for response in responses.iter().filter(|response| response.in_menu) {
+            let button = gtk::Button::with_label(&response.label);
+            button.add_css_class("context-menu-item");
+            button.add_css_class("flat");
+            if let Some(label) = button.child().and_downcast::<gtk::Label>() {
+                label.set_xalign(0.0);
+            }
+            button.set_sensitive(response.enabled);
+            let sheet = self.clone();
+            let id = response.id.clone();
+            let popover = popover.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                sheet.respond(&id);
+            });
+            self.buttons
+                .borrow_mut()
+                .insert(response.id.clone(), button.clone());
+            choices.append(&button);
+        }
+        popover.set_child(Some(&choices));
+        let menu = gtk::MenuButton::builder()
+            .label(tr("More"))
+            .always_show_arrow(true)
+            .direction(gtk::ArrowType::Up)
+            .popover(&popover)
+            .halign(gtk::Align::Start)
+            .hexpand(true)
+            .build();
+        menu.add_css_class("alert-more");
+        menu
+    }
+
+    fn respond(&self, id: &str) {
+        self.responded.set(true);
+        self.emit(id);
+        self.dialog.close();
     }
 
     fn emit(&self, id: &str) {

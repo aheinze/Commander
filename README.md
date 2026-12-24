@@ -77,6 +77,7 @@ for the details of cancellation, retained originals, and recovery.
 Choose light or dark appearance, color themes, and the panels you want in view.
 Restore your tabs on startup, organize Favorites, and control recent-location
 history. Add custom context-menu tools for the commands you use repeatedly.
+Use Commander in English or German; it follows the language of your desktop.
 Settings also includes an About page with version information, release notes,
 update checks, verified downloads from signed releases, and copyable details for
 troubleshooting.
@@ -163,7 +164,8 @@ them, or press **F1** for the searchable shortcut reference.
 Commander is written in Rust with GTK4, libadwaita, and Relm4. Bug reports, workflow
 feedback, and contributions are welcome. [Open an issue](https://github.com/aheinze/Commander/issues)
 with what you were trying to do and what happened; the About page's **Copy details**
-button provides version and runtime information.
+button provides version and runtime information. To improve a translation or add a
+language, see the [translation guide](po/README.md).
 
 For a development build, run `./dev.sh`. Before submitting code, run:
 

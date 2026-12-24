@@ -194,9 +194,9 @@ pub(super) fn show_remote_dialog(
     let is_editing = editing.is_some();
     let (dialog, view) = utility_dialog(
         if is_editing {
-            "Edit Remote Storage"
+            tr("Edit Remote Storage")
         } else {
-            "Connect to Server"
+            tr("Connect to Server")
         },
         560,
         if is_editing { 540 } else { 660 },
@@ -205,9 +205,9 @@ pub(super) fn show_remote_dialog(
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
 
     let connect = gtk::Button::with_label(if is_editing {
-        "Save and connect"
+        tr("Save and connect")
     } else {
-        "Connect"
+        tr("Connect")
     });
     if !is_editing {
         connect.add_css_class("suggested-action");
@@ -222,19 +222,19 @@ pub(super) fn show_remote_dialog(
 
     let list = gtk::Box::new(gtk::Orientation::Vertical, 1);
     list.add_css_class("remote-list");
-    let network_header = section_header("On your network");
+    let network_header = section_header(tr("On your network"));
     let spinner = gtk::Spinner::new();
     spinner.set_spinning(true);
     spinner.add_css_class("remote-spinner");
     network_header.append(&spinner);
-    let network_status = gtk::Label::new(Some("Searching…"));
+    let network_status = gtk::Label::new(Some(tr("Searching…")));
     network_status.add_css_class("remote-section-status");
     network_header.append(&network_status);
     list.append(&network_header);
     let network_rows = gtk::Box::new(gtk::Orientation::Vertical, 1);
     list.append(&network_rows);
     if !recent.is_empty() {
-        list.append(&section_header("Recent"));
+        list.append(&section_header(tr("Recent")));
         for uri in &recent {
             let title = uri
                 .split_once("://")
@@ -256,9 +256,9 @@ pub(super) fn show_remote_dialog(
     if !is_editing {
         content.append(&list);
     } else {
-        let hint = gtk::Label::new(Some(
+        let hint = gtk::Label::new(Some(tr(
             "Save updates this location without connecting. Existing keyring passwords are kept. To use a new password, choose Save and connect.",
-        ));
+        )));
         hint.set_xalign(0.0);
         hint.set_wrap(true);
         hint.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -277,11 +277,11 @@ pub(super) fn show_remote_dialog(
     root.append(&scrolled);
 
     let actions = dialog_actions();
-    let cancel = gtk::Button::with_label("Cancel");
+    let cancel = gtk::Button::with_label(tr("Cancel"));
     actions.append(&cancel);
     actions.append(&connect);
     if let Some(replacing) = editing.clone() {
-        let save = gtk::Button::with_label("Save");
+        let save = gtk::Button::with_label(tr("Save"));
         save.add_css_class("suggested-action");
         form.set_save_button(&save, &dialog);
         actions.append(&save);
@@ -368,10 +368,10 @@ pub(super) fn show_remote_dialog(
                 return;
             }
             if servers.is_empty() {
-                network_status.set_label("0 servers");
-                let empty = gtk::Label::new(Some(
+                network_status.set_label(tr("0 servers"));
+                let empty = gtk::Label::new(Some(tr(
                     "No shared folders were discovered on this network. Enter a server address above to connect directly.",
-                ));
+                )));
                 empty.set_xalign(0.0);
                 empty.set_wrap(true);
                 empty.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -379,10 +379,10 @@ pub(super) fn show_remote_dialog(
                 network_rows.append(&empty);
                 return;
             }
-            network_status.set_label(&format!(
-                "{} server{}",
-                servers.len(),
-                if servers.len() == 1 { "" } else { "s" }
+            network_status.set_label(&tr_n!(
+                count = servers.len(),
+                "{count} server",
+                "{count} servers"
             ));
             for server in servers {
                 let row = server_row(
@@ -424,11 +424,11 @@ pub(super) fn show_remote_error(
     let missing = needs_local_component(&error);
     let auth_related = !missing && looks_like_auth_failure(&error);
     let heading = if missing {
-        "Component Required"
+        tr("Component Required")
     } else if auth_related {
-        "Authentication Failed"
+        tr("Authentication Failed")
     } else {
-        "Couldn’t Connect"
+        tr("Couldn’t Connect")
     };
     let dialog = AlertSheet::new(Some(heading), None);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
@@ -443,47 +443,44 @@ pub(super) fn show_remote_error(
     address.add_css_class("remote-error-address");
     content.append(&address);
 
-    let failure_text = connection_failure(&error);
-    let callout = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    callout.add_css_class("remote-error-callout");
-    let icon = gtk::Image::from_icon_name("commander-triangle-alert-symbolic");
-    icon.set_pixel_size(15);
-    icon.set_valign(gtk::Align::Start);
-    icon.add_css_class("remote-error-icon");
-    let message = gtk::Label::new(Some(&failure_text));
-    message.set_xalign(0.0);
-    message.set_hexpand(true);
-    message.set_wrap(true);
-    message.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    message.set_selectable(true);
-    message.add_css_class("remote-error-message");
-    callout.append(&icon);
-    callout.append(&message);
-    content.append(&callout);
+    let failure = problem::explain(&connection_failure(&error));
+    // The heading already says that connecting failed.
+    content.append(&dialogs::dialog_banner(
+        "commander-triangle-alert-symbolic",
+        failure.reason.as_deref().unwrap_or(&failure.summary),
+        "dialog-banner-error",
+    ));
 
     let hint = gtk::Label::new(Some(if missing {
-        "This computer is missing a component for this kind of connection. Install it, or edit the connection to use another protocol."
+        tr(
+            "This computer is missing a component for this kind of connection. Install it, or edit the connection to use another protocol.",
+        )
     } else if auth_related {
-        "Forgetting the saved password asks for a new one on the next attempt. To change the username or password, edit the connection."
+        tr(
+            "Forgetting the saved password asks for a new one on the next attempt. To change the username or password, edit the connection.",
+        )
     } else {
-        "Check that the server is reachable, then try again or edit the connection."
+        tr("Check that the server is reachable, then try again or edit the connection.")
     }));
     hint.set_xalign(0.0);
     hint.set_wrap(true);
     hint.add_css_class("dim-label");
     content.append(&hint);
+    if let Some(details) = &failure.details {
+        content.append(&problem::folded_details(tr("Technical details"), details));
+    }
     dialog.set_extra_child(Some(&content));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("edit", "Edit Address…");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("edit", tr("Edit Address…"));
     if missing {
         dialog.set_default_response(Some("edit"));
         dialog.set_response_appearance("edit", adw::ResponseAppearance::Suggested);
     } else if auth_related {
-        dialog.add_response("forget", "Forget Password & Retry");
+        dialog.add_response("forget", tr("Forget Password & Retry"));
         dialog.set_default_response(Some("forget"));
         dialog.set_response_appearance("forget", adw::ResponseAppearance::Suggested);
     } else {
-        dialog.add_response("retry", "Try Again");
+        dialog.add_response("retry", tr("Try Again"));
         dialog.set_default_response(Some("retry"));
         dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
     }
@@ -509,7 +506,7 @@ pub(super) fn show_remote_error(
     notifications::action(
         notifications::Kind::Error,
         &connection_failure(&error),
-        "Options",
+        tr("Options"),
         move || {
             if let Some(window) = window.upgrade() {
                 dialog.present(Some(&window));
@@ -520,14 +517,15 @@ pub(super) fn show_remote_error(
 
 /// The notice for a failed connection; panes waiting on it show the same text.
 pub(super) fn connection_failure(error: &str) -> String {
-    format!("Could not connect: {error}")
+    tr!("Could not connect: {error}", error)
 }
 
 /// Failures that only installing a package fixes, so retrying cannot help.
 fn needs_local_component(error: &str) -> bool {
-    error.contains("needs the GVfs")
-        || error.contains("needs a GIO provider")
-        || error.contains(MISSING_FUSE)
+    error.contains(tr(MISSING_FUSE))
+        || connection::PROTOCOLS
+            .iter()
+            .any(|protocol| error.contains(&protocol.missing_backend()))
 }
 
 pub(super) fn looks_like_auth_failure(error: &str) -> bool {
@@ -542,7 +540,15 @@ pub(super) fn looks_like_auth_failure(error: &str) -> bool {
         "unauthorized",
         "credentials",
     ]
-    .iter()
+    .into_iter()
+    .chain(
+        // The desktop reports these in its own language.
+        tr_c(
+            "Words in server messages about a refused sign-in, in lower case and separated by |",
+            "permission denied|password",
+        )
+        .split('|'),
+    )
     .any(|needle| lower.contains(needle))
 }
 
@@ -555,7 +561,7 @@ pub(super) fn forget_remote_password(uri: &str) -> Result<usize, String> {
             .args(["search", "--all"])
             .args(&attributes)
             .output()
-            .map_err(|error| format!("secret-tool is not available: {error}"))?;
+            .map_err(|error| tr!("secret-tool is not available: {error}", error))?;
         cleared += String::from_utf8_lossy(&matches.stdout)
             .lines()
             .filter(|line| line.starts_with("[/org/freedesktop/secrets/"))
@@ -564,11 +570,11 @@ pub(super) fn forget_remote_password(uri: &str) -> Result<usize, String> {
             .arg("clear")
             .args(&attributes)
             .status()
-            .map_err(|error| format!("secret-tool is not available: {error}"))?;
+            .map_err(|error| tr!("secret-tool is not available: {error}", error))?;
         if !status.success() {
-            return Err(format!(
-                "Could not clear the saved password for {}",
-                attributes[3]
+            return Err(tr!(
+                "Could not clear the saved password for {attributes}",
+                attributes = attributes[3]
             ));
         }
     }
@@ -762,11 +768,13 @@ fn scheme_label(uri: &str) -> &'static str {
         "afp" => "AFP",
         "nfs" => "NFS",
         "s3" => "S3",
-        _ => "Remote",
+        _ => tr("Remote"),
     }
 }
 
-const MISSING_FUSE: &str = "Install gvfs-fuse";
+const MISSING_FUSE: &str = mark(
+    "The server connected, but GVfs did not expose it as a local folder. Install gvfs-fuse, then log out and back in.",
+);
 
 /// Mounts a connection and resolves the requested folder through GVfs/FUSE.
 /// Sign-in and host-key prompts pause `deadline` while they wait for the user.
@@ -797,7 +805,7 @@ pub(super) async fn mount_connection(
         .await
         .map_err(|error| error.to_string())?;
     if info.file_type() != gio::FileType::Directory {
-        return Err("The remote location is not a folder.".to_owned());
+        return Err(tr("The remote location is not a folder.").to_owned());
     }
     let path = file.path().or_else(|| {
         gio::VolumeMonitor::get()
@@ -814,11 +822,7 @@ pub(super) async fn mount_connection(
                 }
             })
     });
-    let path = path.ok_or_else(|| {
-        format!(
-            "The server connected, but GVfs did not expose it as a local folder. {MISSING_FUSE}, then log out and back in."
-        )
-    })?;
+    let path = path.ok_or_else(|| tr(MISSING_FUSE).to_owned())?;
     // A successful GIO mount can precede replacement of a disconnected FUSE view.
     // Verify the path used by the file engine off the GTK thread before navigation/retry.
     let native = path.clone();
@@ -840,13 +844,11 @@ pub(super) async fn mount_connection(
                     thread::sleep(Duration::from_millis(50));
                 }
                 Err(error) => {
-                    return Err(format!(
-                        "The server connected, but its filesystem is not ready: {error}. Reconnect and try again."
-                    ));
+                    return Err(tr!("The server connected, but its filesystem is not ready: {error}. Reconnect and try again.", error));
                 }
             }
         }
-    }).await.map_err(|_| "The remote filesystem readiness check failed".to_owned())??;
+    }).await.map_err(|_| tr("The remote filesystem readiness check failed").to_owned())??;
     Ok(path.into())
 }
 
@@ -953,7 +955,7 @@ fn show_password_prompt(
     // names the account and server, which is the useful part.
     let (line, rest) = split_message(message);
     let body = rest.unwrap_or(line);
-    let dialog = AlertSheet::new(Some("Sign In"), Some(&body));
+    let dialog = AlertSheet::new(Some(tr("Sign In")), Some(&body));
     let form = gtk::Box::new(gtk::Orientation::Vertical, 8);
     form.add_css_class("dialog-form");
     form.add_css_class("dialog-card");
@@ -966,20 +968,24 @@ fn show_password_prompt(
     let password = gtk::PasswordEntry::new();
     password.set_show_peek_icon(true);
     password.set_activates_default(true);
-    let anonymous = gtk::CheckButton::with_label("Connect as guest");
-    let remember = gtk::DropDown::from_strings(&["Do not save", "Until logout", "Save in keyring"]);
+    let anonymous = gtk::CheckButton::with_label(tr("Connect as guest"));
+    let remember = gtk::DropDown::from_strings(&[
+        tr("Do not save"),
+        tr("Until logout"),
+        tr("Save in keyring"),
+    ]);
     remember.set_selected(1);
     let mut first_field: Option<gtk::Widget> = None;
     if flags.contains(gio::AskPasswordFlags::NEED_USERNAME) {
-        form.append(&form_row("Username", &username));
+        form.append(&form_row(tr("Username"), &username));
         first_field.get_or_insert_with(|| username.clone().upcast());
     }
     if flags.contains(gio::AskPasswordFlags::NEED_DOMAIN) {
-        form.append(&form_row("Domain", &domain));
+        form.append(&form_row(tr("Domain"), &domain));
         first_field.get_or_insert_with(|| domain.clone().upcast());
     }
     if flags.contains(gio::AskPasswordFlags::NEED_PASSWORD) {
-        form.append(&form_row("Password", &password));
+        form.append(&form_row(tr("Password"), &password));
         first_field.get_or_insert_with(|| password.clone().upcast());
     }
     if flags.contains(gio::AskPasswordFlags::ANONYMOUS_SUPPORTED) {
@@ -999,7 +1005,7 @@ fn show_password_prompt(
     if flags.contains(gio::AskPasswordFlags::SAVING_SUPPORTED)
         && flags.contains(gio::AskPasswordFlags::NEED_PASSWORD)
     {
-        form.append(&form_row("Storage", &remember));
+        form.append(&form_row(tr("Storage"), &remember));
     }
     // The password field is what people came for; put the cursor there unless a
     // user name is still missing.
@@ -1010,8 +1016,8 @@ fn show_password_prompt(
         first_field
     };
     dialog.set_extra_child(Some(&form));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("connect", "Connect");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("connect", tr("Connect"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("connect"));
     dialog.set_response_appearance("connect", adw::ResponseAppearance::Suggested);

@@ -8,14 +8,14 @@ pub(super) fn journal_directory() -> std::path::PathBuf {
         .join("jobs")
 }
 
-fn state_label(state: JobState) -> &'static str {
+pub(super) fn state_label(state: JobState) -> &'static str {
     match state {
-        JobState::Scanning => "Preparing",
-        JobState::Running => "In progress",
-        JobState::Paused => "Paused",
-        JobState::Done => "Completed",
-        JobState::Cancelled => "Cancelled",
-        JobState::Failed => "Failed",
+        JobState::Scanning => tr("Preparing"),
+        JobState::Running => tr("In progress"),
+        JobState::Paused => tr("Paused"),
+        JobState::Done => tr("Completed"),
+        JobState::Cancelled => tr("Cancelled"),
+        JobState::Failed => tr("Failed"),
     }
 }
 
@@ -27,7 +27,7 @@ fn record_label(record: &RecoveryRecord) -> &'static str {
             .chain(record.applied.iter())
             .any(|step| step.action == "update archive")
     {
-        "Update archive"
+        tr("Update archive")
     } else {
         job_kind_label(record.kind)
     }
@@ -35,69 +35,172 @@ fn record_label(record: &RecoveryRecord) -> &'static str {
 
 fn report(record: &RecoveryRecord) -> String {
     let status = record.state.map_or_else(
-        || "Interrupted — completion was not recorded".to_owned(),
+        || tr("Interrupted — completion was not recorded").to_owned(),
         |state| state_label(state).to_owned(),
     );
     let mut lines = vec![
         format!("{} · {status}", record_label(record)),
-        format!("{} committed item(s)", record.completed_items),
+        tr!("Completed items: {count}", count = record.completed_items),
     ];
     if let Some(destination) = &record.destination {
-        lines.push(format!("Destination: {destination}"));
+        lines.push(tr!("Destination: {destination}", destination));
     }
     for source in record.sources.iter().take(12) {
-        lines.push(format!("Source: {source}"));
+        lines.push(tr!("Source: {source}", source));
     }
     for transfer in record.transfers.iter().take(30) {
-        lines.push(format!(
-            "Completed: {} → {}{}",
-            transfer.source,
-            transfer.destination,
+        lines.push({
+            let line = tr!(
+                "Completed: {source} → {destination}",
+                source = transfer.source,
+                destination = transfer.destination
+            );
             if transfer.source_removed {
-                " (source removed)"
+                format!("{line} {}", tr("(source removed)"))
             } else {
-                ""
+                line
             }
-        ));
+        });
     }
     for backup in record.backups.iter().take(30) {
-        lines.push(format!(
-            "Retained original: {}\n  Backup: {}",
-            backup.original, backup.backup
+        lines.push(tr!(
+            "Retained original: {original}\n  Backup: {backup}",
+            original = backup.original,
+            backup = backup.backup
         ));
     }
     for trash in record.trash.iter().take(20) {
-        lines.push(format!("Trash: {} → {}", trash.original, trash.trashed));
+        lines.push(tr!(
+            "Trash: {original} → {trashed}",
+            original = trash.original,
+            trashed = trash.trashed
+        ));
     }
     if record.state != Some(JobState::Done) {
         for intent in record.applied.iter().rev().take(20) {
-            lines.push(format!(
-                "Completed step: {} · {}",
-                intent.action, intent.target
+            lines.push(tr!(
+                "Completed step: {action} · {target}",
+                action = intent.action,
+                target = intent.target
             ));
         }
     }
     for intent in record.pending.iter().take(20) {
-        lines.push(format!(
-            "Check unfinished step: {} · {}{}",
-            intent.action,
-            intent
+        lines.push(tr!(
+            "Check unfinished step: {action} · {source}{target}",
+            action = intent.action,
+            source = intent
                 .source
                 .as_ref()
                 .map_or_else(String::new, |source| format!("{source} → ")),
-            intent.target
+            target = intent.target
         ));
     }
     if let Some(retry) = &record.retry {
-        lines.push(format!("Retried in a newer operation: {}", retry.display()));
+        lines.push(tr!(
+            "Retried in a newer operation: {retry}",
+            retry = retry.display()
+        ));
     }
     lines.extend(record.errors.iter().take(12).cloned());
-    lines.push(format!("Full operation record: {}", record.path.display()));
-    if record.archive.is_some() {
-        lines.push("Restore archive replaces the current archive only if it still matches this saved update. A recovery copy of the current version is kept, and the restore can be undone.".into());
-    }
-    lines.push("Restore missing originals only fills absent paths. Existing files and temporary outputs remain available for inspection.".to_owned());
+    lines.push(tr!(
+        "Full operation record: {path}",
+        path = record.path.display()
+    ));
     lines.join("\n")
+}
+
+/// The outcome in a sentence, then what is involved, then what each action would
+/// do. The complete record stays available below.
+pub(super) fn details_sheet(record: &RecoveryRecord) -> AlertSheet {
+    let items = match record.completed_items {
+        0 => tr("Nothing was completed.").to_owned(),
+        count => tr_n!(
+            count,
+            "{count} item was completed.",
+            "{count} items were completed."
+        ),
+    };
+    // Jobs name their outcome the same way.
+    let dialog = AlertSheet::new(
+        Some(&format!(
+            "{} · {}",
+            record_label(record),
+            record.state.map_or(tr("Interrupted"), state_label)
+        )),
+        Some(&if record.state.is_none() {
+            tr!("Commander stopped before this finished. {items}", items)
+        } else {
+            items
+        }),
+    );
+    let extra = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    if let Some(error) = record.errors.first() {
+        let banner = dialogs::dialog_banner(
+            "commander-triangle-alert-symbolic",
+            "",
+            "dialog-banner-error",
+        );
+        if let Some(label) = banner.last_child().and_downcast::<gtk::Label>() {
+            problem::explain(error).show_in(&label);
+        }
+        extra.append(&banner);
+    }
+    let sources: Vec<String> = record.sources.iter().map(ToString::to_string).collect();
+    let destination: Vec<String> = record.destination.iter().map(ToString::to_string).collect();
+    for (title, paths) in [(tr("From"), sources), (tr("To"), destination)] {
+        if paths.is_empty() {
+            continue;
+        }
+        let section = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let heading = gtk::Label::new(Some(title));
+        heading.set_xalign(0.0);
+        heading.add_css_class("dialog-eyebrow");
+        heading.set_margin_top(0);
+        section.append(&heading);
+        section.append(&dialogs::build_item_list_card(&paths, 4));
+        extra.append(&section);
+    }
+    let mut notes = Vec::new();
+    if record.archive.is_some() {
+        notes.push(
+            tr("Restoring the archive only works while it still matches this update. A copy of the current version is kept, and you can undo the restore."),
+        );
+    }
+    if !record.backups.is_empty() {
+        notes.push(
+            tr("Restoring originals only brings back files that are missing now. It never replaces an existing file."),
+        );
+    }
+    for note in notes {
+        let label = gtk::Label::new(Some(note));
+        label.set_xalign(0.0);
+        label.set_wrap(true);
+        label.set_max_width_chars(62);
+        label.add_css_class("dialog-hint");
+        extra.append(&label);
+    }
+    extra.append(&problem::folded_details(tr("Full record"), &report(record)));
+    dialog.set_extra_child(Some(&extra));
+    dialog.add_response("close", tr("Close"));
+    dialog.set_close_response("close");
+    dialog.set_default_response(Some("close"));
+    if !record.reviewed && record.state.is_none() {
+        dialog.add_menu_response("reviewed", tr("Mark reviewed"));
+    }
+    if !record.backups.is_empty() {
+        dialog.add_response("restore", tr("Restore originals"));
+    }
+    if record.archive.is_some() {
+        dialog.add_response("archive", tr("Restore archive"));
+        dialog.set_response_appearance("archive", adw::ResponseAppearance::Destructive);
+    }
+    if dualpane_engine::recovery::can_retry(record) {
+        dialog.add_response("retry", tr("Retry remaining…"));
+        dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
+        dialog.set_default_response(Some("retry"));
+    }
+    dialog
 }
 
 impl AppModel {
@@ -116,7 +219,7 @@ impl AppModel {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not load recovery records: {error}"))
+                    Some(tr!("Could not load recovery records: {error}", error))
             }
         }
     }
@@ -128,16 +231,20 @@ impl AppModel {
         else {
             return;
         };
-        let (dialog, view) =
-            dialogs::utility_dialog("Recovery & Saved Operations", 640, 560, "recovery-dialog");
+        let (dialog, view) = dialogs::utility_dialog(
+            tr("Recovery & Saved Operations"),
+            640,
+            560,
+            "recovery-dialog",
+        );
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
         body.add_css_class("dialog-body");
         body.set_vexpand(true);
 
-        let intro = gtk::Label::new(Some(
+        let intro = gtk::Label::new(Some(tr(
             "Review completed work, interrupted steps, and retained originals. Originals from interrupted operations stay until you choose what to restore.",
-        ));
+        )));
         intro.set_xalign(0.0);
         intro.set_wrap(true);
         intro.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -152,7 +259,7 @@ impl AppModel {
             let icon = gtk::Image::from_icon_name("commander-rotate-ccw-clock-symbolic");
             icon.set_pixel_size(28);
             icon.add_css_class("dim-label");
-            let label = gtk::Label::new(Some("No saved file operations yet."));
+            let label = gtk::Label::new(Some(tr("No saved file operations yet.")));
             label.add_css_class("dim-label");
             empty.append(&icon);
             empty.append(&label);
@@ -162,9 +269,9 @@ impl AppModel {
             card.add_css_class("dialog-card-list");
             for record in self.recovery_records.iter().rev().take(100) {
                 let (state_text, pill_class) = match record.state {
-                    None => ("Interrupted", "dialog-pill-warning"),
-                    Some(JobState::Done) => ("Completed", "dialog-pill-match"),
-                    Some(JobState::Failed) => ("Failed", "dialog-pill-differ"),
+                    None => (tr("Interrupted"), "dialog-pill-warning"),
+                    Some(JobState::Done) => (tr("Completed"), "dialog-pill-match"),
+                    Some(JobState::Failed) => (tr("Failed"), "dialog-pill-differ"),
                     Some(state) => (state_label(state), "dialog-pill-muted"),
                 };
                 let destination = record
@@ -172,15 +279,11 @@ impl AppModel {
                     .as_ref()
                     .or_else(|| record.sources.first())
                     .map_or_else(String::new, ToString::to_string);
-                let item_noun = if record.completed_items == 1 {
-                    "item"
-                } else {
-                    "items"
-                };
+                let items =
+                    item_count(usize::try_from(record.completed_items).unwrap_or(usize::MAX));
                 let legacy_label = format!(
-                    "{} · {state_text} · {} {item_noun}\n{destination}",
-                    record_label(record),
-                    record.completed_items
+                    "{} · {state_text} · {items}\n{destination}",
+                    record_label(record)
                 );
                 let button = gtk::Button::new();
                 button.set_widget_name(&legacy_label);
@@ -200,8 +303,7 @@ impl AppModel {
                 let pill = gtk::Label::new(Some(state_text));
                 pill.add_css_class("dialog-pill");
                 pill.add_css_class(pill_class);
-                let items_label =
-                    gtk::Label::new(Some(&format!("{} {item_noun}", record.completed_items)));
+                let items_label = gtk::Label::new(Some(&items));
                 items_label.add_css_class("dialog-hint");
                 top_line.append(&kind_label);
                 top_line.append(&pill);
@@ -224,30 +326,7 @@ impl AppModel {
                 let record = record.clone();
                 let input = sender.input_sender().clone();
                 button.connect_clicked(move |button| {
-                    let detail = AlertSheet::new(Some("Operation Details"), Some(&report(&record)));
-                    detail.add_response("close", "Close");
-                    detail.set_close_response("close");
-                    let has_retry = dualpane_engine::recovery::can_retry(&record);
-                    if has_retry {
-                        detail.add_response("retry", "Retry remaining items…");
-                        detail.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
-                        detail.set_default_response(Some("retry"));
-                    } else {
-                        detail.set_default_response(Some("close"));
-                    }
-                    if record.archive.is_some() {
-                        detail.add_response("archive", "Restore archive");
-                        detail.set_response_appearance(
-                            "archive",
-                            adw::ResponseAppearance::Destructive,
-                        );
-                    }
-                    if !record.backups.is_empty() {
-                        detail.add_response("restore", "Restore missing originals");
-                    }
-                    if !record.reviewed && record.state.is_none() {
-                        detail.add_response("reviewed", "Mark reviewed");
-                    }
+                    let detail = details_sheet(&record);
                     let path = record.path.clone();
                     let input = input.clone();
                     detail.connect_response(None, move |_, response| match response {
@@ -270,9 +349,9 @@ impl AppModel {
                 card.append(&button);
             }
             if self.recovery_records.len() > 100 {
-                let more = gtk::Label::new(Some(&format!(
-                    "Showing the 100 most recent of {} saved operations.",
-                    self.recovery_records.len()
+                let more = gtk::Label::new(Some(&tr!(
+                    "Showing the 100 most recent of {count} saved operations.",
+                    count = self.recovery_records.len()
                 )));
                 more.set_xalign(0.0);
                 more.set_margin_top(6);
@@ -292,7 +371,7 @@ impl AppModel {
         outer.append(&body);
 
         let actions = dialogs::dialog_actions();
-        let close = gtk::Button::with_label("Close");
+        let close = gtk::Button::with_label(tr("Close"));
         close.add_css_class("dialog-button");
         close.connect_clicked(glib::clone!(
             #[weak]
@@ -344,7 +423,9 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         if self.history_busy || self.active_operations > 0 {
-            notifications::error("Wait for file operations to finish before restoring an archive");
+            notifications::error(tr(
+                "Wait for file operations to finish before restoring an archive",
+            ));
             return;
         }
         let Some(change) = self
@@ -366,15 +447,16 @@ impl AppModel {
                     let record = read_journal(&path).map_err(|e| e.to_string())?;
                     let change = record
                         .archive
-                        .ok_or("The archive recovery record is no longer available")?;
+                        .ok_or(tr("The archive recovery record is no longer available"))?;
                     if change != expected {
-                        return Err(
-                            "The recovery record changed. Reopen Recovery to review it.".into()
-                        );
+                        return Err(tr(
+                            "The recovery record changed. Reopen Recovery to review it.",
+                        )
+                        .into());
                     }
                     restore_archive_recorded(&change)
                 }))
-                .unwrap_or_else(|_| Err("Archive recovery stopped unexpectedly".into()));
+                .unwrap_or_else(|_| Err(tr("Archive recovery stopped unexpectedly").into()));
                 let _ = input.send(AppMsg::ArchiveRestoreReady { source, result });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
@@ -394,14 +476,19 @@ impl AppModel {
         self.history_busy = false;
         match result {
             Ok(change) => {
-                self.push_operation_log(format!(
-                    "Restored {}. Recovery copy of previous version: {}",
-                    change.source, change.backup
-                ));
-                self.record_history(HistoryEntry::Archive { change });
-                notifications::success(
-                    "Archive restored. Use Undo to return to the previous version.",
+                self.push_operation_log(
+                    OperationLogTopic::Archive,
+                    OperationLogStatus::Success,
+                    tr!(
+                        "Restored {source}. Recovery copy of previous version: {backup}",
+                        source = change.source,
+                        backup = change.backup
+                    ),
                 );
+                self.record_history(HistoryEntry::Archive { change });
+                notifications::success(tr(
+                    "Archive restored. Use Undo to return to the previous version.",
+                ));
             }
             Err(error) => notifications::error(&error),
         }
@@ -422,7 +509,7 @@ impl AppModel {
         }
         let input = sender.input_sender().clone();
         match thread::Builder::new().name("commander-review-recovery".to_owned()).spawn(move || {
-            let result = dualpane_engine::journal::mark_reviewed(&path).map(|()| "Marked reviewed. The operation record and retained files are still available.".to_owned()).map_err(|error| error.to_string());
+            let result = dualpane_engine::journal::mark_reviewed(&path).map(|()| tr("Marked reviewed. The operation record and retained files are still available.").to_owned()).map_err(|error| error.to_string());
             let _ = input.send(AppMsg::RecoveryFinished(result));
         }) {
             Ok(worker) => self.aux_workers.push(worker),
@@ -458,9 +545,9 @@ pub(super) fn restore_absent_backups(
             }
         };
         if !fileops::same_object(&actual, &backup.metadata, remote) {
-            errors.push(format!(
-                "{} changed; inspect it before restoring",
-                backup.backup
+            errors.push(tr!(
+                "{backup} changed; inspect it before restoring",
+                backup = backup.backup
             ));
             continue;
         }
@@ -476,8 +563,19 @@ pub(super) fn restore_absent_backups(
             Err(error) => errors.push(error.to_string()),
         }
     }
-    let mut message =
-        format!("Restored {restored} original(s). Kept {kept} existing destination(s).");
+    let mut message = format!(
+        "{} {}",
+        tr_n!(
+            restored,
+            "Restored {restored} original.",
+            "Restored {restored} originals."
+        ),
+        tr_n!(
+            kept,
+            "Kept {kept} existing destination.",
+            "Kept {kept} existing destinations."
+        )
+    );
     if !errors.is_empty() {
         message.push_str(&format!("\n{}", errors.join("\n")));
         return Err(message);

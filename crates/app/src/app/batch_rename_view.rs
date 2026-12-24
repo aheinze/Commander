@@ -41,18 +41,19 @@ pub(super) fn show(
     let Some(parent) = relm4::main_application().active_window() else {
         return;
     };
-    let (dialog, view) = dialogs::utility_dialog("Batch Rename", 820, 720, "batch-rename-dialog");
+    let (dialog, view) =
+        dialogs::utility_dialog(tr("Batch Rename"), 820, 720, "batch-rename-dialog");
     let (root, actions) = power_tools::layout(&view);
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 6);
     let selector = gtk::DropDown::from_strings(&[]);
     selector.set_widget_name("rename-step");
-    selector.update_property(&[gtk::accessible::Property::Label("Edit step")]);
+    selector.update_property(&[gtk::accessible::Property::Label(tr("Edit step"))]);
     selector.set_hexpand(true);
-    let earlier = icon_button("go-up-symbolic", "Move step earlier");
-    let later = icon_button("go-down-symbolic", "Move step later");
-    let remove = icon_button("commander-trash-symbolic", "Remove step");
-    let add = power_tools::button("Add step");
-    let menu = gtk::MenuButton::builder().label("Presets").build();
+    let earlier = icon_button("go-up-symbolic", tr("Move step earlier"));
+    let later = icon_button("go-down-symbolic", tr("Move step later"));
+    let remove = icon_button("commander-trash-symbolic", tr("Remove step"));
+    let add = power_tools::button(tr("Add step"));
+    let menu = gtk::MenuButton::builder().label(tr("Presets")).build();
     toolbar.append(&selector);
     for button in [&earlier, &later, &remove, &add] {
         toolbar.append(button);
@@ -66,29 +67,29 @@ pub(super) fn show(
     // Search results can include the same basename from different folders.
     let show_paths = common_parent(&sources).is_err();
     let current = if show_paths {
-        "Current path"
+        tr("Current path")
     } else {
-        "Current name"
+        tr("Current name")
     };
-    let table = power_tools::text_table(&store, &[current, "New name", "Status"]);
+    let table = power_tools::text_table(&store, &[current, mark("New name"), mark("Status")]);
     let selection = gtk::SingleSelection::new(Some(store.clone()));
     table.set_model(Some(&selection));
-    root.append(&power_tools::table_scroll(&table, "Rename preview"));
+    root.append(&power_tools::table_scroll(&table, tr("Rename preview")));
     let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let status = power_tools::summary(Some("Checking the selected items…"));
+    let status = power_tools::summary(Some(tr("Checking the selected items…")));
     status.set_hexpand(true);
     controls.append(&status);
-    let up = power_tools::button("Move up");
-    up.set_tooltip_text(Some("Move selected item up (Alt+Up)"));
-    let down = power_tools::button("Move down");
-    down.set_tooltip_text(Some("Move selected item down (Alt+Down)"));
-    let reset = power_tools::button("Reset order");
+    let up = power_tools::button(tr("Move up"));
+    up.set_tooltip_text(Some(tr("Move selected item up (Alt+Up)")));
+    let down = power_tools::button(tr("Move down"));
+    down.set_tooltip_text(Some(tr("Move selected item down (Alt+Down)")));
+    let reset = power_tools::button(tr("Reset order"));
     for button in [&up, &down, &reset] {
         button.set_sensitive(false);
         controls.append(button);
     }
     root.append(&controls);
-    let apply = power_tools::button("Rename items");
+    let apply = power_tools::button(tr("Rename items"));
     apply.add_css_class("suggested-action");
     apply.set_sensitive(false);
     dialog.set_default_widget(Some(&apply));
@@ -136,8 +137,10 @@ pub(super) fn show(
                 state.refresh();
             }
             Err(_) => {
-                state.status.set_text("Preview unavailable");
-                state.feedback.error("Could not check the selected items.");
+                state.status.set_text(tr("Preview unavailable"));
+                state
+                    .feedback
+                    .error(tr("Could not check the selected items."));
             }
         }
     });
@@ -291,8 +294,13 @@ impl Batch {
         let index = self.active.get();
         let list = gtk::StringList::new(&[]);
         for (i, step) in steps.iter().enumerate() {
-            let method = editor::METHODS[editor::method(step)];
-            list.append(&format!("Step {} of {} · {method}", i + 1, steps.len()));
+            let method = tr(editor::METHODS[editor::method(step)]);
+            list.append(&tr!(
+                "Step {number} of {count} · {method}",
+                number = i + 1,
+                count = steps.len(),
+                method
+            ));
         }
         self.updating.set(true);
         self.selector.set_model(Some(&list));
@@ -348,8 +356,10 @@ impl Batch {
 
     fn invalid(&self, error: StepError) {
         self.store.remove_all();
-        self.status
-            .set_text(&format!("Check step {} to preview names.", error.index + 1));
+        self.status.set_text(&tr!(
+            "Check step {number} to preview names.",
+            number = error.index + 1
+        ));
         let field: &gtk::Widget = if error.index != self.active.get() {
             self.selector.upcast_ref()
         } else {
@@ -394,9 +404,11 @@ impl Batch {
                 .unwrap_or_default();
             let differs = original != *name;
             changed += usize::from(differs);
-            let label = error
-                .as_deref()
-                .unwrap_or(if differs { "Ready" } else { "Unchanged" });
+            let label = error.as_deref().unwrap_or(if differs {
+                tr("Ready")
+            } else {
+                tr("Unchanged")
+            });
             rows.push(glib::BoxedAnyObject::new(vec![
                 if self.show_paths {
                     source.to_string()
@@ -414,9 +426,11 @@ impl Batch {
         }
         self.update_moves();
         let problems = errors.iter().filter(|e| e.is_some()).count();
-        self.status.set_text(&format!(
-            "Items: {} · Changes: {changed} · Conflicts: {problems}",
-            items.len()
+        self.status.set_text(&tr!(
+            "Items: {count} · Changes: {changed} · Conflicts: {problems}",
+            count = items.len(),
+            changed,
+            problems
         ));
         *self.planned.borrow_mut() = items;
         self.apply.set_sensitive(changed > 0 && problems == 0);

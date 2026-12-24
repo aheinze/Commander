@@ -18,7 +18,9 @@ pub(crate) fn download(
         )
         .call()
         .map_err(|_| {
-            Failure::new("Could not download the update. Check your connection and try again.")
+            Failure::new(tr(
+                "Could not download the update. Check your connection and try again.",
+            ))
         })?;
     if response.status().as_u16() != 200 {
         return Err(github::response_failure(response.status().as_u16(), None));
@@ -41,17 +43,17 @@ pub(super) fn receive(
 ) -> Result<PathBuf> {
     check_cancel(cancel)?;
     if asset.size == 0 || asset.size > MAX_DOWNLOAD {
-        return Err(Failure::new("The update size is invalid."));
+        return Err(Failure::new(tr("The update size is invalid.")));
     }
     let expected = hex::<32>(&asset.sha256)?;
     let parent = destination
         .parent()
-        .ok_or_else(|| Failure::new("Choose a local destination folder."))?;
+        .ok_or_else(|| Failure::new(tr("Choose a local destination folder.")))?;
     // Never overwrite a user file, even after the chooser's overwrite prompt.
     if destination.symlink_metadata().is_ok() {
-        return Err(Failure::new(
+        return Err(Failure::new(tr(
             "A file already exists at this location. Choose a new filename.",
-        ));
+        )));
     }
     let mut file = tempfile::Builder::new()
         .prefix(".commander-download-")
@@ -68,9 +70,9 @@ pub(super) fn receive(
         check_cancel(cancel)?;
         received += count as u64;
         if received > asset.size {
-            return Err(Failure::new(
+            return Err(Failure::new(tr(
                 "The download is larger than the signed package size.",
-            ));
+            )));
         }
         digest.update(&buffer[..count]);
         file.write_all(&buffer[..count])?;
@@ -78,9 +80,9 @@ pub(super) fn receive(
     }
     check_cancel(cancel)?;
     if received != asset.size || digest.finalize().as_slice() != expected {
-        return Err(Failure::new(
+        return Err(Failure::new(tr(
             "Download verification failed. The incomplete or changed file was removed.",
-        ));
+        )));
     }
     #[cfg(unix)]
     if asset.format == Format::AppImage {

@@ -58,12 +58,14 @@ pub(super) fn transfer(
     moving: bool,
 ) -> Result<(), &'static str> {
     if destination == Location::ReadOnlyArchive {
-        return Err("This archive is read-only. Copy the items to a regular folder instead.");
+        return Err(tr(
+            "This archive is read-only. Copy the items to a regular folder instead.",
+        ));
     }
     if moving && (source.is_archive() || destination.is_archive()) {
-        return Err(
+        return Err(tr(
             "Moving across archive boundaries is not supported. Copy the items first, then remove the originals.",
-        );
+        ));
     }
     Ok(())
 }
@@ -102,7 +104,7 @@ impl Context {
         );
         if self.location.is_archive() {
             if matches!(command, Trash | DeletePermanent) {
-                decision.label = Some("Remove from archive…");
+                decision.label = Some(tr("Remove from archive…"));
             }
             if matches!(
                 command,
@@ -117,9 +119,9 @@ impl Context {
                     | OpenWith
             ) {
                 decision.visible = false;
-                decision.reason = Some(
+                decision.reason = Some(tr(
                     "This action is not available inside archives. Copy the items to a regular folder first.",
-                );
+                ));
                 return decision;
             }
             // Shift+Delete is an alias of archive removal, not a second menu action.
@@ -133,31 +135,32 @@ impl Context {
                 )
             {
                 decision.visible = false;
-                decision.reason =
-                    Some("This archive is read-only. Copy it to a regular folder to edit it.");
+                decision.reason = Some(tr(
+                    "This archive is read-only. Copy it to a regular folder to edit it.",
+                ));
                 return decision;
             }
         }
         decision.reason = if command == Back && !self.can_back {
-            Some("No previous folder")
+            Some(tr("No previous folder"))
         } else if command == Forward && !self.can_forward {
-            Some("No next folder")
+            Some(tr("No next folder"))
         } else if command == Parent && !self.can_parent {
-            Some("Already at the file system root")
+            Some(tr("Already at the file system root"))
         } else if matches!(command, Undo | Redo) {
             if self.history_busy || self.operations_active {
-                Some("Wait for file operations to finish before undo or redo")
+                Some(tr("Wait for file operations to finish before undo or redo"))
             } else if command == Undo && !self.can_undo {
-                Some("There is nothing to undo")
+                Some(tr("There is nothing to undo"))
             } else if command == Redo && !self.can_redo {
-                Some("There is nothing to redo")
+                Some(tr("There is nothing to redo"))
             } else {
                 None
             }
         } else if mutation && self.history_busy {
-            Some("Wait for undo or redo to finish before changing files")
+            Some(tr("Wait for undo or redo to finish before changing files"))
         } else if command == Rename && self.items != 1 {
-            Some("Select exactly one item to rename")
+            Some(tr("Select exactly one item to rename"))
         } else if matches!(
             command,
             Copy | Cut
@@ -170,7 +173,7 @@ impl Context {
                 | CreateArchive
         ) && self.items == 0
         {
-            Some("Select one or more items first")
+            Some(tr("Select one or more items first"))
         } else if matches!(command, Copy | Move) {
             transfer(self.location, self.destination, command == Move).err()
         } else {

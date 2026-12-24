@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
@@ -18,6 +20,12 @@ static METADATA_POOL: LazyLock<rayon::ThreadPool> = LazyLock::new(|| {
         .build()
         .expect("metadata worker pool must be constructible")
 });
+
+/// Requests this small ask per entry even where a folder answers in one request.
+const BULK_MIN: usize = 8;
+/// A folder request still pages through every entry on the server. It wins while
+/// at least one in this many entries is wanted.
+const BULK_RATIO: usize = 16;
 
 /// An entry whose metadata disappeared or could not be read during a batch.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -79,7 +87,8 @@ pub fn hydrate_metadata_range(
     )
 }
 
-/// Fetches metadata for a bounded range in visible (sorted) row order.
+/// Fetches metadata for a bounded range in visible (sorted) row order, skipping
+/// rows that already have it.
 ///
 /// # Errors
 ///
@@ -95,6 +104,7 @@ pub fn hydrate_metadata_rows(
         .min(u32::try_from(listing.len()).expect("listing index fits u32"));
     let source_indices = (rows.start.min(end)..end)
         .filter_map(|row| listing.source_index_at_row(row as usize))
+        .filter(|&source_index| listing.metadata(source_index).is_none())
         .collect();
     hydrate_indices(vfs, listing, cancel, source_indices, listing.sort())
 }
@@ -112,8 +122,85 @@ fn hydrate_indices(
         path = %listing.parent()
     );
     let _metadata_guard = metadata_span.enter();
-    cancel.check().map_err(|_| IndexError::Cancelled)?;
     let started = Instant::now();
+    let Fetched { updates, failures } = fetch(vfs, listing, cancel, source_indices)?;
+    let listing = Arc::new(listing.with_metadata_updates(&updates, sort));
+    Ok(MetadataResult {
+        listing,
+        failures,
+        elapsed: started.elapsed(),
+    })
+}
+
+/// Metadata read for some entries of a listing, by source index.
+#[derive(Default)]
+pub(crate) struct Fetched {
+    pub updates: Vec<(u32, Metadata)>,
+    pub failures: Vec<MetadataFailure>,
+}
+
+/// Reads metadata for at least `source_indices`. Folders that answer for all
+/// their children at once return every entry instead.
+pub(crate) fn fetch(
+    vfs: &dyn Vfs,
+    listing: &Listing,
+    cancel: &CancelToken,
+    mut source_indices: Vec<u32>,
+) -> Result<Fetched, IndexError> {
+    let mut fetched = Fetched::default();
+    if prefers_folder(source_indices.len(), listing)
+        && let Some(updates) = fetch_folder(vfs, listing, cancel)?
+    {
+        let mut known = vec![false; listing.source_len()];
+        for (source_index, _) in &updates {
+            known[*source_index as usize] = true;
+        }
+        source_indices.retain(|&source_index| !known[source_index as usize]);
+        fetched.updates = updates;
+    }
+    let rest = fetch_each(vfs, listing, cancel, source_indices)?;
+    fetched.updates.extend(rest.updates);
+    fetched.failures = rest.failures;
+    Ok(fetched)
+}
+
+/// Returns whether one folder request is cheaper than `wanted` single ones.
+pub(crate) fn prefers_folder(wanted: usize, listing: &Listing) -> bool {
+    wanted >= BULK_MIN && wanted.saturating_mul(BULK_RATIO) >= listing.source_len()
+}
+
+/// Reads metadata for the whole folder in one request, where it supports that.
+pub(crate) fn fetch_folder(
+    vfs: &dyn Vfs,
+    listing: &Listing,
+    cancel: &CancelToken,
+) -> Result<Option<Vec<(u32, Metadata)>>, IndexError> {
+    let children = match vfs.read_dir_metadata(listing.parent(), cancel) {
+        Ok(Some(children)) => children,
+        Ok(None) => return Ok(None),
+        Err(VfsError::Cancelled) => return Err(IndexError::Cancelled),
+        Err(error) => {
+            tracing::debug!(path = %listing.parent(), %error, "reading metadata per entry");
+            return Ok(None);
+        }
+    };
+    let positions: HashMap<&OsStr, u32> = listing.source_positions();
+    Ok(Some(
+        children
+            .into_iter()
+            .filter_map(|(name, metadata)| Some((*positions.get(name.as_os_str())?, metadata)))
+            .collect(),
+    ))
+}
+
+/// Reads metadata with one request per entry.
+pub(crate) fn fetch_each(
+    vfs: &dyn Vfs,
+    listing: &Listing,
+    cancel: &CancelToken,
+    source_indices: Vec<u32>,
+) -> Result<Fetched, IndexError> {
+    cancel.check().map_err(|_| IndexError::Cancelled)?;
     let results: Vec<_> = METADATA_POOL.install(|| {
         source_indices
             .into_par_iter()
@@ -147,27 +234,20 @@ fn hydrate_indices(
         return Err(IndexError::Cancelled);
     }
 
-    let mut updates = Vec::with_capacity(results.len());
-    let mut failures = Vec::new();
+    let mut fetched = Fetched::default();
     for result in results {
         match result {
             MetadataItem::Available {
                 source_index,
                 metadata,
-            } => updates.push((source_index, metadata)),
+            } => fetched.updates.push((source_index, metadata)),
             MetadataItem::Failed(failure) => {
-                failures.push(failure);
+                fetched.failures.push(failure);
             }
             MetadataItem::Cancelled => return Err(IndexError::Cancelled),
         }
     }
-
-    let listing = Arc::new(listing.with_metadata_updates(&updates, sort));
-    Ok(MetadataResult {
-        listing,
-        failures,
-        elapsed: started.elapsed(),
-    })
+    Ok(fetched)
 }
 
 enum MetadataItem {

@@ -5,12 +5,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::symlink;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
 
 use dualpane_core::{
-    CancelToken, Capabilities, CapabilitySupport, Entry, EntryKind, FileIdentity, Metadata,
-    Timestamp,
+    Capabilities, CapabilitySupport, Entry, EntryKind, FileIdentity, Metadata, Timestamp,
 };
 use rustix::fs::{
     self, Advice, AtFlags, CWD, Dir, FileType, Gid, Mode, OFlags, SeekFrom, Stat, Uid, XattrFlags,
@@ -18,50 +15,12 @@ use rustix::fs::{
 
 use crate::NativeTrashLocation;
 
-/// Runs chmod through the system PolicyKit agent without placing a password in process arguments.
-pub fn set_mode_elevated(
-    path: &Path,
-    mode: u32,
-    recursive: bool,
-    cancel: &CancelToken,
-) -> io::Result<()> {
-    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "Cannot change symbolic link permissions",
-        ));
-    }
-    let mut command = Command::new("pkexec");
-    command.arg("/usr/bin/chmod");
-    if recursive {
-        command.arg("-R");
-    }
-    let mut child = command
-        .arg(format!("{mode:o}"))
-        .arg("--")
-        .arg(path)
-        .spawn()?;
-    loop {
-        if cancel.is_cancelled() {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(io::Error::new(
-                io::ErrorKind::Interrupted,
-                "elevated permission change cancelled",
-            ));
-        }
-        if let Some(status) = child.try_wait()? {
-            return if status.success() {
-                Ok(())
-            } else {
-                Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    format!("administrator authorization failed ({status})"),
-                ))
-            };
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+/// The inode libfuse reports for directory entries it has not looked up. Every
+/// such entry shares it, so it identifies none of them.
+const FUSE_UNKNOWN_INODE: u64 = 0xffff_ffff;
+
+fn entry_identity(device: u64, inode: u64) -> Option<FileIdentity> {
+    (inode != 0 && inode != FUSE_UNKNOWN_INODE).then_some(FileIdentity { device, inode })
 }
 
 /// A `getdents64`-backed native directory stream.
@@ -87,10 +46,7 @@ impl Iterator for NativeDirectory {
 
             let name = OsStr::from_bytes(bytes).to_owned();
             let kind = entry_kind(native.file_type());
-            let identity = (native.ino() != 0).then_some(FileIdentity {
-                device: self.device,
-                inode: native.ino(),
-            });
+            let identity = entry_identity(self.device, native.ino());
             return Some(Ok(Entry::new(name, kind, identity)));
         }
     }
@@ -140,6 +96,24 @@ pub fn refresh_metadata(path: &Path) -> io::Result<()> {
         let _ = path;
         Ok(())
     }
+}
+
+/// Changes the owner and group of `path` itself, never of a link's target.
+pub fn set_owner(path: &Path, owner: u32, group: u32) -> io::Result<()> {
+    fs::chownat(
+        CWD,
+        path,
+        Some(Uid::from_raw(owner)),
+        Some(Gid::from_raw(group)),
+        AtFlags::SYMLINK_NOFOLLOW,
+    )
+    .map_err(io::Error::from)
+}
+
+/// The user id this process acts as.
+#[must_use]
+pub fn current_user() -> u32 {
+    current_process_owner().0
 }
 
 /// Changes Unix permission and special mode bits without following UI-side paths.
@@ -604,6 +578,23 @@ pub fn sync_file(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
+/// Flushes the whole filesystem holding `path`, for a file on `device` that the
+/// caller may not open and therefore cannot flush alone.
+pub fn sync_filesystem_of(path: &Path, device: Option<u64>) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    for ancestor in path.ancestors().skip(1) {
+        use std::os::unix::fs::MetadataExt as _;
+        if let Ok(folder) = File::open(ancestor)
+            && Some(folder.metadata()?.dev()) == device
+        {
+            return fs::syncfs(&folder).map_err(io::Error::from);
+        }
+    }
+    let _ = (path, device);
+    fs::sync();
+    Ok(())
+}
+
 /// Reports bytes available to an unprivileged caller.
 pub fn available_space(path: &Path) -> io::Result<Option<u64>> {
     let stat = fs::statvfs(path).map_err(io::Error::from)?;
@@ -1007,6 +998,14 @@ mod tests {
         file.write_all(b"new").expect("write");
         drop(file);
         assert_eq!(fs::read(&path).expect("read back"), b"new");
+    }
+
+    #[test]
+    fn placeholder_inodes_identify_nothing() {
+        assert!(super::entry_identity(7, 0).is_none());
+        assert!(super::entry_identity(7, 0xffff_ffff).is_none());
+        let identity = super::entry_identity(7, 42).expect("a real inode");
+        assert_eq!((identity.device, identity.inode), (7, 42));
     }
 
     #[test]

@@ -24,6 +24,9 @@ TESTS = [ROUND_TRIP,
     PREFIX + "sftp_stalled_listing_times_out_and_cancels_without_waiting_for_io",
     PREFIX + "sftp_stalled_transfer_cancel_keeps_the_source_and_original",
     PREFIX + "sftp_replace_merge_undo_and_delete_nested_trees",
+    PREFIX + "sftp_selecting_one_file_of_a_large_folder_selects_only_that_file",
+    PREFIX + "sftp_sorting_by_size_and_date_covers_a_large_folder",
+    PREFIX + "sftp_refreshing_an_idle_folder_reports_no_change",
 ]
 
 

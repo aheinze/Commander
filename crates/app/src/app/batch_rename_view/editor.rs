@@ -2,7 +2,12 @@
 use super::*;
 use rename_preview::CaseMode;
 
-pub(super) const METHODS: [&str; 4] = ["Replace", "Add Text", "Number & Fields", "Change Case"];
+pub(super) const METHODS: [&str; 4] = [
+    mark("Replace"),
+    mark("Add Text"),
+    mark("Number & Fields"),
+    mark("Change Case"),
+];
 
 pub(super) fn method(step: &Step) -> usize {
     match step {
@@ -38,7 +43,7 @@ impl Editor {
 
         let mut tab_buttons: Vec<gtk::ToggleButton> = Vec::with_capacity(METHODS.len());
         for (index, label) in METHODS.iter().enumerate() {
-            let btn = gtk::ToggleButton::with_label(label);
+            let btn = gtk::ToggleButton::with_label(tr(label));
             btn.add_css_class("segmented-button");
             if index == 0 {
                 btn.set_active(true);
@@ -56,51 +61,52 @@ impl Editor {
         config_card.add_css_class("batch-rename-card");
 
         let find = gtk::Entry::builder()
-            .placeholder_text("Text to find")
+            .placeholder_text(tr("Text to find"))
             .build();
         let replacement = gtk::Entry::builder()
-            .placeholder_text("Replacement (regex groups use $1 or ${name})")
+            .placeholder_text(tr("Replacement (regex groups use $1 or ${name})"))
             .build();
-        let match_case = gtk::CheckButton::with_label("Match case");
-        let regex = gtk::CheckButton::with_label("Regular expression");
+        let match_case = gtk::CheckButton::with_label(tr("Match case"));
+        let regex = gtk::CheckButton::with_label(tr("Regular expression"));
         let replace_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        replace_box.append(&power_tools::field("Find", &find));
-        replace_box.append(&power_tools::field("Replace", &replacement));
+        replace_box.append(&power_tools::field(tr("Find"), &find));
+        replace_box.append(&power_tools::field(tr("Replace"), &replacement));
         let toggles = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         toggles.add_css_class("batch-rename-toggles");
         toggles.append(&match_case);
         toggles.append(&regex);
         replace_box.append(&toggles);
         let prefix = gtk::Entry::builder()
-            .placeholder_text("Text before filename")
+            .placeholder_text(tr("Text before filename"))
             .build();
         let suffix = gtk::Entry::builder()
-            .placeholder_text("Text after filename")
+            .placeholder_text(tr("Text after filename"))
             .build();
         let add_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        add_box.append(&power_tools::field("Prefix", &prefix));
-        add_box.append(&power_tools::field("Suffix", &suffix));
+        add_box.append(&power_tools::field(tr("Prefix"), &prefix));
+        add_box.append(&power_tools::field(tr("Suffix"), &suffix));
         let template = gtk::Entry::new();
         template.set_text("{name} {n}");
-        template.set_placeholder_text(Some("Template with fields"));
+        template.set_placeholder_text(Some(tr("Template with fields")));
         let start = gtk::SpinButton::with_range(0.0, 999_999.0, 1.0);
         start.set_value(1.0);
         let padding = gtk::SpinButton::with_range(1.0, 8.0, 1.0);
         padding.set_value(2.0);
         let number_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let template_row = power_tools::field("Template", &template);
+        let template_row = power_tools::field(tr("Template"), &template);
         template_row.append(&field_picker(&template));
         number_box.append(&template_row);
         let numbers = gtk::Box::new(gtk::Orientation::Horizontal, 16);
-        numbers.append(&power_tools::field("Start", &start));
-        numbers.append(&power_tools::field("Digits", &padding));
+        numbers.append(&power_tools::field(tr("Start"), &start));
+        numbers.append(&power_tools::field(tr("Digits"), &padding));
         number_box.append(&numbers);
-        let case_mode = gtk::DropDown::from_strings(&["lowercase", "UPPERCASE", "Title Case"]);
-        let case_box = power_tools::field("Case", &case_mode);
+        let case_mode =
+            gtk::DropDown::from_strings(&[tr("lowercase"), tr("UPPERCASE"), tr("Title Case")]);
+        let case_box = power_tools::field(tr("Case"), &case_mode);
         for section in [&replace_box, &add_box, &number_box, &case_box] {
             config_card.append(section);
         }
-        let keep = gtk::CheckButton::with_label("Keep file extensions unchanged");
+        let keep = gtk::CheckButton::with_label(tr("Keep file extensions unchanged"));
         keep.set_active(true);
         let footer_opts = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         footer_opts.add_css_class("batch-rename-options-footer");
@@ -240,19 +246,19 @@ impl Editor {
 }
 
 fn field_picker(entry: &gtk::Entry) -> gtk::MenuButton {
-    let menu = gtk::MenuButton::builder().label("Insert field").build();
+    let menu = gtk::MenuButton::builder().label(tr("Insert field")).build();
     let popover = gtk::Popover::new();
     let list = gtk::Box::new(gtk::Orientation::Vertical, 0);
     for (field, description) in [
-        ("{name}", "Name after earlier steps"),
-        ("{n}", "Sequence number"),
-        ("{original}", "Name before the first step"),
-        ("{stem}", "Original name without extension"),
-        ("{ext}", "Original extension without dot"),
-        ("{parent}", "Parent folder"),
-        ("{size}", "Size in bytes"),
-        ("{date}", "Modified date (YYYY-MM-DD)"),
-        ("{time}", "Modified time (HH-MM-SS)"),
+        ("{name}", tr("Name after earlier steps")),
+        ("{n}", tr("Sequence number")),
+        ("{original}", tr("Name before the first step")),
+        ("{stem}", tr("Original name without extension")),
+        ("{ext}", tr("Original extension without dot")),
+        ("{parent}", tr("Parent folder")),
+        ("{size}", tr("Size in bytes")),
+        ("{date}", tr("Modified date (YYYY-MM-DD)")),
+        ("{time}", tr("Modified time (HH-MM-SS)")),
     ] {
         let button = gtk::Button::new();
         button.add_css_class("flat");
@@ -279,9 +285,9 @@ fn field_picker(entry: &gtk::Entry) -> gtk::MenuButton {
             entry.set_position(cursor);
         });
     }
-    let hint = power_tools::summary(Some(
+    let hint = power_tools::summary(Some(tr(
         "Turn off extension protection to place the extension yourself. Use {{ or }} for literal braces.",
-    ));
+    )));
     hint.set_max_width_chars(44);
     list.append(&hint);
     popover.set_child(Some(&list));

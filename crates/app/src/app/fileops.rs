@@ -96,7 +96,7 @@ pub(super) fn apply_history(
                 .into_iter()
                 .map(|record| record.destination.clone())
                 .collect();
-            if roots.iter().any(on_remote_storage) {
+            if !vfs.keeps_undo_copies() || roots.iter().any(on_remote_storage) {
                 let leftovers = remove_remote_outputs(vfs, records, || Ok(()))?;
                 return Ok(Reversal::Unavailable { leftovers });
             }
@@ -164,7 +164,10 @@ fn verify_replay_source(
     expected: Option<&dualpane_core::Metadata>,
 ) -> Result<(), String> {
     let metadata = expected.ok_or_else(|| {
-        format!("Cannot verify {path} because this history entry predates file identity checks")
+        tr!(
+            "Cannot verify {path} because this history entry predates file identity checks",
+            path
+        )
     })?;
     ensure_unchanged(vfs, path, metadata)
 }
@@ -200,7 +203,7 @@ fn move_history_path(vfs: &dyn Vfs, source: &VPath, destination: &VPath) -> Resu
         |_| {},
         |_| Err(dualpane_core::Cancelled),
     )
-    .map_err(|_| "History move cancelled".to_owned())?;
+    .map_err(|_| tr("History move cancelled").to_owned())?;
     if let Some(error) = outcome.errors.first() {
         return Err(error.message.clone());
     }
@@ -210,8 +213,10 @@ fn move_history_path(vfs: &dyn Vfs, source: &VPath, destination: &VPath) -> Resu
             .iter()
             .any(|record| !record.source_removed)
     {
-        return Err(format!(
-            "Could not move {source} back to {destination}; a conflict or changed source was retained"
+        return Err(tr!(
+            "Could not move {source} back to {destination}; a conflict or changed source was retained",
+            source,
+            destination
         ));
     }
     Ok(())
@@ -239,7 +244,7 @@ fn require_absent(vfs: &dyn Vfs, path: &VPath) -> Result<(), String> {
     match vfs.stat(path, false) {
         Err(error) if error.io_kind() == Some(std::io::ErrorKind::NotFound) => Ok(()),
         Err(error) => Err(error.to_string()),
-        Ok(_) => Err(format!("Cannot restore {path}: the path already exists")),
+        Ok(_) => Err(tr!("Cannot restore {path}: the path already exists", path)),
     }
 }
 
@@ -277,8 +282,10 @@ pub(super) fn current_metadata(
         if let Err(error) = dualpane_platform::refresh_metadata(path.as_path())
             && error.kind() != std::io::ErrorKind::NotFound
         {
-            return Err(format!(
-                "Could not read the current state of {path}: {error}"
+            return Err(tr!(
+                "Could not read the current state of {path}: {error}",
+                path,
+                error
             ));
         }
     }
@@ -293,8 +300,9 @@ fn ensure_unchanged(
 ) -> Result<(), String> {
     let (actual, remote) = current_metadata(vfs, path)?;
     if !same_object(&actual, expected, remote) {
-        return Err(format!(
-            "Cannot undo or redo because {path} changed since the operation"
+        return Err(tr!(
+            "Cannot undo or redo because {path} changed since the operation",
+            path
         ));
     }
     Ok(())
@@ -305,7 +313,7 @@ fn ensure_unchanged(
 fn set_aside_path(path: &VPath, index: usize) -> Result<VPath, String> {
     let parent = path
         .parent()
-        .ok_or_else(|| format!("Cannot undo at filesystem root {path}"))?;
+        .ok_or_else(|| tr!("Cannot undo at filesystem root {path}", path))?;
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
@@ -341,7 +349,7 @@ fn remove_remote_outputs(
             .map(|(output, set_aside)| (set_aside.clone(), output.clone()))
             .collect::<Vec<_>>();
         if let Err(rollback) = rename_paths(vfs, &back, &CancelToken::new()) {
-            error.push_str(&format!("; recovery needed: {rollback}"));
+            error.push_str(&tr!("; recovery needed: {rollback}", rollback));
         }
         return Err(error);
     }
@@ -389,7 +397,7 @@ fn verified_directory(
     root: &VPath,
     expected: Option<&str>,
 ) -> Result<Vec<dualpane_engine::PlanEntry>, String> {
-    let expected = expected.ok_or_else(|| format!("No directory snapshot for {root}"))?;
+    let expected = expected.ok_or_else(|| tr!("No directory snapshot for {root}", root))?;
     let plan = dualpane_engine::scan_sources(
         vfs,
         std::slice::from_ref(root),
@@ -397,10 +405,11 @@ fn verified_directory(
         &JobControl::new(),
         |_| {},
     )
-    .map_err(|_| "Directory verification cancelled".to_owned())?;
+    .map_err(|_| tr("Directory verification cancelled").to_owned())?;
     if plan.directory_fingerprint().as_deref() != Some(expected) {
-        return Err(format!(
-            "Directory contents changed or could not be verified at {root}"
+        return Err(tr!(
+            "Directory contents changed or could not be verified at {root}",
+            root
         ));
     }
     Ok(plan.entries)
@@ -427,11 +436,11 @@ pub(super) fn discard_backups(
             continue;
         }
         let result = current_metadata(vfs, &backup.original)
-            .map_err(|error| format!("its original path is not available: {error}"))
+            .map_err(|error| tr!("its original path is not available: {error}", error))
             .and_then(|_| current_metadata(vfs, &backup.backup))
             .and_then(|(actual, remote)| {
                 if !same_object(&actual, &backup.metadata, remote) {
-                    return Err("it changed since it was retained".to_owned());
+                    return Err(tr("it changed since it was retained").to_owned());
                 }
                 if actual.kind == EntryKind::Directory {
                     let entries = verified_directory(
@@ -501,7 +510,7 @@ fn validate_transfer_history(
     trashed: &[TrashRecord],
 ) -> Result<(), String> {
     if records.is_empty() || records.iter().any(|record| !record.created) {
-        return Err("This transfer has no safely reversible output".to_owned());
+        return Err(tr("This transfer has no safely reversible output").to_owned());
     }
     let actual_path = |path: &VPath| -> VPath {
         for record in trashed {
@@ -539,7 +548,7 @@ fn validate_transfer_history(
         &JobControl::new(),
         |_| {},
     )
-    .map_err(|_| "History verification cancelled".to_owned())?;
+    .map_err(|_| tr("History verification cancelled").to_owned())?;
     if !plan.errors.is_empty()
         || plan
             .entries
@@ -547,7 +556,9 @@ fn validate_transfer_history(
             .any(|entry| !expected.contains(&entry.source))
         || plan.entries.len() != expected.len()
     {
-        return Err("Directory contents changed; undo or redo would affect other files".to_owned());
+        return Err(
+            tr("Directory contents changed; undo or redo would affect other files").to_owned(),
+        );
     }
     Ok(())
 }
@@ -577,40 +588,55 @@ fn trash_for_history(
         return Ok(summary.outcome.trash_records);
     }
     let mut message = summary.outcome.errors.first().map_or_else(
-        || format!("History operation ended in {:?}", summary.state),
+        || tr("The operation did not finish.").to_owned(),
         |error| error.message.clone(),
     );
     if !summary.outcome.trash_records.is_empty()
         && let Err(error) = restore_trash(vfs, &summary.outcome.trash_records)
     {
-        message.push_str(&format!("; rollback failed: {error}"));
+        message.push_str(&tr!("; rollback failed: {error}", error));
     }
     Err(message)
 }
 
-pub(super) fn set_mode_tree(
+/// What the permissions dialog changes. `None` leaves a value as it is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct PermissionChange {
+    pub path: VPath,
+    pub mode: Option<u32>,
+    /// Names or numbers, as typed.
+    pub owner: Option<String>,
+    pub group: Option<String>,
+    pub recursive: bool,
+}
+
+pub(super) fn change_permissions(
     vfs: &dyn Vfs,
-    root: VPath,
-    mode: u32,
-    recursive: bool,
+    change: &PermissionChange,
     cancel: &CancelToken,
 ) -> Result<usize, String> {
+    use crate::features::accounts::Accounts;
+    // Look both names up before touching anything.
+    let find = |accounts: Accounts, name: &Option<String>| {
+        name.as_deref().map(|name| accounts.id(name)).transpose()
+    };
+    let owner = find(Accounts::Users, &change.owner)?;
+    let group = find(Accounts::Groups, &change.group)?;
+    let root = &change.path;
     let mut pending = vec![(root.clone(), false)];
     let mut changed = 0_usize;
     while let Some((path, visited)) = pending.pop() {
         cancel
             .check()
-            .map_err(|_| "Permissions update cancelled".to_owned())?;
+            .map_err(|_| tr("Permissions update cancelled").to_owned())?;
         let metadata = vfs.stat(&path, false).map_err(|error| error.to_string())?;
-        if metadata.kind == EntryKind::Symlink {
-            if path == root {
-                return Err(
-                    "Select the target itself to change a symbolic link's permissions".into(),
-                );
-            }
-            continue;
+        let link = metadata.kind == EntryKind::Symlink;
+        if link && path == *root {
+            return Err(
+                tr("Select the target itself to change a symbolic link's permissions").into(),
+            );
         }
-        if recursive && !visited && metadata.kind == EntryKind::Directory {
+        if change.recursive && !visited && metadata.kind == EntryKind::Directory {
             // Keep directory search permission until all its children are done.
             pending.push((path.clone(), true));
             let entries = vfs
@@ -622,9 +648,27 @@ pub(super) fn set_mode_tree(
             }
             continue;
         }
-        vfs.set_mode(&path, mode)
-            .map_err(|error| format!("Could not change {path}: {error}"))?;
-        changed = changed.saturating_add(1);
+        let failed =
+            |error: dualpane_vfs::VfsError| tr!("Could not change {path}: {error}", path, error);
+        let mut touched = false;
+        if (owner.is_some() || group.is_some())
+            && let (Some(old_owner), Some(old_group)) = (metadata.owner, metadata.group)
+        {
+            // Links change themselves, never the file they lead to.
+            vfs.set_owner(
+                &path,
+                owner.unwrap_or(old_owner),
+                group.unwrap_or(old_group),
+            )
+            .map_err(failed)?;
+            touched = true;
+        }
+        // After the owner, because changing it drops special mode bits.
+        if let Some(mode) = change.mode.filter(|_| !link) {
+            vfs.set_mode(&path, mode).map_err(failed)?;
+            touched = true;
+        }
+        changed = changed.saturating_add(usize::from(touched));
     }
     Ok(changed)
 }
@@ -643,11 +687,11 @@ pub(super) fn batch_rename(
                 || name.contains('/')
                 || name.contains('\0')
             {
-                return Err(format!("Invalid name for {source}: {name:?}"));
+                return Err(tr!("Invalid name for {source}: “{name}”", source, name));
             }
             let parent = source
                 .parent()
-                .ok_or_else(|| format!("Cannot rename filesystem root {source}"))?;
+                .ok_or_else(|| tr!("Cannot rename filesystem root {source}", source))?;
             Ok((source.clone(), parent.join_name(OsStr::new(name))))
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -666,19 +710,21 @@ pub(super) fn rename_paths(
         .map(|(source, _)| source.clone())
         .collect::<BTreeSet<_>>();
     if sources.len() != paths.len() {
-        return Err("An item occurs more than once in this rename".to_owned());
+        return Err(tr("An item occurs more than once in this rename").to_owned());
     }
     let mut targets = BTreeSet::new();
     let mut moves = Vec::with_capacity(paths.len());
     for (source, target) in paths {
-        cancel.check().map_err(|_| "Rename cancelled".to_owned())?;
+        cancel
+            .check()
+            .map_err(|_| tr("Rename cancelled").to_owned())?;
         // Reserve unchanged names as well: they still own their directory entries.
         if !targets.insert(target.clone()) {
-            return Err(format!("More than one item would be named {target}"));
+            return Err(tr!("More than one item would be named {target}", target));
         }
         let metadata = vfs
             .stat(source, false)
-            .map_err(|error| format!("Could not inspect {source}: {error}"))?;
+            .map_err(|error| tr!("Could not inspect {source}: {error}", source, error))?;
         if source != target {
             moves.push(RenameRecord {
                 from: source.clone(),
@@ -687,7 +733,9 @@ pub(super) fn rename_paths(
             });
         }
         match vfs.stat(target, false) {
-            Ok(_) if !sources.contains(target) => return Err(format!("{target} already exists")),
+            Ok(_) if !sources.contains(target) => {
+                return Err(tr!("{target} already exists", target));
+            }
             Err(error) if error.io_kind() != Some(std::io::ErrorKind::NotFound) => {
                 return Err(error.to_string());
             }
@@ -697,7 +745,9 @@ pub(super) fn rename_paths(
             .iter()
             .any(|other| other != source && source.as_path().starts_with(other.as_path()))
         {
-            return Err("Cannot rename a directory and one of its descendants together".to_owned());
+            return Err(
+                tr("Cannot rename a directory and one of its descendants together").to_owned(),
+            );
         }
     }
     let mut reserved = sources.union(&targets).cloned().collect::<BTreeSet<_>>();
@@ -708,7 +758,7 @@ pub(super) fn rename_paths(
         }
         let parent = source
             .parent()
-            .ok_or_else(|| format!("Cannot rename filesystem root {source}"))?;
+            .ok_or_else(|| tr!("Cannot rename filesystem root {source}", source))?;
         let mut temporary = None;
         for suffix in 0..1024 {
             let candidate = parent.join_name(OsStr::new(&format!(
@@ -728,27 +778,31 @@ pub(super) fn rename_paths(
             }
         }
         let temporary =
-            temporary.ok_or_else(|| "Could not reserve a temporary rename path".to_owned())?;
+            temporary.ok_or_else(|| tr("Could not reserve a temporary rename path").to_owned())?;
         reserved.insert(temporary.clone());
         plans.push((source.clone(), target.clone(), temporary));
     }
     for (index, (source, _, temporary)) in plans.iter().enumerate() {
         if let Err(error) = cancel
             .check()
-            .map_err(|_| "Rename cancelled".to_owned())
+            .map_err(|_| tr("Rename cancelled").to_owned())
             .and_then(|()| {
                 vfs.rename_noreplace(source, temporary)
                     .map_err(|error| error.to_string())
             })
         {
             let rollback = restore_staged(vfs, &plans[..index]);
-            return Err(format!("Could not stage rename: {error}{rollback}"));
+            return Err(tr!(
+                "Could not stage rename: {error}{rollback}",
+                error,
+                rollback
+            ));
         }
     }
     for (index, (_, target, temporary)) in plans.iter().enumerate() {
         if let Err(error) = cancel
             .check()
-            .map_err(|_| "Rename cancelled".to_owned())
+            .map_err(|_| tr("Rename cancelled").to_owned())
             .and_then(|()| {
                 vfs.rename_noreplace(temporary, target)
                     .map_err(|error| error.to_string())
@@ -759,11 +813,19 @@ pub(super) fn rename_paths(
             // original names can overwrite another completed item in a cycle.
             for (_, done_target, done_temporary) in plans[..index].iter().rev() {
                 if let Err(error) = vfs.rename_noreplace(done_target, done_temporary) {
-                    recovery.push_str(&format!("; retained {done_target}: {error}"));
+                    recovery.push_str(&tr!(
+                        "; retained {done_target}: {error}",
+                        done_target,
+                        error
+                    ));
                 }
             }
             recovery.push_str(&restore_staged(vfs, &plans));
-            return Err(format!("Could not finish rename: {error}{recovery}"));
+            return Err(tr!(
+                "Could not finish rename: {error}{recovery}",
+                error,
+                recovery
+            ));
         }
     }
     Ok(moves)
@@ -773,7 +835,12 @@ fn restore_staged(vfs: &dyn Vfs, plans: &[(VPath, VPath, VPath)]) -> String {
     let mut failures = String::new();
     for (source, _, temporary) in plans.iter().rev() {
         if let Err(error) = vfs.rename_noreplace(temporary, source) {
-            failures.push_str(&format!("; recovery item {temporary} -> {source}: {error}"));
+            failures.push_str(&tr!(
+                "; recovery item {temporary} -> {source}: {error}",
+                temporary,
+                source,
+                error
+            ));
         }
     }
     failures
@@ -781,7 +848,7 @@ fn restore_staged(vfs: &dyn Vfs, plans: &[(VPath, VPath, VPath)]) -> String {
 
 pub(super) fn common_parent(paths: &[VPath]) -> Result<VPath, String> {
     let Some(parent) = paths.first().and_then(VPath::parent) else {
-        return Err("Cannot replay a move without an original parent".to_owned());
+        return Err(tr("Cannot replay a move without an original parent").to_owned());
     };
     if paths
         .iter()
@@ -789,7 +856,7 @@ pub(super) fn common_parent(paths: &[VPath]) -> Result<VPath, String> {
     {
         Ok(parent)
     } else {
-        Err("The moved items came from different parent folders".to_owned())
+        Err(tr("The moved items came from different parent folders").to_owned())
     }
 }
 
@@ -861,7 +928,7 @@ fn relocate_all(vfs: &dyn Vfs, paths: &[(VPath, VPath)]) -> Result<(), String> {
         if let Err(mut error) = move_history_path(vfs, from, to) {
             for (from, to) in completed.iter().rev() {
                 if let Err(rollback) = move_history_path(vfs, to, from) {
-                    error.push_str(&format!("; recovery needed: {rollback}"));
+                    error.push_str(&tr!("; recovery needed: {rollback}", rollback));
                 }
             }
             return Err(error);
@@ -909,7 +976,7 @@ fn apply_replaced_history(
                 .iter()
                 .map(|record| record.destination.clone())
                 .collect();
-            if outputs.iter().any(on_remote_storage) {
+            if !vfs.keeps_undo_copies() || outputs.iter().any(on_remote_storage) {
                 // The entry leaves history afterwards, so its records stay as they are.
                 let leftovers = remove_remote_outputs(vfs, &owned, || {
                     rename_paths(vfs, &backup_moves, &CancelToken::new()).map(|_| ())
@@ -919,7 +986,7 @@ fn apply_replaced_history(
             let removed = trash_for_history(engine, vfs, outputs)?;
             if let Err(mut error) = rename_paths(vfs, &backup_moves, &CancelToken::new()) {
                 if let Err(rollback) = restore_trash(vfs, &removed) {
-                    error.push_str(&format!("; recovery needed: {rollback}"));
+                    error.push_str(&tr!("; recovery needed: {rollback}", rollback));
                 }
                 return Err(error);
             }
@@ -932,7 +999,7 @@ fn apply_replaced_history(
                     .map(|(from, to)| (to.clone(), from.clone()))
                     .collect::<Vec<_>>();
                 if let Err(rollback) = rename_paths(vfs, &rollback, &CancelToken::new()) {
-                    error.push_str(&format!("; recovery needed: {rollback}"));
+                    error.push_str(&tr!("; recovery needed: {rollback}", rollback));
                 }
                 return Err(error);
             }
@@ -995,7 +1062,7 @@ fn apply_replaced_history(
                     .map(|(from, to)| (to.clone(), from.clone()))
                     .collect::<Vec<_>>();
                 if let Err(rollback) = rename_paths(vfs, &rollback, &CancelToken::new()) {
-                    error.push_str(&format!("; recovery needed: {rollback}"));
+                    error.push_str(&tr!("; recovery needed: {rollback}", rollback));
                 }
             }
             return Err(error);
@@ -1008,7 +1075,7 @@ fn apply_replaced_history(
                     .map(|(from, to)| (to.clone(), from.clone()))
                     .collect::<Vec<_>>();
                 if let Err(rollback) = relocate_all(vfs, &rollback) {
-                    error.push_str(&format!("; recovery needed: {rollback}"));
+                    error.push_str(&tr!("; recovery needed: {rollback}", rollback));
                 }
                 for path in created_dirs.iter().rev() {
                     let _ = vfs.remove(path, EntryKind::Directory);
@@ -1019,9 +1086,10 @@ fn apply_replaced_history(
             for record in merged_dirs.iter().rev() {
                 vfs.remove(&record.source, EntryKind::Directory)
                     .map_err(|error| {
-                        format!(
-                            "Files moved successfully, but {} could not be removed: {error}",
-                            record.source
+                        tr!(
+                            "Files moved successfully, but {source} could not be removed: {error}",
+                            source = record.source,
+                            error
                         )
                     })?;
             }

@@ -108,16 +108,16 @@ impl FindBar {
         root.set_visible(false);
         let entry = gtk::SearchEntry::new();
         entry.set_hexpand(true);
-        entry.set_placeholder_text(Some("Find in terminal…"));
-        entry.update_property(&[gtk::accessible::Property::Label("Find in terminal")]);
+        entry.set_placeholder_text(Some(tr("Find in terminal…")));
+        entry.update_property(&[gtk::accessible::Property::Label(tr("Find in terminal"))]);
         let status = gtk::Label::new(None);
         status.add_css_class("dim-label");
         let previous = icon_button(
             "commander-chevron-left-symbolic",
-            "Previous match · Shift+Enter",
+            tr("Previous match · Shift+Enter"),
         );
-        let next = icon_button("commander-chevron-right-symbolic", "Next match · Enter");
-        let close = icon_button("commander-x-symbolic", "Close search · Esc");
+        let next = icon_button("commander-chevron-right-symbolic", tr("Next match · Enter"));
+        let close = icon_button("commander-x-symbolic", tr("Close search · Esc"));
         root.append(&entry);
         root.append(&status);
         for button in [&previous, &next, &close] {
@@ -239,9 +239,9 @@ impl FindBar {
         self.status.set_label(&if text.is_empty() {
             String::new()
         } else if count == 0 {
-            "No matches".to_owned()
+            tr("No matches").to_owned()
         } else {
-            format!("{} of {count}", find.current + 1)
+            tr!("{number} of {count}", number = find.current + 1, count)
         });
         self.previous.set_sensitive(count > 0);
         self.next.set_sensitive(count > 0);

@@ -5,10 +5,14 @@
 //! over links with latency slow. For SFTP, which GVfs copies with pipelined
 //! requests, this layer moves file contents through GIO instead: copies between
 //! a local folder and SFTP use GVfs push/pull, and reads (verification included)
-//! use several ranged GIO streams at once. Every other operation, and every
+//! use several ranged GIO streams at once. Every other file operation, and every
 //! location GIO does not map to SFTP, uses [`LocalFs`] unchanged.
+//!
+//! Folders of every GVfs protocol are listed through FUSE, but without its inode
+//! numbers, and read the details of many children in one GIO request.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -17,7 +21,9 @@ use std::thread;
 use std::time::Duration;
 
 use crossbeam_channel::{Receiver, Sender, unbounded};
-use dualpane_core::{CancelToken, Capabilities, Entry, EntryKind, Metadata, SizeHint, VPath};
+use dualpane_core::{
+    CancelToken, Capabilities, Entry, EntryKind, Metadata, SizeHint, Timestamp, VPath,
+};
 use dualpane_vfs::{LocalFs, ReadSeek, Result, TrashLocation, Vfs, VfsError, WriteSeek};
 use relm4::gtk::gio::{self, prelude::*};
 use relm4::gtk::glib;
@@ -35,11 +41,17 @@ const FIRST_WINDOW: usize = 2;
 const PUSH_MIN: u64 = 256 * 1024;
 const PULL_MIN: u64 = 1024 * 1024;
 
+/// What [`metadata_from_info`] reads for each child of a folder.
+const CHILD_ATTRIBUTES: &str = "standard::name,standard::type,standard::size,\
+    standard::allocated-size,standard::is-symlink,unix::mode,unix::uid,unix::gid,\
+    time::modified,time::modified-usec,time::access,time::access-usec";
+
 /// Counts transfers that took the GIO paths, so tests can tell them apart.
 #[derive(Debug, Default)]
 pub struct RemoteActivity {
     pub copies: AtomicU64,
     pub ranged_readers: AtomicU64,
+    pub folder_details: AtomicU64,
 }
 
 #[derive(Debug, Default)]
@@ -63,36 +75,16 @@ impl GvfsFs {
         cancel: &CancelToken,
         progress: &mut dyn FnMut(u64),
     ) -> Result<u64> {
-        let cancellable = gio::Cancellable::new();
-        let finished = Arc::new(AtomicBool::new(false));
-        // GIO cannot observe the engine's token, so forward a cancellation.
-        // Unlike a blocked FUSE call, this also aborts a stalled transfer.
-        {
-            let cancellable = cancellable.clone();
-            let cancel = cancel.clone();
-            let finished = Arc::clone(&finished);
-            thread::Builder::new()
-                .name("dualpane-gvfs-cancel".to_owned())
-                .spawn(move || {
-                    while !finished.load(Ordering::Acquire) {
-                        if cancel.is_cancelled() {
-                            cancellable.cancel();
-                            return;
-                        }
-                        thread::sleep(Duration::from_millis(50));
-                    }
-                })
-                .map_err(|source| VfsError::Io {
-                    operation: "watch a GVfs copy",
-                    path: destination.clone(),
-                    source,
-                })?;
-        }
+        let watched = Watched::new(cancel).map_err(|source| VfsError::Io {
+            operation: "watch a GVfs copy",
+            path: destination.clone(),
+            source,
+        })?;
         let mut reported = 0_u64;
         let result = from.copy(
             to,
             gio::FileCopyFlags::OVERWRITE | gio::FileCopyFlags::NOFOLLOW_SYMLINKS,
-            Some(&cancellable),
+            Some(&watched.cancellable),
             Some(&mut |current: i64, _total: i64| {
                 let current = u64::try_from(current).unwrap_or(0).min(length);
                 if current > reported {
@@ -101,7 +93,7 @@ impl GvfsFs {
                 }
             }),
         );
-        finished.store(true, Ordering::Release);
+        drop(watched);
         match result {
             Ok(()) => {
                 if length > reported {
@@ -126,11 +118,60 @@ impl Vfs for GvfsFs {
         path: &VPath,
         cancel: &CancelToken,
     ) -> Result<Box<dyn Iterator<Item = Result<Entry>> + Send>> {
-        self.local.read_dir(path, cancel)
+        let entries = self.local.read_dir(path, cancel)?;
+        if !under_gvfs(path) {
+            return Ok(entries);
+        }
+        // The FUSE bridge numbers files as it looks them up: the number of the
+        // same file changes, and files it has not looked up share one. Only
+        // names tell the children of a GVfs folder apart.
+        Ok(Box::new(
+            entries.map(|entry| entry.map(Entry::without_identity)),
+        ))
     }
 
     fn stat(&self, path: &VPath, follow: bool) -> Result<Metadata> {
         self.local.stat(path, follow)
+    }
+
+    /// The FUSE bridge asks the server about each child on its own, while GIO
+    /// reads a folder's children and their details in the same replies.
+    fn read_dir_metadata(
+        &self,
+        path: &VPath,
+        cancel: &CancelToken,
+    ) -> Result<Option<Vec<(OsString, Metadata)>>> {
+        if !under_gvfs(path) {
+            return Ok(None);
+        }
+        let folder = gio::File::for_path(path.as_path());
+        if folder.is_native() {
+            return Ok(None);
+        }
+        let watched = Watched::new(cancel).map_err(|source| VfsError::Io {
+            operation: "watch a GVfs folder",
+            path: path.clone(),
+            source,
+        })?;
+        let cancellable = Some(&watched.cancellable);
+        let read = || {
+            // The bridge follows links as well, so both report the same details.
+            let children = folder.enumerate_children(
+                CHILD_ATTRIBUTES,
+                gio::FileQueryInfoFlags::NONE,
+                cancellable,
+            )?;
+            let mut details = Vec::new();
+            while let Some(info) = children.next_file(cancellable)? {
+                if let Some(metadata) = metadata_from_info(&info) {
+                    details.push((info.name().into_os_string(), metadata));
+                }
+            }
+            Ok(details)
+        };
+        let details = read().map_err(|error| vfs_error("read folder details", path, &error))?;
+        self.activity.folder_details.fetch_add(1, Ordering::Relaxed);
+        Ok(Some(details))
     }
 
     fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadSeek>> {
@@ -257,6 +298,10 @@ impl Vfs for GvfsFs {
         self.local.set_mode(path, mode)
     }
 
+    fn set_owner(&self, path: &VPath, owner: u32, group: u32) -> Result<()> {
+        self.local.set_owner(path, owner, group)
+    }
+
     fn allocate_range(&self, path: &VPath, offset: u64, length: u64) -> Result<()> {
         self.local.allocate_range(path, offset, length)
     }
@@ -329,6 +374,80 @@ fn gvfs_root() -> &'static Path {
 
 pub(crate) fn under_gvfs(path: &VPath) -> bool {
     path.as_path().starts_with(gvfs_root())
+}
+
+/// A GIO cancellable that follows a [`CancelToken`], which GIO cannot observe.
+/// Unlike a blocked FUSE call, this also aborts a stalled request.
+pub(crate) struct Watched {
+    pub(crate) cancellable: gio::Cancellable,
+    finished: Arc<AtomicBool>,
+}
+
+impl Watched {
+    pub(crate) fn new(cancel: &CancelToken) -> io::Result<Self> {
+        let watched = Self {
+            cancellable: gio::Cancellable::new(),
+            finished: Arc::new(AtomicBool::new(false)),
+        };
+        let cancellable = watched.cancellable.clone();
+        let finished = Arc::clone(&watched.finished);
+        let cancel = cancel.clone();
+        thread::Builder::new()
+            .name("dualpane-gvfs-cancel".to_owned())
+            .spawn(move || {
+                while !finished.load(Ordering::Acquire) {
+                    if cancel.is_cancelled() {
+                        cancellable.cancel();
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                }
+            })?;
+        Ok(watched)
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        self.finished.store(true, Ordering::Release);
+    }
+}
+
+/// The details GVfs's FUSE bridge would report for a child. `None` leaves
+/// incomplete ones to the bridge.
+fn metadata_from_info(info: &gio::FileInfo) -> Option<Metadata> {
+    let kind = match info.file_type() {
+        gio::FileType::Regular => EntryKind::File,
+        gio::FileType::Directory => EntryKind::Directory,
+        gio::FileType::SymbolicLink => EntryKind::Symlink,
+        _ => return None,
+    };
+    let number = |name: &str| {
+        info.has_attribute(name)
+            .then(|| info.attribute_uint32(name))
+    };
+    let time = |seconds: &str, micros: &str| {
+        info.has_attribute(seconds).then(|| Timestamp {
+            seconds: i64::try_from(info.attribute_uint64(seconds)).unwrap_or(i64::MAX),
+            nanoseconds: info.attribute_uint32(micros).saturating_mul(1_000),
+        })
+    };
+    if !info.has_attribute("standard::size") {
+        return None;
+    }
+    Some(Metadata {
+        kind,
+        identity: None,
+        size: info.attribute_uint64("standard::size"),
+        allocated_size: info.attribute_uint64("standard::allocated-size"),
+        modified: Some(time("time::modified", "time::modified-usec")?),
+        created: None,
+        accessed: time("time::access", "time::access-usec"),
+        mode: Some(number("unix::mode")?),
+        owner: number("unix::uid"),
+        group: number("unix::gid"),
+        hard_links: None,
+    })
 }
 
 /// The SFTP location behind a GVfs FUSE path, while GIO's GVfs client knows its
@@ -418,7 +537,7 @@ fn refresh(path: &VPath) -> Result<()> {
     })
 }
 
-fn vfs_error(operation: &'static str, path: &VPath, error: &glib::Error) -> VfsError {
+pub(crate) fn vfs_error(operation: &'static str, path: &VPath, error: &glib::Error) -> VfsError {
     if error.matches(gio::IOErrorEnum::Cancelled) {
         return VfsError::Cancelled;
     }
@@ -442,6 +561,7 @@ fn io_error(error: &glib::Error) -> io::Error {
         Some(gio::IOErrorEnum::PermissionDenied) => io::ErrorKind::PermissionDenied,
         Some(gio::IOErrorEnum::NoSpace) => io::ErrorKind::StorageFull,
         Some(gio::IOErrorEnum::TimedOut) => io::ErrorKind::TimedOut,
+        Some(gio::IOErrorEnum::NotEmpty) => io::ErrorKind::DirectoryNotEmpty,
         Some(gio::IOErrorEnum::Busy) => io::ErrorKind::ResourceBusy,
         Some(gio::IOErrorEnum::IsDirectory) => io::ErrorKind::IsADirectory,
         Some(gio::IOErrorEnum::NotDirectory) => io::ErrorKind::NotADirectory,
@@ -495,7 +615,7 @@ pub struct RangedReader {
 }
 
 impl RangedReader {
-    fn open(file: &gio::File) -> std::result::Result<Self, glib::Error> {
+    pub(crate) fn open(file: &gio::File) -> std::result::Result<Self, glib::Error> {
         let info = file.query_info(
             "standard::size,standard::type",
             gio::FileQueryInfoFlags::NONE,

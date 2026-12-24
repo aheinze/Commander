@@ -568,16 +568,12 @@ fn gtk_tab_folder_menu_targets_inactive_tabs_and_preserves_selection() {
         // The warning, prompt and reviewed paths are separate visible labels.
         let mut labels = Vec::new();
         visible_labels(dialog.upcast_ref(), &mut labels);
-        assert!(
-            labels
-                .iter()
-                .any(|text| text.contains("Trash is not available"))
-        );
-        assert!(
-            labels
-                .iter()
-                .any(|text| text.contains("2 selected items") && text.contains("cannot be undone"))
-        );
+        for expected in [
+            "Delete 2 items permanently?",
+            "Trash isn’t available here, so you can’t undo this.",
+        ] {
+            assert!(labels.iter().any(|text| text == expected), "{labels:?}");
+        }
         assert!(labels.contains(&remote_folder.display().to_string()));
         assert!(labels.contains(&remote_file.display().to_string()));
         assert_eq!(

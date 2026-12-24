@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod admin_fs;
 mod app;
 mod archive;
 mod cli;
@@ -20,6 +21,7 @@ use std::error::Error;
 use std::time::Instant;
 
 use relm4::RelmApp;
+use relm4::gtk::prelude::ApplicationExt;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::prelude::*;
 
@@ -74,6 +76,8 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
     }
     setup_tracing(options.profile_startup)?;
+    // A language chosen in Settings replaces this once the session is read.
+    dualpane_core::i18n::use_system_language();
     let (session_worker, startup) = SessionWorker::start()?;
     tracing::info!(
         platform = dualpane_platform::platform_family(),
@@ -91,6 +95,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         relm4::gtk::gio::ApplicationFlags::empty()
     };
     let application = relm4::adw::Application::new(Some(APP_ID), flags);
+    application.connect_startup(|_| {
+        // GTK has applied the region's settings by now.
+        let sample = relm4::gtk::glib::format_size(1_500);
+        dualpane_core::i18n::use_decimal_comma(sample.contains(','));
+    });
     RelmApp::from_app(application)
         .with_args(gtk_args)
         .run::<AppModel>(AppInit {

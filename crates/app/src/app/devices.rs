@@ -15,9 +15,9 @@ enum Removal {
 impl Removal {
     fn label(self) -> &'static str {
         match self {
-            Self::Stop => "Safely Remove",
-            Self::Eject => "Eject",
-            Self::Unmount => "Unmount",
+            Self::Stop => tr("Safely Remove"),
+            Self::Eject => tr("Eject"),
+            Self::Unmount => tr("Unmount"),
         }
     }
 }
@@ -209,7 +209,7 @@ impl Target {
             Some(RemoveTarget::Stop(drive) | RemoveTarget::Drive(drive))
                 if drive.volumes().len() > 1 =>
             {
-                format!("{} (all volumes)", drive.name())
+                tr!("{name} (all volumes)", name = drive.name())
             }
             _ => name.clone(),
         };
@@ -311,37 +311,39 @@ impl DeviceBackend for GioDevices {
         let target = Self::targets()
             .into_iter()
             .find(|target| target.entry().key == key)
-            .ok_or("This device is no longer connected.")?;
+            .ok_or(tr("This device is no longer connected."))?;
         let entry = target.entry();
         if !remove {
             return Ok(PreparedAction {
                 roots: Vec::new(),
-                progress: format!("Opening {}…", entry.name),
+                progress: tr!("Opening {name}…", name = entry.name),
                 future: Box::pin(async move {
                     if let Some(root) = entry.root {
                         return Ok(DeviceOutcome::Open(root));
                     }
                     let Target::Volume(volume) = target else {
-                        return Err("This location cannot be opened as a folder.".to_owned());
+                        return Err(tr("This location cannot be opened as a folder.").to_owned());
                     };
                     let operation = super::remote::mount_operation();
                     volume
                         .mount_future(gio::MountMountFlags::NONE, Some(&operation))
                         .await
-                        .map_err(|error| format!("Could not mount {}: {error}", entry.name))?;
+                        .map_err(|error| {
+                            tr!("Could not mount {name}: {error}", name = entry.name, error)
+                        })?;
                     volume
                         .get_mount()
                         .and_then(|mount| mount.root().path())
                         .map(|path| DeviceOutcome::Open(VPath::from(path)))
                         .ok_or_else(|| {
-                            "The device mounted without an accessible folder.".to_owned()
+                            tr("The device mounted without an accessible folder.").to_owned()
                         })
                 }),
             });
         }
         let removal = target
             .removal()
-            .ok_or("This device does not support removal.")?;
+            .ok_or(tr("This device does not support removal."))?;
         let roots = removal.roots();
         let removed_roots = roots.clone();
         let kind = removal.kind();
@@ -350,9 +352,9 @@ impl DeviceBackend for GioDevices {
             progress: format!(
                 "{} {}…",
                 if kind == Removal::Unmount {
-                    "Unmounting"
+                    tr("Unmounting")
                 } else {
-                    "Ejecting"
+                    tr("Ejecting")
                 },
                 entry.removal_name
             ),
@@ -373,8 +375,11 @@ impl DeviceBackend for GioDevices {
                     .await
                     .map_err(|error| removal_error(&entry.removal_name, &error, busy.get()))?;
                 let message = match kind {
-                    Removal::Unmount => format!("{} unmounted.", entry.name),
-                    _ => format!("{} ejected. You can disconnect it.", entry.removal_name),
+                    Removal::Unmount => tr!("{name} unmounted.", name = entry.name),
+                    _ => tr!(
+                        "{removal_name} ejected. You can disconnect it.",
+                        removal_name = entry.removal_name
+                    ),
                 };
                 Ok(DeviceOutcome::Removed {
                     roots: removed_roots,
@@ -387,13 +392,16 @@ impl DeviceBackend for GioDevices {
 
 fn removal_error(name: &str, error: &glib::Error, blocked: bool) -> String {
     if blocked || error.matches(gio::IOErrorEnum::Busy) {
-        format!("{name} is busy. Close files and terminals using it, then try again.")
+        tr!(
+            "{name} is busy. Close files and terminals using it, then try again.",
+            name
+        )
     } else if error.matches(gio::IOErrorEnum::Cancelled)
         || error.matches(gio::IOErrorEnum::FailedHandled)
     {
-        format!("Removal of {name} was canceled.")
+        tr!("Removal of {name} was canceled.", name)
     } else {
-        format!("Could not remove {name}: {error}")
+        tr!("Could not remove {name}: {error}", name, error)
     }
 }
 
@@ -459,7 +467,7 @@ impl AppModel {
                 }))
         {
             self.devices.notice = Some(
-                "Finish or cancel the file operation using this device before removing it."
+                tr("Finish or cancel the file operation using this device before removing it.")
                     .to_owned(),
             );
             notifications::error(self.devices.notice.as_deref().unwrap());
@@ -494,11 +502,19 @@ impl AppModel {
             Ok(DeviceOutcome::Removed { roots, message }) => {
                 notifications::success(&message);
                 self.leave_device_paths(&roots, sender);
-                self.push_operation_log(message.clone());
+                self.push_operation_log(
+                    OperationLogTopic::Activity,
+                    OperationLogStatus::Success,
+                    message.clone(),
+                );
                 self.devices.notice = Some(message);
             }
             Err(error) => {
-                self.push_operation_log(error.clone());
+                self.push_operation_log(
+                    OperationLogTopic::Activity,
+                    OperationLogStatus::Error,
+                    error.clone(),
+                );
                 notifications::error(&error);
                 self.devices.notice = Some(error);
             }
@@ -646,13 +662,17 @@ impl DeviceSidebar {
                 self.rows.push((path.clone(), button.clone()));
                 let path = path.clone();
                 if state.busy.is_none() {
-                    install_file_drop_target(&button, sender, file_drag_ui.clone(), move |_| {
-                        Some(path.clone())
-                    });
+                    install_file_drop_target(
+                        &button,
+                        sender,
+                        file_drag_ui.clone(),
+                        move |_| Some(path.clone()),
+                        |path| Some(AppMsg::NavigateActive(path)),
+                    );
                 }
             } else {
                 button.add_css_class("sidebar-row-unmounted");
-                button.set_tooltip_text(Some("Mount and open"));
+                button.set_tooltip_text(Some(tr("Mount and open")));
             }
             let key = entry.key.clone();
             let input = sender.input_sender().clone();
@@ -674,7 +694,7 @@ impl DeviceSidebar {
                 super::sidebar::menus::message(
                     &menu,
                     &actions,
-                    "Mount and open",
+                    tr("Mount and open"),
                     "commander-folder-open-symbolic",
                     sender.input_sender(),
                     move || AppMsg::OpenDevice(key.clone()),
@@ -687,7 +707,7 @@ impl DeviceSidebar {
                     &menu,
                     &actions,
                     if entry.remote {
-                        "Disconnect"
+                        tr("Disconnect")
                     } else {
                         removal.label()
                     },
@@ -704,7 +724,11 @@ impl DeviceSidebar {
                 spinner.set_spinning(true);
                 row.append(&spinner);
             } else if let Some(action) = entry.removal {
-                let label = format!("{} {}", action.label(), entry.removal_name);
+                let label = tr!(
+                    "{action} {name}",
+                    action = action.label(),
+                    name = entry.removal_name
+                );
                 let eject = icon_button("commander-eject-symbolic", &label);
                 eject.add_css_class("flat");
                 eject.add_css_class("sidebar-device-eject");

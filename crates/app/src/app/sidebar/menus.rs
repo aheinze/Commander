@@ -164,22 +164,22 @@ pub(in crate::app) fn location_actions(
     let trash = crate::features::trash::trash_files_dir().as_ref() == Some(path);
     for (label, icon, action) in [
         (
-            if trash { "Open Trash" } else { "Open" },
+            if trash { tr("Open Trash") } else { tr("Open") },
             "commander-folder-open-symbolic",
             LocationAction::Open,
         ),
         (
-            "Open in new tab",
+            tr("Open in new tab"),
             "commander-square-plus-symbolic",
             LocationAction::NewTab,
         ),
         (
-            "Open in other pane",
+            tr("Open in other pane"),
             "commander-panel-right-symbolic",
             LocationAction::OtherPane,
         ),
         (
-            "Open in terminal",
+            tr("Open in terminal"),
             "commander-terminal-symbolic",
             LocationAction::Terminal,
         ),
@@ -197,7 +197,7 @@ pub(in crate::app) fn location_actions(
     message(
         menu,
         actions,
-        "Copy path",
+        tr("Copy path"),
         "commander-copy-symbolic",
         input,
         move || AppMsg::SidebarLocation {
@@ -210,7 +210,7 @@ pub(in crate::app) fn location_actions(
         message(
             menu,
             actions,
-            "Add to Favorites",
+            tr("Add to Favorites"),
             "commander-folder-plus-symbolic",
             input,
             move || AppMsg::SidebarLocation {

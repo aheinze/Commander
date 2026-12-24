@@ -13,13 +13,13 @@ impl AppModel {
     pub(super) fn create_directory(&mut self, name: String, sender: &ComponentSender<Self>) {
         if self.history_busy {
             self.pane_mut(self.active_pane).error =
-                Some("Wait for undo or redo to finish before changing files".to_owned());
+                Some(tr("Wait for undo or redo to finish before changing files").to_owned());
             return;
         }
         let name = name.trim();
         if !valid_file_name(name) {
             self.pane_mut(self.active_pane).error =
-                Some("Folder name must be a single valid file name".to_owned());
+                Some(tr("Folder name must be a single valid file name").to_owned());
             return;
         }
         let pane = self.active_pane;
@@ -31,35 +31,42 @@ impl AppModel {
             self.archive_create(pane, path, true, sender);
             return;
         }
-        let vfs = Arc::clone(&self.vfs);
-        let input = sender.input_sender().clone();
-        let worker = thread::Builder::new()
-            .name("dualpane-create-directory".to_owned())
-            .spawn(move || {
-                let result = vfs
-                    .create_dir(&path)
-                    .map_err(|error| format!("Could not create folder {path}: {error}"));
-                let _ = input.send(AppMsg::DirectoryCreated { pane, result });
-            });
-        match worker {
-            Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => {
-                self.pane_mut(pane).error =
-                    Some(format!("Could not start folder creation: {error}"));
-            }
-        }
+        self.create_directory_at(pane, path, Access::User, sender);
+    }
+
+    pub(super) fn create_directory_at(
+        &mut self,
+        pane: PaneId,
+        path: VPath,
+        access: Access,
+        sender: &ComponentSender<Self>,
+    ) {
+        let action = AdminAction::CreateDirectory {
+            pane,
+            path: path.clone(),
+        };
+        self.run_protected(
+            "dualpane-create-directory",
+            (access, action),
+            sender,
+            move |vfs| {
+                vfs.create_dir(&path)
+                    .map_err(|error| tr!("Could not create folder {path}: {error}", path, error))
+            },
+            move |result| AppMsg::DirectoryCreated { pane, result },
+        );
     }
 
     pub(super) fn create_file(&mut self, name: String, sender: &ComponentSender<Self>) {
         if self.history_busy {
             self.pane_mut(self.active_pane).error =
-                Some("Wait for undo or redo to finish before changing files".to_owned());
+                Some(tr("Wait for undo or redo to finish before changing files").to_owned());
             return;
         }
         let name = name.trim();
         if !valid_file_name(name) {
             self.pane_mut(self.active_pane).error =
-                Some("File name must be a single valid name".to_owned());
+                Some(tr("File name must be a single valid name").to_owned());
             return;
         }
         let pane = self.active_pane;
@@ -71,23 +78,31 @@ impl AppModel {
             self.archive_create(pane, path, false, sender);
             return;
         }
-        let vfs = Arc::clone(&self.vfs);
-        let input = sender.input_sender().clone();
-        let worker = thread::Builder::new()
-            .name("dualpane-create-file".to_owned())
-            .spawn(move || {
-                let result = vfs
-                    .create_write(&path, SizeHint::Exact(0))
+        self.create_file_at(pane, path, Access::User, sender);
+    }
+
+    pub(super) fn create_file_at(
+        &mut self,
+        pane: PaneId,
+        path: VPath,
+        access: Access,
+        sender: &ComponentSender<Self>,
+    ) {
+        let action = AdminAction::CreateFile {
+            pane,
+            path: path.clone(),
+        };
+        self.run_protected(
+            "dualpane-create-file",
+            (access, action),
+            sender,
+            move |vfs| {
+                vfs.create_write(&path, SizeHint::Exact(0))
                     .map(drop)
-                    .map_err(|error| format!("Could not create file {path}: {error}"));
-                let _ = input.send(AppMsg::FileCreated { pane, result });
-            });
-        match worker {
-            Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => {
-                self.pane_mut(pane).error = Some(format!("Could not start file creation: {error}"));
-            }
-        }
+                    .map_err(|error| tr!("Could not create file {path}: {error}", path, error))
+            },
+            move |result| AppMsg::FileCreated { pane, result },
+        );
     }
 
     pub(super) fn rename_path(
@@ -98,18 +113,18 @@ impl AppModel {
     ) {
         if self.history_busy {
             self.pane_mut(self.active_pane).error =
-                Some("Wait for undo or redo to finish before changing files".to_owned());
+                Some(tr("Wait for undo or redo to finish before changing files").to_owned());
             return;
         }
         let name = name.trim();
         if !valid_file_name(name) {
             self.pane_mut(self.active_pane).error =
-                Some("New name must be a single valid file name".to_owned());
+                Some(tr("New name must be a single valid file name").to_owned());
             return;
         }
         let pane = self.active_pane;
         let Some(parent) = source.parent() else {
-            self.pane_mut(pane).error = Some("The selected item cannot be renamed".to_owned());
+            self.pane_mut(pane).error = Some(tr("The selected item cannot be renamed").to_owned());
             return;
         };
         let destination = parent.join_name(OsStr::new(name));
@@ -120,31 +135,48 @@ impl AppModel {
         if source == destination {
             return;
         }
-        let vfs = Arc::clone(&self.vfs);
-        let input = sender.input_sender().clone();
-        let worker = thread::Builder::new()
-            .name("dualpane-rename".to_owned())
-            .spawn(move || {
-                let result = vfs
-                    .stat(&source, false)
+        self.rename_to(pane, source, destination, Access::User, sender);
+    }
+
+    pub(super) fn rename_to(
+        &mut self,
+        pane: PaneId,
+        source: VPath,
+        destination: VPath,
+        access: Access,
+        sender: &ComponentSender<Self>,
+    ) {
+        let action = AdminAction::Rename {
+            pane,
+            source: source.clone(),
+            destination: destination.clone(),
+        };
+        self.run_protected(
+            "dualpane-rename",
+            (access, action),
+            sender,
+            move |vfs| {
+                vfs.stat(&source, false)
                     .and_then(|metadata| {
                         vfs.rename_noreplace(&source, &destination)?;
                         Ok(metadata)
                     })
-                    .map_err(|error| format!("Could not rename {source} to {destination}: {error}"))
+                    .map_err(|error| {
+                        tr!(
+                            "Could not rename {source} to {destination}: {error}",
+                            source,
+                            destination,
+                            error
+                        )
+                    })
                     .map(|metadata| RenameRecord {
                         from: source,
                         to: destination,
                         metadata: Some(metadata),
-                    });
-                let _ = input.send(AppMsg::RenameFinished { pane, result });
-            });
-        match worker {
-            Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => {
-                self.pane_mut(pane).error = Some(format!("Could not start rename: {error}"));
-            }
-        }
+                    })
+            },
+            move |result| AppMsg::RenameFinished { pane, result },
+        );
     }
 
     pub(super) fn start_listing(&mut self, pane: PaneId, sender: &ComponentSender<Self>) {
@@ -258,7 +290,7 @@ impl AppModel {
                 }
                 self.pane_mut(pane).loading = false;
                 self.pane_mut(pane).listing_error =
-                    Some(format!("failed to bridge listing: {error}"));
+                    Some(tr!("failed to bridge listing: {error}", error));
                 self.sync_miller_root(pane);
             }
         }
@@ -280,6 +312,37 @@ impl AppModel {
             return;
         }
         self.navigate_to(pane, path, None, NavigationMode::Exact, sender);
+    }
+
+    /// Opens a folder that dragged files rest on. In column view it opens beside
+    /// its parent, as a click would, so the other columns stay reachable.
+    pub(super) fn open_for_drop(
+        &mut self,
+        pane: PaneId,
+        path: VPath,
+        sender: &ComponentSender<Self>,
+    ) {
+        let state = self.pane(pane);
+        let row = (state.view_mode == PaneViewMode::Columns)
+            .then(|| {
+                let parent = path.parent()?;
+                let column = state
+                    .miller_columns
+                    .iter()
+                    .position(|column| column.path == parent)?;
+                let listing = state.miller_columns[column].listing.as_ref()?;
+                let row = (0..listing.len()).find(|&row| {
+                    listing
+                        .row(row)
+                        .is_some_and(|entry| Some(entry.name()) == path.file_name())
+                })?;
+                Some((column, u32::try_from(row).ok()?))
+            })
+            .flatten();
+        match row {
+            Some((column, row)) => self.open_miller_row(pane, column, row, false, sender),
+            None => self.navigate_exact(pane, path, sender),
+        }
     }
 
     pub(super) fn follow_terminal_folder(&mut self, sender: &ComponentSender<Self>) {
@@ -413,7 +476,7 @@ impl AppModel {
             && let Some(request) = self.remote_requests[pane.index()].take()
         {
             // Folders in the other pane may wait for this connection.
-            self.leave_reopen(&request, "Connection cancelled");
+            self.leave_reopen(&request, tr("Connection cancelled"));
         }
         if closing_active {
             self.start_listing(pane, sender);
@@ -482,7 +545,7 @@ impl AppModel {
                 if let Err(error) = result {
                     let _ = input.send(AppMsg::OpenFailed(
                         pane,
-                        format!("Could not open the selected item: {error}"),
+                        tr!("Could not open the selected item: {error}", error),
                     ));
                 }
             },
@@ -750,7 +813,7 @@ impl AppModel {
             ListingEvent::Complete { listing, timings } => {
                 let listing = shared_complete.unwrap_or(listing);
                 tracing::info!(
-                    pane = pane.label(),
+                    pane = pane.log_name(),
                     entries = listing.len(),
                     first_snapshot_ms = timings
                         .first_snapshot
@@ -834,7 +897,11 @@ impl AppModel {
         match result {
             Ok(record) => {
                 self.move_rename_tags(std::slice::from_ref(&record), HistoryDirection::Redo);
+                let renamed = record.to.file_name().map(display_name);
                 self.record_history(HistoryEntry::Rename(Box::new(record)));
+                if let Some(name) = renamed {
+                    self.offer_undo(&tr!("Renamed to “{name}”", name), sender);
+                }
                 self.start_listing(pane, sender);
             }
             Err(error) => self.pane_mut(pane).error = Some(error),
@@ -967,7 +1034,7 @@ impl AppModel {
             .any(|(other, workspace)| other != index && workspace.name.eq_ignore_ascii_case(name))
         {
             self.pane_mut(self.active_pane).error =
-                Some(format!("A workspace named “{name}” already exists"));
+                Some(tr!("A workspace named “{name}” already exists", name));
         } else {
             self.workspaces[index].name = name.to_owned();
             self.persist_session();
@@ -1154,7 +1221,7 @@ impl AppModel {
                 }
                 self.persist_session();
                 if replacing.is_some() {
-                    notifications::success("Remote connection saved");
+                    notifications::success(tr("Remote connection saved"));
                 }
                 true
             }

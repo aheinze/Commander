@@ -9,18 +9,6 @@ use dualpane_core::{
 
 use crate::NativeTrashLocation;
 
-pub fn set_mode_elevated(
-    _path: &Path,
-    _mode: u32,
-    _recursive: bool,
-    _cancel: &CancelToken,
-) -> io::Result<()> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "elevated permission changes are unavailable on this platform",
-    ))
-}
-
 /// Portable fallback directory stream used by future non-Unix builds.
 pub struct NativeDirectory {
     directory: ReadDir,
@@ -319,4 +307,23 @@ pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
 /// Resolves aliases for transfer ancestry checks.
 pub fn canonicalize(path: &Path) -> io::Result<PathBuf> {
     std::fs::canonicalize(path)
+}
+
+pub fn set_owner(_path: &Path, _owner: u32, _group: u32) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "file owners are unavailable on this platform",
+    ))
+}
+
+#[must_use]
+pub fn current_user() -> u32 {
+    0
+}
+
+pub fn sync_filesystem_of(_path: &Path, _device: Option<u64>) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "filesystem synchronization is unavailable on this platform",
+    ))
 }

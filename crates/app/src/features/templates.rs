@@ -1,11 +1,14 @@
 //! XDG `~/Templates` discovery and non-destructive file creation from templates.
 
+use dualpane_core::tr;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io;
+use std::io::{self, Write as _};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
-use dualpane_core::VPath;
+use dualpane_core::{SizeHint, VPath};
+use dualpane_vfs::{Vfs, VfsError};
 use relm4::gtk::glib;
 
 /// One discovered template file or folder in the user's XDG Templates directory.
@@ -61,6 +64,7 @@ pub fn list_templates_in(dir: &Path) -> Vec<TemplateEntry> {
 /// Copies a template file or directory into `destination_dir` under `target_name`
 /// without overwriting any existing item.
 pub fn create_from_template(
+    vfs: &dyn Vfs,
     template: &VPath,
     destination_dir: &VPath,
     target_name: &OsStr,
@@ -70,19 +74,17 @@ pub fn create_from_template(
         || target_name == OsStr::new("..")
         || target_name.to_string_lossy().contains('/')
     {
-        return Err("Enter a valid file name without path separators".to_owned());
+        return Err(tr("Enter a valid file name without path separators").to_owned());
     }
     let candidate = destination_dir.join_name(target_name);
-    if candidate.as_path().exists() {
-        return Err(format!("{} already exists", candidate.as_path().display()));
+    if vfs.stat(&candidate, false).is_ok() {
+        return Err(tr!(
+            "{path} already exists",
+            path = candidate.as_path().display()
+        ));
     }
-    if template.as_path().is_dir() {
-        copy_dir_recursive(template.as_path(), candidate.as_path())
-            .map_err(|error| format!("Could not copy template folder: {error}"))?;
-    } else {
-        fs::copy(template.as_path(), candidate.as_path())
-            .map_err(|error| format!("Could not create file from template: {error}"))?;
-    }
+    copy_template(vfs, template.as_path(), &candidate)
+        .map_err(|error| tr!("Could not create from template: {error}", error))?;
     Ok(candidate)
 }
 
@@ -114,17 +116,29 @@ pub fn unique_template_name(destination_dir: &VPath, template_name: &str) -> Str
     template_name.to_owned()
 }
 
-fn copy_dir_recursive(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::create_dir(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let src = entry.path();
-        let dst = destination.join(entry.file_name());
-        if src.is_dir() {
-            copy_dir_recursive(&src, &dst)?;
-        } else {
-            fs::copy(&src, &dst)?;
+/// Templates are the user's own files; only `destination` may need `vfs`.
+fn copy_template(vfs: &dyn Vfs, source: &Path, destination: &VPath) -> io::Result<()> {
+    let written = |error: VfsError| io::Error::other(error.to_string());
+    let metadata = fs::metadata(source)?;
+    if metadata.is_dir() {
+        vfs.create_dir(destination).map_err(written)?;
+        for entry in fs::read_dir(source)? {
+            let entry = entry?;
+            let target = destination.join_name(&entry.file_name());
+            copy_template(vfs, &entry.path(), &target)?;
         }
+        return Ok(());
+    }
+    let mut reader = fs::File::open(source)?;
+    let mut writer = vfs
+        .create_write(destination, SizeHint::Exact(metadata.len()))
+        .map_err(written)?;
+    io::copy(&mut reader, &mut writer)?;
+    writer.flush()?;
+    drop(writer);
+    // Script templates stay executable. Some servers have no permissions.
+    if let Err(error) = vfs.set_mode(destination, metadata.permissions().mode() & 0o777) {
+        tracing::debug!(%destination, %error, "template permissions not copied");
     }
     Ok(())
 }
@@ -152,6 +166,7 @@ mod tests {
         assert!(listed[1].is_dir);
 
         let created = create_from_template(
+            &dualpane_vfs::LocalFs,
             &listed[0].path,
             &VPath::from(target.as_path()),
             OsStr::new("Notes.md"),
@@ -166,6 +181,7 @@ mod tests {
         );
         assert!(
             create_from_template(
+                &dualpane_vfs::LocalFs,
                 &listed[0].path,
                 &VPath::from(target.as_path()),
                 OsStr::new("Notes.md"),
@@ -174,6 +190,7 @@ mod tests {
         );
 
         let created_dir = create_from_template(
+            &dualpane_vfs::LocalFs,
             &listed[1].path,
             &VPath::from(target.as_path()),
             OsStr::new("MyApp"),

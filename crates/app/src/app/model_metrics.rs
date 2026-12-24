@@ -61,6 +61,7 @@ impl AppModel {
                 let _ = input.send(AppMsg::MetadataReady {
                     pane,
                     generation,
+                    requested: listing,
                     result,
                 });
             });
@@ -70,7 +71,7 @@ impl AppModel {
                 let state = self.pane_mut(pane);
                 state.metadata_inflight = false;
                 state.metadata_cancel = None;
-                state.error = Some(format!("failed to fetch metadata: {error}"));
+                state.error = Some(tr!("failed to fetch metadata: {error}", error));
             }
         }
     }
@@ -79,6 +80,7 @@ impl AppModel {
         &mut self,
         pane: PaneId,
         generation: u64,
+        requested: Arc<Listing>,
         result: Result<MetadataResult, IndexError>,
         sender: &ComponentSender<Self>,
     ) {
@@ -91,25 +93,32 @@ impl AppModel {
         match result {
             Ok(result) => {
                 tracing::debug!(
-                    pane = pane.label(),
+                    pane = pane.log_name(),
                     elapsed_ms = result.elapsed.as_secs_f64() * 1_000.0,
                     pending = state.metadata_pending.len(),
                     "visible metadata batch complete"
                 );
                 if !result.failures.is_empty() {
                     tracing::debug!(
-                        pane = pane.label(),
+                        pane = pane.log_name(),
                         failures = result.failures.len(),
                         "visible metadata batch had raced entries"
                     );
                 }
+                // A refresh or filter may have replaced the listing meanwhile.
+                // Its order and details are newer; it only lacks these rows.
+                let listing = match &state.active().listing {
+                    Some(current) if !Arc::ptr_eq(current, &requested) => {
+                        current.with_missing_metadata_from(&result.listing)
+                    }
+                    _ => result.listing,
+                };
                 state.metadata_pending.retain(|row| {
-                    result
-                        .listing
+                    listing
                         .source_index_at_row(*row as usize)
-                        .is_some_and(|source_index| result.listing.metadata(source_index).is_none())
+                        .is_some_and(|source_index| listing.metadata(source_index).is_none())
                 });
-                state.active_mut().listing = Some(result.listing);
+                state.active_mut().listing = Some(listing);
                 state.metadata_revision = state.metadata_revision.wrapping_add(1);
             }
             Err(IndexError::Cancelled) => return,
@@ -137,7 +146,7 @@ impl AppModel {
         if self.first_paints[index].is_none() {
             self.first_paints[index] = Some(elapsed);
             tracing::info!(
-                pane = pane.label(),
+                pane = pane.log_name(),
                 elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
                 "first rows painted"
             );
@@ -273,6 +282,7 @@ impl AppModel {
                 .collect(),
             appearance: self.appearance,
             color_theme: self.color_theme,
+            language: self.language.clone(),
             parallel_transfers: self.parallel_transfers,
             custom_tools: self.custom_tools.clone(),
             tags: self.tags.clone(),
@@ -295,34 +305,23 @@ impl AppModel {
         self.panes[1].reap_workers();
     }
 
-    pub(super) fn push_operation_log(&mut self, line: String) {
+    pub(super) fn push_operation_log(
+        &mut self,
+        topic: OperationLogTopic,
+        status: OperationLogStatus,
+        line: String,
+    ) {
         const MAX_LOG_LINES: usize = 200;
         if self.operation_log.len() == MAX_LOG_LINES {
             self.operation_log.pop_front();
         }
-        let lower = line.to_ascii_lowercase();
-        let status =
-            if lower.contains("fail") || lower.contains("error") || lower.contains("denied") {
-                OperationLogStatus::Error
-            } else if lower.contains("cancel") || lower.contains("skip") {
-                OperationLogStatus::Warning
-            } else if lower.contains("finished")
-                || lower.contains("created")
-                || lower.contains("updated")
-                || lower.contains("connected")
-            {
-                OperationLogStatus::Success
-            } else {
-                OperationLogStatus::Info
-            };
-        let label = operation_log_label(&line).to_owned();
         let id = self.next_operation_log_id;
         self.next_operation_log_id = self.next_operation_log_id.wrapping_add(1);
         self.operation_log.push_back(OperationLogEntry {
             id,
             created_at: SystemTime::now(),
             status,
-            label,
+            topic,
             detail: line,
         });
         self.operation_log_revision = self.operation_log_revision.wrapping_add(1);

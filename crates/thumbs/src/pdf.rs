@@ -1,5 +1,6 @@
 //! A parsed PDF stays on one worker; only geometry and bounded raster requests cross threads.
 
+use dualpane_core::tr;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
@@ -82,15 +83,17 @@ impl PdfDocument {
         cancel: &CancelToken,
     ) -> Result<Self, PreviewError> {
         cancel.check().map_err(|_| PreviewError::Cancelled)?;
-        let mut doc = lopdf::Document::load_mem(&bytes)
-            .map_err(|error| PreviewError::Pdf(format!("Could not read encrypted PDF: {error}")))?;
+        let mut doc = lopdf::Document::load_mem(&bytes).map_err(|error| {
+            PreviewError::Pdf(tr!("Could not read encrypted PDF: {error}", error))
+        })?;
         if doc.is_encrypted() {
-            doc.decrypt(password)
-                .map_err(|error| PreviewError::Pdf(format!("Incorrect PDF password: {error}")))?;
+            doc.decrypt(password).map_err(|error| {
+                PreviewError::Pdf(tr!("Incorrect PDF password: {error}", error))
+            })?;
         }
         let mut decrypted = Vec::new();
         doc.save_to(&mut decrypted).map_err(|error| {
-            PreviewError::Pdf(format!("Could not prepare unlocked PDF: {error}"))
+            PreviewError::Pdf(tr!("Could not prepare unlocked PDF: {error}", error))
         })?;
         Self::load(decrypted, cancel)
     }
@@ -172,7 +175,7 @@ impl PdfDocument {
                 Ok(Err(error)) => return Err(PreviewError::Pdf(error)),
                 Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
                 Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
-                    return Err(PreviewError::Pdf("PDF renderer stopped".to_owned()));
+                    return Err(PreviewError::Pdf(tr("PDF renderer stopped").to_owned()));
                 }
             }
         }
@@ -248,7 +251,7 @@ pub fn render_first_page_thumbnail(
     let pdf = Pdf::new(bytes).map_err(|error| format!("{error:?}"))?;
     cancel.check().map_err(|_| "Cancelled".to_owned())?;
     let sizes = page_sizes(&pdf)?;
-    let first = *sizes.first().ok_or("PDF has no pages")?;
+    let first = *sizes.first().ok_or(tr("PDF has no pages"))?;
     let target = max_edge.clamp(32, 512) as f32;
     let scale = (target / first.width.max(first.height)).clamp(MIN_SCALE, MAX_SCALE);
     let cache = hayro::RenderCache::new();
@@ -258,10 +261,13 @@ pub fn render_first_page_thumbnail(
 fn page_sizes(pdf: &Pdf) -> Result<Vec<PageSize>, String> {
     let count = pdf.pages().len();
     if count == 0 {
-        return Err("PDF has no pages".to_owned());
+        return Err(tr("PDF has no pages").to_owned());
     }
     if count > MAX_PAGES {
-        return Err(format!("PDF preview supports up to {MAX_PAGES} pages"));
+        return Err(tr!(
+            "PDF preview supports up to {count} pages",
+            count = MAX_PAGES
+        ));
     }
     pdf.pages()
         .iter()
@@ -272,7 +278,7 @@ fn page_sizes(pdf: &Pdf) -> Result<Vec<PageSize>, String> {
                 || !(1.0..=14400.0).contains(&width)
                 || !(1.0..=14400.0).contains(&height)
             {
-                return Err("PDF page dimensions exceed preview limits".to_owned());
+                return Err(tr("PDF page dimensions exceed preview limits").to_owned());
             }
             Ok(PageSize { width, height })
         })
@@ -294,7 +300,10 @@ fn render<'a>(
     index: usize,
     scale: f32,
 ) -> Result<Raster, String> {
-    let page = pdf.pages().get(index).ok_or("PDF page does not exist")?;
+    let page = pdf
+        .pages()
+        .get(index)
+        .ok_or(tr("PDF page does not exist"))?;
     let scale = raster_scale(sizes[index], scale);
     let settings = hayro::RenderSettings {
         x_scale: scale,

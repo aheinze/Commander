@@ -117,9 +117,13 @@ impl AppWidgets {
                 self.sidebar_remote_rows
                     .push((mount.destination.clone(), button.clone()));
                 let destination = mount.destination.clone();
-                install_file_drop_target(&button, sender, self.file_drag_ui.clone(), move |_| {
-                    Some(destination.clone())
-                });
+                install_file_drop_target(
+                    &button,
+                    sender,
+                    self.file_drag_ui.clone(),
+                    move |_| Some(destination.clone()),
+                    |path| Some(AppMsg::NavigateActive(path)),
+                );
             }
             let input = sender.input_sender().clone();
             let destination = uri.clone();
@@ -144,7 +148,7 @@ impl AppWidgets {
                     menus::message(
                         &menu,
                         &actions,
-                        "Disconnect",
+                        tr("Disconnect"),
                         "commander-eject-symbolic",
                         sender.input_sender(),
                         move || AppMsg::RemoveDevice(key.clone()),
@@ -156,27 +160,29 @@ impl AppWidgets {
                 menus::message(
                     &menu,
                     &actions,
-                    "Connect",
+                    tr("Connect"),
                     "commander-server-symbolic",
                     sender.input_sender(),
                     move || AppMsg::ConnectRemote(uri.clone()),
                 );
             }
             actions.set_sensitive(available);
-            for (label, icon, action) in [
+            for (label, icon, action, forget) in [
                 (
-                    "Edit connection…",
+                    tr("Edit connection…"),
                     "commander-pencil-symbolic",
                     AppMsg::EditRemote as fn(String) -> AppMsg,
+                    false,
                 ),
                 (
-                    "Forget connection",
+                    tr("Forget connection"),
                     "commander-trash-symbolic",
                     AppMsg::RemoveRemote,
+                    true,
                 ),
             ] {
                 let item = context_menu_item_button(label, icon, None);
-                if label == "Forget connection" {
+                if forget {
                     item.add_css_class("destructive-action");
                 }
                 let input = sender.input_sender().clone();
@@ -194,15 +200,17 @@ impl AppWidgets {
             menus::action(
                 &menu,
                 &actions,
-                "Copy address",
+                tr("Copy address"),
                 "commander-copy-symbolic",
                 move || clipboard.set_text(&address),
             );
             menus::install(&button, &menu);
             row.append(&button);
             if let Some(mount) = mount.filter(|mount| mount.removable) {
-                let disconnect =
-                    icon_button("commander-eject-symbolic", "Disconnect remote connection");
+                let disconnect = icon_button(
+                    "commander-eject-symbolic",
+                    tr("Disconnect remote connection"),
+                );
                 disconnect.add_css_class("flat");
                 disconnect.add_css_class("sidebar-device-eject");
                 disconnect.set_sensitive(available);
@@ -248,18 +256,26 @@ impl AppWidgets {
                 .as_ref()
                 .map_or(1, |pane| pane.tabs.len().max(1));
             button.set_tooltip_text(Some(&format!(
-                "{} · {} left tab{} · {} right tab{}\nLeft: {}\nRight: {}",
+                "{} · {} · {}\n{}\n{}",
                 if workspace.dual_pane.unwrap_or(true) {
-                    "Two panels"
+                    tr("Two panels")
                 } else {
-                    "One panel"
+                    tr("One panel")
                 },
-                left_tabs,
-                plural(left_tabs),
-                right_tabs,
-                plural(right_tabs),
-                VPath::from_storage_string(&workspace.left),
-                VPath::from_storage_string(&workspace.right),
+                tr_n!(count = left_tabs, "{count} left tab", "{count} left tabs"),
+                tr_n!(
+                    count = right_tabs,
+                    "{count} right tab",
+                    "{count} right tabs"
+                ),
+                tr!(
+                    "Left: {path}",
+                    path = VPath::from_storage_string(&workspace.left)
+                ),
+                tr!(
+                    "Right: {path}",
+                    path = VPath::from_storage_string(&workspace.right)
+                )
             )));
             let input = sender.input_sender().clone();
             button.connect_clicked(move |_| {
@@ -268,8 +284,11 @@ impl AppWidgets {
 
             let (menu, actions) = sidebar_context_menu(&button, &workspace.name);
 
-            let open =
-                context_menu_item_button("Open Workspace", "commander-folder-open-symbolic", None);
+            let open = context_menu_item_button(
+                tr("Open Workspace"),
+                "commander-folder-open-symbolic",
+                None,
+            );
             {
                 let input = sender.input_sender().clone();
                 let menu = menu.clone();
@@ -281,7 +300,7 @@ impl AppWidgets {
             actions.append(&open);
 
             let update = context_menu_item_button(
-                "Update from Current Setup…",
+                tr("Update from Current Setup…"),
                 "commander-refresh-cw-symbolic",
                 None,
             );
@@ -297,7 +316,7 @@ impl AppWidgets {
             actions.append(&update);
 
             let rename =
-                context_menu_item_button("Rename…", "commander-file-pen-line-symbolic", None);
+                context_menu_item_button(tr("Rename…"), "commander-file-pen-line-symbolic", None);
             {
                 let input = sender.input_sender().clone();
                 let menu = menu.clone();
@@ -310,7 +329,7 @@ impl AppWidgets {
             actions.append(&rename);
 
             let remove =
-                context_menu_item_button("Delete Workspace…", "commander-trash-symbolic", None);
+                context_menu_item_button(tr("Delete Workspace…"), "commander-trash-symbolic", None);
             remove.add_css_class("destructive-action");
             {
                 let input = sender.input_sender().clone();
@@ -359,9 +378,13 @@ impl AppWidgets {
             button.connect_clicked(move |_| {
                 let _ = input.send(AppMsg::NavigateActive(destination.clone()));
             });
-            install_file_drop_target(&button, sender, Rc::clone(&self.file_drag_ui), move |_| {
-                Some(drop_destination.clone())
-            });
+            install_file_drop_target(
+                &button,
+                sender,
+                Rc::clone(&self.file_drag_ui),
+                move |_| Some(drop_destination.clone()),
+                |path| Some(AppMsg::NavigateActive(path)),
+            );
             let (menu, actions) = sidebar_context_menu(&button, &label);
             menus::location_actions(&menu, &actions, path, true, sender.input_sender());
             menus::separator(&actions);
@@ -369,7 +392,7 @@ impl AppWidgets {
             menus::message(
                 &menu,
                 &actions,
-                "Remove from Recent",
+                tr("Remove from Recent"),
                 "commander-x-symbolic",
                 sender.input_sender(),
                 move || AppMsg::RemoveRecent(path.clone()),
@@ -377,7 +400,7 @@ impl AppWidgets {
             menus::message(
                 &menu,
                 &actions,
-                "Clear recent locations and searches",
+                tr("Clear recent locations and searches"),
                 "commander-trash-symbolic",
                 sender.input_sender(),
                 || AppMsg::ClearRecent,
@@ -429,9 +452,13 @@ impl AppWidgets {
             button.connect_clicked(move |_| {
                 let _ = input.send(AppMsg::NavigateActive(destination.clone()));
             });
-            install_file_drop_target(&button, sender, Rc::clone(&self.file_drag_ui), move |_| {
-                Some(drop_destination.clone())
-            });
+            install_file_drop_target(
+                &button,
+                sender,
+                Rc::clone(&self.file_drag_ui),
+                move |_| Some(drop_destination.clone()),
+                |path| Some(AppMsg::NavigateActive(path)),
+            );
             sidebar::favorites::install_drag(&button, path);
             let (menu, actions) = sidebar_context_menu(&button, &label);
             menus::location_actions(&menu, &actions, path, false, sender.input_sender());
@@ -439,7 +466,7 @@ impl AppWidgets {
             append_favorite_rename_action(&menu, &actions, None, path, &label, sender);
             for (label, icon, message) in [
                 (
-                    "Move Up",
+                    tr("Move Up"),
                     "commander-arrow-up-symbolic",
                     (index > 0).then_some(AppMsg::MoveBookmark {
                         from: index,
@@ -447,7 +474,7 @@ impl AppWidgets {
                     }),
                 ),
                 (
-                    "Move Down",
+                    tr("Move Down"),
                     "commander-chevron-down-symbolic",
                     (index + 1 < bookmarks.len()).then(|| {
                         if index + 2 < bookmarks.len() {
@@ -461,7 +488,7 @@ impl AppWidgets {
                     }),
                 ),
                 (
-                    "Remove from Favorites",
+                    tr("Remove from Favorites"),
                     "commander-trash-symbolic",
                     Some(AppMsg::RemoveBookmark(index)),
                 ),
@@ -484,7 +511,7 @@ impl AppWidgets {
             menus::install(&button, &menu);
             let row = sidebar::favorites::row(
                 &button,
-                "Remove from Favorites",
+                tr("Remove from Favorites"),
                 sender.input_sender(),
                 move || AppMsg::RemoveBookmark(index),
             );
@@ -503,7 +530,7 @@ impl AppWidgets {
             heading.set_margin_start(12);
             let add = icon_button(
                 "commander-plus-symbolic",
-                "Add current folder to this group",
+                tr("Add current folder to this group"),
             );
             add.add_css_class("flat");
             add.add_css_class("favorite-group-action");
@@ -511,7 +538,7 @@ impl AppWidgets {
             add.connect_clicked(move |_| {
                 let _ = input.send(AppMsg::AddCurrentToFavoriteGroup(group_index));
             });
-            let remove = icon_button("commander-trash-symbolic", "Remove favorite group");
+            let remove = icon_button("commander-trash-symbolic", tr("Remove favorite group"));
             remove.add_css_class("flat");
             remove.add_css_class("favorite-group-action");
             let input = sender.input_sender().clone();
@@ -525,7 +552,7 @@ impl AppWidgets {
             menus::message(
                 &menu,
                 &actions,
-                "Add current folder to group",
+                tr("Add current folder to group"),
                 "commander-folder-plus-symbolic",
                 sender.input_sender(),
                 move || AppMsg::AddCurrentToFavoriteGroup(group_index),
@@ -533,7 +560,7 @@ impl AppWidgets {
             menus::message(
                 &menu,
                 &actions,
-                "New favorite group…",
+                tr("New favorite group…"),
                 "commander-plus-symbolic",
                 sender.input_sender(),
                 || AppMsg::ExecuteCommand(CommandId::NewFavoriteGroup),
@@ -542,7 +569,7 @@ impl AppWidgets {
             menus::message(
                 &menu,
                 &actions,
-                "Remove favorite group",
+                tr("Remove favorite group"),
                 "commander-trash-symbolic",
                 sender.input_sender(),
                 move || AppMsg::RemoveFavoriteGroup(group_index),
@@ -551,7 +578,7 @@ impl AppWidgets {
             section.content.set_margin_start(12);
             section.append_to(&self.sidebar_bookmarks);
             if group.paths.is_empty() {
-                let empty = gtk::Label::new(Some("Add the active folder with +"));
+                let empty = gtk::Label::new(Some(tr("Add the active folder with +")));
                 empty.add_css_class("dim-label");
                 empty.add_css_class("favorite-group-empty");
                 empty.set_xalign(0.0);
@@ -576,6 +603,7 @@ impl AppWidgets {
                     sender,
                     Rc::clone(&self.file_drag_ui),
                     move |_| Some(drop_destination.clone()),
+                    |path| Some(AppMsg::NavigateActive(path)),
                 );
                 let (menu, actions) = sidebar_context_menu(&button, &label);
                 menus::location_actions(&menu, &actions, &path, false, sender.input_sender());
@@ -592,7 +620,7 @@ impl AppWidgets {
                 menus::message(
                     &menu,
                     &actions,
-                    "Remove from group",
+                    tr("Remove from group"),
                     "commander-trash-symbolic",
                     sender.input_sender(),
                     move || AppMsg::RemoveGroupedFavorite {
@@ -603,7 +631,7 @@ impl AppWidgets {
                 menus::install(&button, &menu);
                 let row = sidebar::favorites::row(
                     &button,
-                    "Remove from group",
+                    tr("Remove from group"),
                     sender.input_sender(),
                     move || AppMsg::RemoveGroupedFavorite {
                         group: group_index,
@@ -661,9 +689,9 @@ impl AppWidgets {
                 self.palette_input_active.set(true);
             }
             let prompt = if model.folder_jumper {
-                "Jump to a recent folder…"
+                tr("Jump to a recent folder…")
             } else {
-                "Search commands…"
+                tr("Search commands…")
             };
             self.palette_entry.set_placeholder_text(Some(prompt));
             self.palette_entry
@@ -675,11 +703,8 @@ impl AppWidgets {
         }
         let items = model.palette_items();
         let total = items.len();
-        self.palette_count.set_label(&if total == 1 {
-            "1 result".to_owned()
-        } else {
-            format!("{total} results")
-        });
+        self.palette_count
+            .set_label(&tr_n!(count = total, "{count} result", "{count} results"));
         if items.is_empty() {
             let empty_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
             empty_box.set_halign(gtk::Align::Center);
@@ -691,15 +716,18 @@ impl AppWidgets {
             icon.set_pixel_size(24);
             icon.add_css_class("dim-label");
             let msg = if model.folder_jumper && !model.workflow.remember_recent {
-                "Recent folders are disabled in Settings".to_owned()
+                tr("Recent folders are disabled in Settings").to_owned()
             } else if model.folder_jumper && model.palette_query.trim().is_empty() {
-                "Visit another folder to add it here".to_owned()
+                tr("Visit another folder to add it here").to_owned()
             } else if model.folder_jumper {
-                "No matching folders".to_owned()
+                tr("No matching folders").to_owned()
             } else if model.palette_query.trim().is_empty() {
-                "No commands available".to_owned()
+                tr("No commands available").to_owned()
             } else {
-                format!("No commands match “{}”", model.palette_query.trim())
+                tr!(
+                    "No commands match “{query}”",
+                    query = model.palette_query.trim()
+                )
             };
             let empty = gtk::Label::new(Some(&msg));
             empty.add_css_class("command-palette-empty");
@@ -713,9 +741,7 @@ impl AppWidgets {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let icon_name = match &item.action {
                 PaletteAction::Command(_) => "commander-terminal-symbolic",
-                PaletteAction::Navigate(_) if item.label.starts_with("Open recent") => {
-                    "commander-rotate-ccw-clock-symbolic"
-                }
+                PaletteAction::Navigate(_) if item.recent => "commander-rotate-ccw-clock-symbolic",
                 PaletteAction::Navigate(_) => "commander-folder-symbolic",
                 PaletteAction::Workspace(_) => "commander-panels-top-left-symbolic",
                 PaletteAction::Remote(_) => "commander-server-symbolic",
@@ -756,7 +782,7 @@ impl AppWidgets {
                 && let PaletteAction::Command(command) = &item.action
                 && model.recent_palette_commands.contains(command)
             {
-                let recent_badge = gtk::Label::new(Some("Recent"));
+                let recent_badge = gtk::Label::new(Some(tr("Recent")));
                 recent_badge.add_css_class("command-row-recent");
                 row.append(&recent_badge);
             }
@@ -850,7 +876,7 @@ fn append_favorite_rename_action(
     label: &str,
     sender: &ComponentSender<AppModel>,
 ) {
-    let rename = context_menu_item_button("Rename…", "commander-file-pen-line-symbolic", None);
+    let rename = context_menu_item_button(tr("Rename…"), "commander-file-pen-line-symbolic", None);
     let menu = menu.clone();
     let input = sender.input_sender().clone();
     let path = path.clone();
@@ -874,7 +900,7 @@ pub(super) fn binding_keycaps(binding: &str) -> gtk::Box {
     keys.set_valign(gtk::Align::Center);
     for (alternative_index, alternative) in binding.split(" / ").enumerate() {
         if alternative_index > 0 {
-            let separator = gtk::Label::new(Some("or"));
+            let separator = gtk::Label::new(Some(tr("or")));
             separator.add_css_class("command-row-key-sep");
             keys.append(&separator);
         }

@@ -1,3 +1,4 @@
+use dualpane_core::tr;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
@@ -50,14 +51,15 @@ pub fn create_archive(
     task: &mut ArchiveTask<'_>,
 ) -> Result<usize, String> {
     if task.password.is_some() && !matches!(format, ArchiveFormat::Zip | ArchiveFormat::SevenZ) {
-        return Err("Password protection is available for ZIP and 7Z archives".into());
+        return Err(tr("Password protection is available for ZIP and 7Z archives").into());
     }
     task.check()
-        .map_err(|_| "Archive operation cancelled".to_owned())?;
+        .map_err(|_| tr("Archive operation cancelled").to_owned())?;
     match vfs.stat(destination, false) {
         Ok(_) => {
-            return Err(format!(
-                "{destination} already exists; choose another archive name"
+            return Err(tr!(
+                "{destination} already exists; choose another archive name",
+                destination
             ));
         }
         Err(error) if error.io_kind() == Some(io::ErrorKind::NotFound) => {}
@@ -65,13 +67,13 @@ pub fn create_archive(
     }
     let parent = destination
         .parent()
-        .ok_or_else(|| "Choose an archive destination".to_owned())?;
+        .ok_or_else(|| tr("Choose an archive destination").to_owned())?;
     // The temporary output lives beside the final archive. Never let recursive
     // traversal include that growing output, including through a directory alias.
     let resolved_parent = vfs.canonicalize(&parent).unwrap_or_else(|_| parent.clone());
     for source in sources {
         task.check()
-            .map_err(|_| "Archive operation cancelled".to_owned())?;
+            .map_err(|_| tr("Archive operation cancelled").to_owned())?;
         let metadata = vfs.stat(source, false).map_err(|error| error.to_string())?;
         if metadata.kind == EntryKind::Directory {
             let resolved_source = vfs.canonicalize(source).unwrap_or_else(|_| source.clone());
@@ -79,7 +81,10 @@ pub fn create_archive(
                 .as_path()
                 .starts_with(resolved_source.as_path())
             {
-                return Err(format!("Choose an archive destination outside {source}"));
+                return Err(tr!(
+                    "Choose an archive destination outside {source}",
+                    source
+                ));
             }
         }
     }
@@ -120,7 +125,7 @@ pub fn create_archive(
         vfs.sync_file(&temporary)
             .map_err(|error| error.to_string())?;
         task.check()
-            .map_err(|_| "Archive operation cancelled".to_owned())?;
+            .map_err(|_| tr("Archive operation cancelled").to_owned())?;
         vfs.rename_noreplace(&temporary, destination)
             .map_err(|error| error.to_string())?;
         vfs.sync_file(&parent).map_err(|error| error.to_string())?;
@@ -132,8 +137,11 @@ pub fn create_archive(
             .is_ok_and(|metadata| metadata.identity == identity)
             && let Err(cleanup) = vfs.remove(&temporary, EntryKind::File)
         {
-            return Err(format!(
-                "{error}. Could not remove incomplete archive {temporary}: {cleanup}"
+            return Err(tr!(
+                "{error}. Could not remove incomplete archive {temporary}: {cleanup}",
+                error,
+                temporary,
+                cleanup
             ));
         }
         return Err(error);
@@ -152,7 +160,7 @@ fn create_sevenz(
     let mut count = 0_usize;
     for source in sources {
         let Some(name) = source.file_name() else {
-            return Err(format!("Cannot archive filesystem root {source}"));
+            return Err(tr!("Cannot archive filesystem root {source}", source));
         };
         count += add_sevenz_path(vfs, &mut archive, source, PathBuf::from(name), task)?;
     }
@@ -172,7 +180,8 @@ fn add_sevenz_path(
     archive_path: PathBuf,
     task: &mut ArchiveTask<'_>,
 ) -> Result<usize, String> {
-    task.check().map_err(|_| "Archive cancelled".to_owned())?;
+    task.check()
+        .map_err(|_| tr("Archive cancelled").to_owned())?;
     let metadata = vfs.stat(source, false).map_err(|error| error.to_string())?;
     task.begin(source);
     let name = archive_name(&archive_path)?;
@@ -226,7 +235,7 @@ fn create_zip(
     let mut count = 0_usize;
     for source in sources {
         let Some(name) = source.file_name() else {
-            return Err(format!("Cannot archive filesystem root {source}"));
+            return Err(tr!("Cannot archive filesystem root {source}", source));
         };
         count += add_zip_path(
             vfs,
@@ -254,7 +263,8 @@ fn add_zip_path<W: Write + io::Seek>(
     options: FileOptions<'_>,
     task: &mut ArchiveTask<'_>,
 ) -> Result<usize, String> {
-    task.check().map_err(|_| "Archive cancelled".to_owned())?;
+    task.check()
+        .map_err(|_| tr("Archive cancelled").to_owned())?;
     let metadata = vfs.stat(source, false).map_err(|error| error.to_string())?;
     task.begin(source);
     let name = archive_name(&archive_path)?;
@@ -304,7 +314,7 @@ fn create_tar<W: Write>(
     let mut count = 0_usize;
     for source in sources {
         let Some(name) = source.file_name() else {
-            return Err(format!("Cannot archive filesystem root {source}"));
+            return Err(tr!("Cannot archive filesystem root {source}", source));
         };
         count += add_tar_path(vfs, &mut archive, source, PathBuf::from(name), task)?;
     }
@@ -323,7 +333,8 @@ fn add_tar_path<W: Write>(
     archive_path: PathBuf,
     task: &mut ArchiveTask<'_>,
 ) -> Result<usize, String> {
-    task.check().map_err(|_| "Archive cancelled".to_owned())?;
+    task.check()
+        .map_err(|_| tr("Archive cancelled").to_owned())?;
     let metadata = vfs.stat(source, false).map_err(|error| error.to_string())?;
     task.begin(source);
     let mut header = TarHeader::new_gnu();
@@ -401,7 +412,7 @@ pub fn extract_archive(
         let reader = vfs.open_read(source).map_err(|error| error.to_string())?;
         extract_tar(vfs, reader, destination, task)
     } else {
-        Err("Supported archive formats are ZIP, 7Z, TAR, and TAR.GZ".to_owned())
+        Err(tr("Supported archive formats are ZIP, 7Z, TAR, and TAR.GZ").to_owned())
     }
 }
 
@@ -417,13 +428,14 @@ fn extract_sevenz(
     let mut count = 0_usize;
     archive
         .for_each_entries(|entry, reader| {
-            task.check()
-                .map_err(|_| sevenz_rust2::Error::from(io::Error::other("Extraction cancelled")))?;
+            task.check().map_err(|_| {
+                sevenz_rust2::Error::from(io::Error::other(tr("Extraction cancelled")))
+            })?;
             let relative = PathBuf::from(&entry.name);
             if !safe_relative_path(&relative) {
-                return Err(sevenz_rust2::Error::from(io::Error::other(format!(
-                    "Archive entry {} has an unsafe path",
-                    entry.name
+                return Err(sevenz_rust2::Error::from(io::Error::other(tr!(
+                    "Archive entry {name} has an unsafe path",
+                    name = entry.name
                 ))));
             }
             let target = VPath::new(destination.as_path().join(&relative));
@@ -463,7 +475,7 @@ fn extract_zip(
     let mut count = 0_usize;
     for index in 0..archive.len() {
         task.check()
-            .map_err(|_| "Extraction cancelled".to_owned())?;
+            .map_err(|_| tr("Extraction cancelled").to_owned())?;
         let mut entry = if let Some(password) = &task.password {
             archive.by_index_decrypt(index, password.expose().as_bytes())
         } else {
@@ -471,7 +483,10 @@ fn extract_zip(
         }
         .map_err(|error| error.to_string())?;
         let Some(relative) = entry.enclosed_name() else {
-            return Err(format!("Archive entry {} has an unsafe path", entry.name()));
+            return Err(tr!(
+                "Archive entry {name} has an unsafe path",
+                name = entry.name()
+            ));
         };
         let target = VPath::new(destination.as_path().join(relative));
         task.begin(&target);
@@ -503,16 +518,16 @@ fn extract_tar<R: Read>(
     let entries = archive.entries().map_err(|error| error.to_string())?;
     for entry in entries {
         task.check()
-            .map_err(|_| "Extraction cancelled".to_owned())?;
+            .map_err(|_| tr("Extraction cancelled").to_owned())?;
         let mut entry = entry.map_err(|error| error.to_string())?;
         let relative = entry
             .path()
             .map_err(|error| error.to_string())?
             .into_owned();
         if !safe_relative_path(&relative) {
-            return Err(format!(
-                "Archive entry {} has an unsafe path",
-                relative.display()
+            return Err(tr!(
+                "Archive entry {path} has an unsafe path",
+                path = relative.display()
             ));
         }
         let target = VPath::new(destination.as_path().join(&relative));
@@ -544,7 +559,7 @@ fn copy_reader(
     let mut buffer = vec![0_u8; BUFFER_SIZE];
     loop {
         task.check()
-            .map_err(|_| "Archive operation cancelled".to_owned())?;
+            .map_err(|_| tr("Archive operation cancelled").to_owned())?;
         let count = reader
             .read(&mut buffer)
             .map_err(|error| error.to_string())?;
@@ -569,7 +584,7 @@ impl<R: Read> Read for ProgressReader<'_, '_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         self.task
             .check()
-            .map_err(|_| io::Error::other("Archive operation cancelled"))?;
+            .map_err(|_| io::Error::other(tr("Archive operation cancelled")))?;
         let length = buffer.len().min(BUFFER_SIZE);
         let count = self.inner.read(&mut buffer[..length])?;
         self.task.advanced(count as u64);
@@ -598,7 +613,7 @@ fn safe_relative_path(path: &Path) -> bool {
 
 fn archive_name(path: &Path) -> Result<String, String> {
     if !safe_relative_path(path) {
-        return Err(format!("Unsafe archive path: {}", path.display()));
+        return Err(tr!("Unsafe archive path: {path}", path = path.display()));
     }
     Ok(path.to_string_lossy().replace('\\', "/"))
 }

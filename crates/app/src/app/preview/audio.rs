@@ -1,5 +1,6 @@
 //! Animated Cairo audio visualizer overlay for Quick Look and Inspector audio previews.
 
+use dualpane_core::tr;
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
 use std::rc::Rc;
@@ -29,7 +30,7 @@ impl Default for VisualizerState {
     fn default() -> Self {
         Self {
             active: false,
-            format_badge: "AUDIO".to_owned(),
+            format_badge: tr("AUDIO").to_owned(),
             seed: 1,
             phase: 0.0,
             energy: 0.18,
@@ -92,7 +93,7 @@ impl AudioVisualizer {
             .extension()
             .and_then(|ext| ext.to_str())
             .filter(|ext| !ext.is_empty() && ext.len() <= 8)
-            .map_or_else(|| "AUDIO".to_owned(), |ext| ext.to_uppercase());
+            .map_or_else(|| tr("AUDIO").to_owned(), |ext| ext.to_uppercase());
         {
             let mut st = self.state.borrow_mut();
             st.active = true;
@@ -259,7 +260,11 @@ fn draw_audio_stage(cr: &cairo::Context, w: f64, h: f64, st: &VisualizerState, c
             format!(
                 "{}  ·  {}",
                 st.format_badge,
-                if st.playing { "Playing" } else { "Paused" }
+                if st.playing {
+                    tr("Playing")
+                } else {
+                    tr("Paused")
+                }
             )
         };
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);

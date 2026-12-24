@@ -30,10 +30,9 @@ pub(in crate::app) fn save_location(
 ) -> Result<(), &'static str> {
     let connection = RemoteConnection::parse(address)?;
     if let Some(old) = replacing {
-        let index = locations
-            .iter()
-            .position(|uri| uri == old)
-            .ok_or("This saved connection was removed or changed. Open its editor again.")?;
+        let index = locations.iter().position(|uri| uri == old).ok_or(tr(
+            "This saved connection was removed or changed. Open its editor again.",
+        ))?;
         locations[index] = connection.uri.clone();
         let mut position = 0;
         locations.retain(|uri| {

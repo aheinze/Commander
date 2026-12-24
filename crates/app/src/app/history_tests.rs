@@ -20,6 +20,7 @@ fn gtk_history_drops_unredoable_entries_and_discards_evicted_backups() {
             entry: rename.clone(),
             direction: HistoryDirection::Undo,
             result: Ok(result),
+            denied: false,
         });
         wait(|| !app.model().history_busy);
     };

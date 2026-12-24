@@ -1,6 +1,8 @@
 //! The file view: list, grid, and Miller-column widgets, their factories, and drag and drop.
 
+mod hover_open;
 mod placeholder;
+pub(super) use hover_open::HoverOpen;
 mod selection_review;
 use placeholder::Placeholder;
 mod sort_menu;
@@ -27,11 +29,6 @@ fn set_file_name(label: &gtk::Label, name: &str, kind: EntryKind) {
     label.set_attributes(attrs.as_ref());
 }
 
-fn item_count(count: usize) -> String {
-    let noun = if count == 1 { "item" } else { "items" };
-    format!("{count} {noun}")
-}
-
 fn pane_status(state: &PaneState, active: bool, count: String) -> String {
     // With no selection, commands target the keyboard cursor in the active pane.
     if active && state.selection.is_empty() {
@@ -47,7 +44,7 @@ fn pane_status(state: &PaneState, active: bool, count: String) -> String {
                 .map(|row| display_name(&row.name))
         };
         if let Some(name) = focus {
-            return format!("{count} · Focus on {name}");
+            return tr!("{count} · Focus on {name}", count, name);
         }
     }
     count
@@ -173,6 +170,7 @@ pub(super) fn install_file_drag_source(
     {
         let pane_drag = Rc::clone(&pane_drag);
         let drag_count = Rc::clone(&drag_count);
+        let dragged = Rc::clone(&drag_ui);
         source.connect_prepare(move |source, _, _| {
             let widget = source.widget()?;
             let state = pane_drag.borrow();
@@ -183,6 +181,7 @@ pub(super) fn install_file_drag_source(
             });
             let paths = state.drag_paths(&widget);
             drag_count.set(paths.len());
+            dragged.hover.dragged.borrow_mut().clone_from(&paths);
             file_list_provider(&paths)
         });
     }
@@ -192,7 +191,6 @@ pub(super) fn install_file_drag_source(
         source.connect_drag_begin(move |source, drag| {
             drag_ui.internal_active.set(true);
             if let Some(widget) = source.widget() {
-                widget.add_css_class("file-drag-source");
                 let count = drag_count.get();
                 if count > 1 {
                     let badge = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -206,14 +204,18 @@ pub(super) fn install_file_drag_source(
                     drag_icon.set_child(Some(&badge));
                     drag.set_hotspot(12, 12);
                 } else {
-                    let paintable = gtk::WidgetPaintable::new(Some(&widget));
-                    source.set_icon(Some(&paintable), 16, 16);
+                    // A fixed image: the row shows another file once a folder
+                    // opens during the drag.
+                    let image = gtk::WidgetPaintable::new(Some(&widget)).current_image();
+                    source.set_icon(Some(&image), 16, 16);
                 }
+                widget.add_css_class("file-drag-source");
             }
         });
     }
     source.connect_drag_end(move |source, _, _| {
         drag_ui.internal_active.set(false);
+        drag_ui.hover.finish();
         if let Some(widget) = source.widget() {
             widget.remove_css_class("file-drag-source");
         }
@@ -226,6 +228,8 @@ pub(super) fn install_file_drop_target(
     sender: &ComponentSender<AppModel>,
     drag_ui: Rc<FileDragUiState>,
     destination: impl Fn(&gtk::Widget) -> Option<VPath> + 'static,
+    // What opens the destination when the dragged files rest on it.
+    open: impl Fn(VPath) -> Option<AppMsg> + 'static,
 ) {
     let destination: Rc<FileDropDestination> = Rc::new(destination);
     let target = gtk::DropTarget::new(
@@ -240,14 +244,14 @@ pub(super) fn install_file_drop_target(
                 return gdk::DragAction::empty();
             };
             let Some(destination) = destination(&widget) else {
-                widget.remove_css_class("file-drop-target");
+                drag_ui.hover.leave(&widget);
                 return gdk::DragAction::empty();
             };
             let action = preferred_file_drop_action(target, &drag_ui, &destination);
             if action.is_empty() {
-                widget.remove_css_class("file-drop-target");
+                drag_ui.hover.leave(&widget);
             } else {
-                widget.add_css_class("file-drop-target");
+                drag_ui.hover.mark(&widget);
             }
             action
         });
@@ -255,35 +259,41 @@ pub(super) fn install_file_drop_target(
     {
         let destination = Rc::clone(&destination);
         let drag_ui = Rc::clone(&drag_ui);
-        target.connect_motion(move |target, _, _| {
+        let input = sender.input_sender().clone();
+        target.connect_motion(move |target, x, y| {
             let Some(widget) = target.widget() else {
                 return gdk::DragAction::empty();
             };
             let Some(destination) = destination(&widget) else {
-                widget.remove_css_class("file-drop-target");
+                drag_ui.hover.leave(&widget);
                 return gdk::DragAction::empty();
             };
             let action = preferred_file_drop_action(target, &drag_ui, &destination);
             if action.is_empty() {
-                widget.remove_css_class("file-drop-target");
+                drag_ui.hover.leave(&widget);
             } else {
-                widget.add_css_class("file-drop-target");
+                drag_ui.hover.mark(&widget);
+                let message = open(destination.clone());
+                hover_open::rest(&drag_ui, &widget, (x, y), &destination, message, &input);
             }
             action
         });
     }
-    target.connect_leave(|target| {
-        if let Some(widget) = target.widget() {
-            widget.remove_css_class("file-drop-target");
-        }
-    });
+    {
+        let drag_ui = Rc::clone(&drag_ui);
+        target.connect_leave(move |target| {
+            if let Some(widget) = target.widget() {
+                drag_ui.hover.leave(&widget);
+            }
+        });
+    }
     {
         let input = sender.input_sender().clone();
         target.connect_drop(move |target, value, _, _| {
             let Some(widget) = target.widget() else {
                 return false;
             };
-            widget.remove_css_class("file-drop-target");
+            drag_ui.hover.finish();
             let Some(destination) = destination(&widget) else {
                 return false;
             };
@@ -341,6 +351,11 @@ pub(super) struct PaneWidgets {
     scroll_path: Rc<RefCell<Option<VPath>>>,
     restoring_scroll: Rc<Cell<bool>>,
     restoring_scroll_timers: Rc<Cell<u32>>,
+    /// The scroll position being restored in the list or grid.
+    scroll_restore: ScrollRestore,
+    held_scroll: f64,
+    /// Set until GTK has scrolled to a moved cursor.
+    cursor_scroll: Rc<Cell<bool>>,
     rendered_scroll_restore: u64,
     pub(super) grid_view: gtk::GridView,
     pub(super) miller_box: gtk::Box,
@@ -451,7 +466,7 @@ fn install_miller_resize_handle(
     let handle = gtk::Box::new(gtk::Orientation::Vertical, 0);
     handle.add_css_class("miller-resize-handle");
     handle.set_cursor_from_name(Some("col-resize"));
-    handle.set_tooltip_text(Some("Drag to resize column · Double-click to reset"));
+    handle.set_tooltip_text(Some(tr("Drag to resize column · Double-click to reset")));
     let initial = Rc::new(Cell::new(280));
     let drag = gtk::GestureDrag::new();
     let weak = container.downgrade();
@@ -524,9 +539,13 @@ impl PaneWidgets {
         root.add_controller(click);
         let pane_drag = Rc::new(RefCell::new(PaneDragState::new()));
         let root_drag = Rc::clone(&pane_drag);
-        install_file_drop_target(&root, sender, Rc::clone(&file_drag_ui), move |_| {
-            root_drag.borrow().current_directory.clone()
-        });
+        install_file_drop_target(
+            &root,
+            sender,
+            Rc::clone(&file_drag_ui),
+            move |_| root_drag.borrow().current_directory.clone(),
+            |_| None,
+        );
 
         let tab_bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         tab_bar.add_css_class("pane-tabs");
@@ -551,11 +570,11 @@ impl PaneWidgets {
 
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         controls.add_css_class("pane-toolbar");
-        let up = icon_button("commander-arrow-up-symbolic", "Parent directory");
+        let up = icon_button("commander-arrow-up-symbolic", tr("Parent directory"));
         up.add_css_class("flat");
         up.add_css_class("breadcrumb-icon");
         let path_entry = gtk::Entry::new();
-        path_entry.update_property(&[gtk::accessible::Property::Label("Folder location")]);
+        path_entry.update_property(&[gtk::accessible::Property::Label(tr("Folder location"))]);
         path_entry.set_hexpand(true);
         path_entry.set_width_chars(1);
         path_entry.set_max_width_chars(1);
@@ -564,7 +583,7 @@ impl PaneWidgets {
             gtk::EntryIconPosition::Primary,
             Some("commander-folder-symbolic"),
         );
-        path_entry.set_placeholder_text(Some("Location"));
+        path_entry.set_placeholder_text(Some(tr("Location")));
         let breadcrumb_box = gtk::Box::new(gtk::Orientation::Horizontal, 1);
         breadcrumb_box.add_css_class("breadcrumbs");
         breadcrumb_box.set_hexpand(true);
@@ -593,8 +612,9 @@ impl PaneWidgets {
         breadcrumb_overflow.add_css_class("flat");
         breadcrumb_overflow.add_css_class("breadcrumb-icon");
         breadcrumb_overflow.set_icon_name("commander-ellipsis-symbolic");
-        breadcrumb_overflow.set_tooltip_text(Some("Parent folders"));
-        breadcrumb_overflow.update_property(&[gtk::accessible::Property::Label("Parent folders")]);
+        breadcrumb_overflow.set_tooltip_text(Some(tr("Parent folders")));
+        breadcrumb_overflow
+            .update_property(&[gtk::accessible::Property::Label(tr("Parent folders"))]);
         let breadcrumb_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         breadcrumb_row.append(&breadcrumb_overflow);
         breadcrumb_row.append(&breadcrumb_scrolled);
@@ -629,9 +649,11 @@ impl PaneWidgets {
         glob_revealer.set_transition_type(gtk::RevealerTransitionType::SlideDown);
         let glob_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         glob_box.add_css_class("glob-bar");
-        let glob_label = gtk::Label::new(Some("Select glob"));
+        let glob_label = gtk::Label::new(Some(tr("Select glob")));
         let glob_entry = gtk::Entry::new();
-        glob_entry.update_property(&[gtk::accessible::Property::Label("Selection glob pattern")]);
+        glob_entry.update_property(&[gtk::accessible::Property::Label(tr(
+            "Selection glob pattern",
+        ))]);
         glob_entry.set_hexpand(true);
         glob_entry.set_placeholder_text(Some("*.rs"));
         glob_box.append(&glob_label);
@@ -703,10 +725,10 @@ impl PaneWidgets {
         filter_label.set_xalign(0.0);
         filter_label.set_hexpand(true);
         filter_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let filter_clear = gtk::Button::with_label("Clear");
+        let filter_clear = gtk::Button::with_label(tr("Clear"));
         filter_clear.add_css_class("flat");
         filter_clear.add_css_class("pane-filter-clear");
-        filter_clear.set_tooltip_text(Some("Clear the active filter in this pane"));
+        filter_clear.set_tooltip_text(Some(tr("Clear the active filter in this pane")));
         {
             let input = sender.input_sender().clone();
             filter_clear.connect_clicked(move |_| {
@@ -729,7 +751,7 @@ impl PaneWidgets {
         // Keep GTK's default rectangle selection off so file drags own the gesture.
         let column_view = gtk::ColumnView::new(Some(model.clone()));
         column_view.update_property(&[
-            gtk::accessible::Property::Label("Files in this pane"),
+            gtk::accessible::Property::Label(tr("Files in this pane")),
             gtk::accessible::Property::MultiSelectable(true),
         ]);
         column_view.set_hexpand(true);
@@ -831,7 +853,7 @@ impl PaneWidgets {
         );
         let grid_view = gtk::GridView::new(Some(model.clone()), Some(grid_factory));
         grid_view.update_property(&[
-            gtk::accessible::Property::Label("Files in this pane as icons"),
+            gtk::accessible::Property::Label(tr("Files in this pane as icons")),
             gtk::accessible::Property::MultiSelectable(true),
         ]);
         grid_view.add_css_class("file-grid");
@@ -920,7 +942,7 @@ impl PaneWidgets {
         let loading_spinner = gtk::Spinner::new();
         loading_spinner.set_spinning(true);
         loading_spinner.set_size_request(14, 14);
-        let loading_label = gtk::Label::new(Some("Loading items…"));
+        let loading_label = gtk::Label::new(Some(tr("Loading items…")));
         loading_label.add_css_class("files-loading-label");
         loading_card.append(&loading_spinner);
         loading_card.append(&loading_label);
@@ -942,7 +964,7 @@ impl PaneWidgets {
         let status_box = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         status_box.add_css_class("pane-status");
         let spinner = gtk::Spinner::new();
-        let status = gtk::Label::new(Some("Loading…"));
+        let status = gtk::Label::new(Some(tr("Loading…")));
         status.set_xalign(0.0);
         status.set_hexpand(true);
         status.set_single_line_mode(true);
@@ -963,7 +985,7 @@ impl PaneWidgets {
         status_box.append(&git.root);
         let terminal = icon_button(
             "commander-terminal-symbolic",
-            "Open this folder in a new terminal",
+            tr("Open this folder in a new terminal"),
         );
         terminal.add_css_class("pane-status-action");
         terminal.set_valign(gtk::Align::Center);
@@ -1031,6 +1053,9 @@ impl PaneWidgets {
             scroll_path,
             restoring_scroll,
             restoring_scroll_timers,
+            scroll_restore: ScrollRestore::default(),
+            held_scroll: 0.0,
+            cursor_scroll: Rc::new(Cell::new(false)),
             rendered_scroll_restore: u64::MAX,
             grid_view,
             miller_box,
@@ -1144,8 +1169,35 @@ impl PaneWidgets {
         sender: &ComponentSender<AppModel>,
     ) {
         let render_started = Instant::now();
+        let scroll_view = match state.view_mode {
+            PaneViewMode::List => Some((
+                self.column_view.clone().upcast::<gtk::Widget>(),
+                self.list_vadjustment.clone(),
+            )),
+            PaneViewMode::Grid => Some((
+                self.grid_view.clone().upcast(),
+                self.grid_vadjustment.clone(),
+            )),
+            PaneViewMode::Columns => None,
+        };
+        let shown_scroll = scroll_view
+            .as_ref()
+            .map_or(0.0, |(_, adjustment)| adjustment.value());
+        let cursor_row = self
+            .rendered_cursor
+            .and_then(|(row, _)| self.model.live_row(row));
+        let mut hold_scroll = false;
+        let mut restoring = false;
         if self.rendered_scroll_restore != state.scroll_restore_epoch {
             self.restoring_scroll.set(true);
+            if state.scroll_hold
+                && scroll_view
+                    .as_ref()
+                    .is_some_and(|(view, _)| view.is_mapped())
+            {
+                hold_scroll = true;
+                self.hold_scroll(shown_scroll);
+            }
         }
         *self.scroll_path.borrow_mut() = Some(state.active().path.clone());
         *self.file_drag_ui.archive_roots.borrow_mut() = archives.drop_roots();
@@ -1298,14 +1350,16 @@ impl PaneWidgets {
                 }
                 let destination = ancestor.clone();
                 let drop_destination = ancestor.clone();
+                let pane = self.pane;
+                let current = &ancestor == state.current_directory();
                 install_file_drop_target(
                     &button,
                     sender,
                     Rc::clone(&self.file_drag_ui),
                     move |_| Some(drop_destination.clone()),
+                    move |path| (!current).then_some(AppMsg::NavigateExact(pane, path)),
                 );
                 let input = sender.input_sender().clone();
-                let pane = self.pane;
                 button.connect_clicked(move |_| {
                     let _ = input.send(AppMsg::NavigateExact(pane, destination.clone()));
                 });
@@ -1320,22 +1374,22 @@ impl PaneWidgets {
             self.spinner.set_spinning(spinning);
         }
         let loading_text = state.active().listing.as_ref().map_or_else(
-            || "Loading items…".to_owned(),
+            || tr("Loading items…").to_owned(),
             |listing| {
                 if listing.is_empty() {
-                    "Loading items…".to_owned()
+                    tr("Loading items…").to_owned()
                 } else {
-                    format!("Loading… {}", item_count(listing.len()))
+                    tr!("Loading… {items}", items = item_count(listing.len()))
                 }
             },
         );
         let loading_text = opening_archive.map_or(loading_text, |source| {
-            format!(
-                "Opening {}… · Esc to cancel",
-                source
+            tr!(
+                "Opening {name}… · Esc to cancel",
+                name = source
                     .file_name()
                     .map(display_name)
-                    .unwrap_or_else(|| "archive".to_owned())
+                    .unwrap_or_else(|| tr("archive").to_owned())
             )
         });
         let loading_overlay = (spinning, loading_text);
@@ -1354,41 +1408,40 @@ impl PaneWidgets {
             column.error.as_deref()
         });
         let mut status = if let Some(source) = opening_archive {
-            format!(
-                "Opening {}… · Esc to cancel",
-                source
+            tr!(
+                "Opening {name}… · Esc to cancel",
+                name = source
                     .file_name()
                     .map(display_name)
-                    .unwrap_or_else(|| "archive".to_owned())
+                    .unwrap_or_else(|| tr("archive").to_owned())
             )
         } else if let Some(listing) = status_listing {
             if listing.is_complete() {
                 let item_count = if state.filter_query.is_empty() || state.filtering {
                     item_count(listing.len())
                 } else {
-                    format!("{} of {}", listing.len(), item_count(listing.source_len()))
+                    tr!(
+                        "{count} of {items}",
+                        count = listing.len(),
+                        items = item_count(listing.source_len())
+                    )
                 };
                 pane_status(state, active, item_count)
             } else {
-                format!("Loading… {}", item_count(listing.len()))
+                tr!("Loading… {items}", items = item_count(listing.len()))
             }
         } else if status_error.is_some() {
-            "Folder unavailable".to_owned()
+            tr("Folder unavailable").to_owned()
         } else {
-            "Loading…".to_owned()
+            tr("Loading…").to_owned()
         };
         // Keep the actionable summary intact when a narrow split hides the total.
         let selection_count =
             (!spinning && !self.pane_drag.borrow().selected.is_empty()).then(|| {
-                let kind = if state.selection.is_marked() {
-                    "marked"
-                } else {
-                    "selected"
-                };
-                let summary = format!(
-                    "{} {kind} · {}",
+                let summary = selection_summary(
+                    state.selection.is_marked(),
                     state.selection.len(),
-                    state.selection_size_label()
+                    &state.selection_size_label(),
                 );
                 std::mem::replace(&mut status, summary)
             });
@@ -1398,9 +1451,9 @@ impl PaneWidgets {
                     .read_only_reason(state.current_directory())
                     .is_some()
                 {
-                    " · Archive · read-only"
+                    tr(" · Archive · read-only")
                 } else {
-                    " · Archive"
+                    tr(" · Archive")
                 },
             );
         }
@@ -1430,10 +1483,10 @@ impl PaneWidgets {
                 None
             };
             if let Some(bytes) = free_bytes {
-                let formatted = format!("{} free", format_size(bytes, EntryKind::File));
+                let formatted = tr!("{size} free", size = format_size(bytes, EntryKind::File));
                 self.free_space_label.set_label(&formatted);
                 self.free_space_label
-                    .set_tooltip_text(Some(&format!("Available disk space: {formatted}")));
+                    .set_tooltip_text(Some(&tr!("Available disk space: {formatted}", formatted)));
                 self.free_space_label.set_visible(true);
             } else {
                 self.free_space_label.set_visible(false);
@@ -1446,14 +1499,14 @@ impl PaneWidgets {
                 && listing.is_complete()
                 && !state.filtering
             {
-                format!(
-                    "Filtered by “{}” · {} of {}",
-                    state.filter_query,
-                    listing.len(),
-                    item_count(listing.source_len())
+                tr!(
+                    "Filtered by “{query}” · {count} of {items}",
+                    query = state.filter_query,
+                    count = listing.len(),
+                    items = item_count(listing.source_len())
                 )
             } else {
-                format!("Filtering by “{}”…", state.filter_query)
+                tr!("Filtering by “{query}”…", query = state.filter_query)
             };
             if self.filter_label.text().as_str() != summary {
                 self.filter_label.set_label(&summary);
@@ -1468,10 +1521,12 @@ impl PaneWidgets {
             Placeholder::for_folder(state.current_directory(), status_error, &state.filter_query)
         });
         if self.rendered_empty != empty {
+            // Fill it only once it is visible: GTK keeps the measured size of a
+            // hidden box, and the new message would get the width of the last one.
+            self.empty_state.set_visible(empty.is_some());
             if let Some(placeholder) = &empty {
                 placeholder.render(&self.empty_state, self.pane, sender);
             }
-            self.empty_state.set_visible(empty.is_some());
             self.rendered_empty = empty;
         }
         self.git.render(state.git.info.as_ref());
@@ -1532,14 +1587,14 @@ impl PaneWidgets {
             self.rendered_glob = Some(glob_state);
             self.glob_revealer.set_reveal_child(state.glob_open);
             self.glob_label.set_label(if state.glob_select {
-                "Select glob"
+                tr("Select glob")
             } else {
-                "Deselect glob"
+                tr("Deselect glob")
             });
             self.glob_entry.set_tooltip_text(Some(if state.glob_select {
-                "Add matching entries to the selection"
+                tr("Add matching entries to the selection")
             } else {
-                "Remove matching entries from the selection"
+                tr("Remove matching entries from the selection")
             }));
             if self.glob_entry.text().as_str() != state.glob_query {
                 self.glob_entry.set_text(&state.glob_query);
@@ -1622,7 +1677,7 @@ impl PaneWidgets {
             }
             self.rendered_tree_revision = state.tree_revision;
             tracing::debug!(
-                pane = self.pane.label(),
+                pane = self.pane.log_name(),
                 elapsed_ms = model_started.elapsed().as_secs_f64() * 1_000.0,
                 "listing model swapped"
             );
@@ -1675,6 +1730,29 @@ impl PaneWidgets {
             // cancelled with the old generation without rebinding the whole grid.
             self.model.refresh_paths(&thumbnail_rebind);
         }
+        if let Some((row, _)) = self.rendered_cursor
+            && cursor_row.is_some()
+            && self.model.live_row(row) != cursor_row
+            && let Some((view, adjustment)) = &scroll_view
+            && view.focus_child().is_some()
+        {
+            // The focused row was rebound. GTK focuses and shows a neighbour
+            // instead, so return the focus without moving the view.
+            self.rendered_cursor = None;
+            if self.rendered_scroll_restore == state.scroll_restore_epoch
+                && !self.cursor_scroll.get()
+            {
+                self.hold_scroll(shown_scroll);
+                restoring = true;
+                restore_scroll_after_layout(
+                    &self.scroll_restore,
+                    view,
+                    adjustment,
+                    self.held_scroll,
+                    &self.restoring_scroll_timers,
+                );
+            }
+        }
         if active && self.rendered_focus_files_epoch != state.focus_files_epoch {
             self.rendered_focus_files_epoch = state.focus_files_epoch;
             self.focus_files(state);
@@ -1682,25 +1760,33 @@ impl PaneWidgets {
         if self.rendered_scroll_restore != state.scroll_restore_epoch && !state.loading {
             self.rendered_scroll_restore = state.scroll_restore_epoch;
             self.restoring_scroll.set(false);
-            let adjustment = match state.view_mode {
-                PaneViewMode::List => self.list_vadjustment.clone(),
-                PaneViewMode::Grid => self.grid_vadjustment.clone(),
-                PaneViewMode::Columns => self.miller_hadjustment.clone(),
-            };
-            let value = if state.view_mode == PaneViewMode::Columns {
-                state.miller_scroll_x
+            let (view, adjustment) = scroll_view.clone().unwrap_or_else(|| {
+                (
+                    self.miller_box.clone().upcast(),
+                    self.miller_hadjustment.clone(),
+                )
+            });
+            let value = if hold_scroll {
+                self.held_scroll
+            } else if state.view_mode == PaneViewMode::Columns {
+                f64::from(state.miller_scroll_x)
             } else {
-                state.scroll_y
+                f64::from(state.scroll_y)
             };
-            if value > 0 {
-                let timers = self.restoring_scroll_timers.clone();
-                timers.set(timers.get().saturating_add(1));
-                glib::timeout_add_local_once(Duration::from_millis(40), move || {
-                    adjustment.set_value(
-                        (value as f64).min((adjustment.upper() - adjustment.page_size()).max(0.0)),
-                    );
-                    timers.set(timers.get().saturating_sub(1));
-                });
+            // A cursor that just moved shows itself in the replaced rows.
+            if if hold_scroll {
+                !self.cursor_scroll.get()
+            } else {
+                value > 0.0
+            } {
+                restoring = true;
+                restore_scroll_after_layout(
+                    &self.scroll_restore,
+                    &view,
+                    &adjustment,
+                    value,
+                    &self.restoring_scroll_timers,
+                );
             }
         }
         let cursor_state = (state.cursor_row, active);
@@ -1709,6 +1795,23 @@ impl PaneWidgets {
         {
             self.rendered_cursor = Some(cursor_state);
             if active && state.cursor_row < self.model.n_items() {
+                if !restoring && let Some((view, _)) = &scroll_view {
+                    // The cursor moved: show it, whatever was being restored.
+                    self.scroll_restore.borrow_mut().take();
+                    self.cursor_scroll.set(true);
+                    let frames = Cell::new(0);
+                    let cursor_scroll = Rc::clone(&self.cursor_scroll);
+                    view.add_tick_callback(move |_, _| {
+                        // GTK lays out after these callbacks, so the second one
+                        // follows the scrolling.
+                        frames.set(frames.get() + 1);
+                        if frames.get() < 2 {
+                            return glib::ControlFlow::Continue;
+                        }
+                        cursor_scroll.set(false);
+                        glib::ControlFlow::Break
+                    });
+                }
                 match state.view_mode {
                     PaneViewMode::List => self.column_view.scroll_to(
                         state.cursor_row,
@@ -1734,6 +1837,14 @@ impl PaneWidgets {
             .set(self.max_render_ns.get().max(elapsed));
     }
 
+    /// Remembers where the view was before its rows changed. While an earlier
+    /// change is still being restored, the position on screen is not the user's.
+    fn hold_scroll(&mut self, shown: f64) {
+        if self.scroll_restore.borrow().is_none() {
+            self.held_scroll = shown;
+        }
+    }
+
     fn reveal_cursor(&self, state: &PaneState) {
         let row = state.cursor_row;
         let (model, view): (_, gtk::Widget) = match state.view_mode {
@@ -1754,6 +1865,7 @@ impl PaneWidgets {
         };
         let root = self.root.downgrade();
         let view = view.downgrade();
+        let restoring = Rc::clone(&self.restoring_scroll_timers);
         // Restore the folder scroll first, then wait for the destination view's
         // first allocation. A new Miller column can still be 0 × 0 at this point.
         glib::timeout_add_local_once(Duration::from_millis(60), move || {
@@ -1774,7 +1886,7 @@ impl PaneWidgets {
                 if !still_selected || !view.is_visible() || !root.is_visible() {
                     return glib::ControlFlow::Break;
                 }
-                if view.width() == 0 || view.height() == 0 {
+                if view.width() == 0 || view.height() == 0 || restoring.get() > 0 {
                     return glib::ControlFlow::Continue;
                 }
                 if let Some(view) = view.downcast_ref::<gtk::ColumnView>() {
@@ -1827,9 +1939,13 @@ impl PaneWidgets {
             container.set_hexpand(false);
             container.set_vexpand(true);
             let drop_path = column.path.clone();
-            install_file_drop_target(&container, sender, self.file_drag_ui.clone(), move |_| {
-                Some(drop_path.clone())
-            });
+            install_file_drop_target(
+                &container,
+                sender,
+                self.file_drag_ui.clone(),
+                move |_| Some(drop_path.clone()),
+                |_| None,
+            );
             let body = gtk::Box::new(gtk::Orientation::Vertical, 0);
             body.set_hexpand(true);
             body.set_overflow(gtk::Overflow::Hidden);
@@ -1846,7 +1962,7 @@ impl PaneWidgets {
             let title = gtk::Label::new(Some(
                 &display
                     .file_name()
-                    .map_or_else(|| "File System".to_owned(), display_name),
+                    .map_or_else(|| tr("File System").to_owned(), display_name),
             ));
             title.set_xalign(0.0);
             title.set_hexpand(true);
@@ -1888,11 +2004,12 @@ impl PaneWidgets {
                     Rc::clone(&self.tag_store),
                     Rc::clone(&self.pane_drag),
                     Rc::clone(&self.file_drag_ui),
+                    self.pane,
                     sender,
                 );
                 let view = gtk::ListView::new(Some(model.clone()), Some(factory));
                 view.update_property(&[
-                    gtk::accessible::Property::Label(&format!("Files in {}", column.path)),
+                    gtk::accessible::Property::Label(&tr!("Files in {path}", path = column.path)),
                     gtk::accessible::Property::MultiSelectable(true),
                 ]);
                 view.add_css_class("column-browser");
@@ -2016,9 +2133,11 @@ impl PaneWidgets {
                 );
                 if column.scroll_y > 0 {
                     restore_scroll_after_layout(
+                        &ScrollRestore::default(),
                         &scroll,
-                        column.scroll_y,
-                        self.restoring_scroll_timers.clone(),
+                        &scroll.vadjustment(),
+                        f64::from(column.scroll_y),
+                        &self.restoring_scroll_timers,
                     );
                 }
                 body.append(&scroll);
@@ -2047,6 +2166,8 @@ impl PaneWidgets {
                 rendered_empty: None,
             });
         }
+        // An earlier refresh may still be restoring the columns' positions.
+        let scrolling = self.restoring_scroll_timers.get() > 0;
         for (index, (widgets, column)) in self
             .miller_columns
             .iter_mut()
@@ -2089,13 +2210,14 @@ impl PaneWidgets {
                     Placeholder::for_folder(&column.path, column.error.as_deref(), query)
                 }
             });
+            // Visible before it is filled, as above.
+            widgets.placeholder.set_visible(empty);
             if widgets.rendered_empty != placeholder {
                 if let Some(content) = &placeholder {
                     content.render(&widgets.placeholder, self.pane, sender);
                 }
                 widgets.rendered_empty = placeholder;
             }
-            widgets.placeholder.set_visible(empty);
             if let Some(scroll) = &widgets.scroll {
                 scroll.set_visible(!empty);
             }
@@ -2111,16 +2233,23 @@ impl PaneWidgets {
                 if self.rendered_scroll_restore != state.scroll_restore_epoch {
                     self.restoring_scroll.set(true);
                 }
+                let shown_scroll = widgets
+                    .scroll
+                    .as_ref()
+                    .filter(|scroll| state.scroll_hold && !scrolling && scroll.is_mapped())
+                    .map(|scroll| scroll.vadjustment().value());
                 model.set_listing(Some(Arc::clone(&listing)));
                 if index < created_from
                     && self.rendered_scroll_restore != state.scroll_restore_epoch
-                    && column.scroll_y > 0
+                    && (shown_scroll.is_some() || column.scroll_y > 0)
                     && let Some(scroll) = &widgets.scroll
                 {
                     restore_scroll_after_layout(
+                        &ScrollRestore::default(),
                         scroll,
-                        column.scroll_y,
-                        self.restoring_scroll_timers.clone(),
+                        &scroll.vadjustment(),
+                        shown_scroll.unwrap_or(f64::from(column.scroll_y)),
+                        &self.restoring_scroll_timers,
                     );
                 }
                 if tags_changed {
@@ -2277,16 +2406,21 @@ impl PaneWidgets {
                 },
             );
             let drop_destination = tab.path.clone();
-            install_file_drop_target(&pill, sender, Rc::clone(&self.file_drag_ui), move |_| {
-                Some(drop_destination.clone())
-            });
-            let input = sender.input_sender().clone();
             let pane = self.pane;
+            let current = index == state.active_tab;
+            install_file_drop_target(
+                &pill,
+                sender,
+                Rc::clone(&self.file_drag_ui),
+                move |_| Some(drop_destination.clone()),
+                move |_| (!current).then_some(AppMsg::SelectTab(pane, index)),
+            );
+            let input = sender.input_sender().clone();
             select.connect_clicked(move |_| {
                 let _ = input.send(AppMsg::SelectTab(pane, index));
             });
 
-            let close = icon_button("commander-x-symbolic", "Close tab");
+            let close = icon_button("commander-x-symbolic", tr("Close tab"));
             close.add_css_class("flat");
             close.add_css_class("tab-close");
             close.set_valign(gtk::Align::Center);
@@ -2310,7 +2444,7 @@ impl PaneWidgets {
             return;
         }
         tracing::debug!(
-            pane = self.pane.label(),
+            pane = self.pane.log_name(),
             complete,
             mapped = self.column_view.is_mapped(),
             visible = self.column_view.is_visible(),
@@ -2328,7 +2462,7 @@ impl PaneWidgets {
             let input = input.clone();
             let id = clock.connect_after_paint(move |clock| {
                 if pending.replace(false) {
-                    tracing::debug!(pane = pane.label(), "listing paint probe fired");
+                    tracing::debug!(pane = pane.log_name(), "listing paint probe fired");
                     let _ = input.send(AppMsg::FramePainted {
                         pane,
                         complete: pending_complete.get(),
@@ -2346,7 +2480,7 @@ impl PaneWidgets {
     }
 
     pub(super) fn start_scroll_benchmark(&self, sender: &ComponentSender<AppModel>) {
-        tracing::debug!(pane = self.pane.label(), "starting scroll benchmark");
+        tracing::debug!(pane = self.pane.log_name(), "starting scroll benchmark");
         self.bound_rows.set(0);
         self.max_bind_ns.set(0);
         self.max_render_ns.set(0);
@@ -2385,7 +2519,7 @@ impl PaneWidgets {
             let current = step.get();
             if current.is_multiple_of(30) {
                 tracing::debug!(
-                    pane = pane.label(),
+                    pane = pane.log_name(),
                     step = current,
                     "scroll benchmark progress"
                 );
@@ -2529,7 +2663,7 @@ pub(super) fn set_context_target_metadata(
         {
             broken_symlink = broken;
             if broken {
-                format!("{path} → {target} (broken link)")
+                tr!("{path} → {target} (broken link)", path, target)
             } else {
                 format!("{path} → {target}")
             }
@@ -2548,14 +2682,11 @@ pub(super) fn set_context_target_metadata(
     let name = path
         .file_name()
         .map_or_else(|| path.to_string(), display_name);
-    let accessible_label = format!(
-        "{name}, {}",
-        if kind == EntryKind::Directory {
-            "folder"
-        } else {
-            "file"
-        }
-    );
+    let accessible_label = if kind == EntryKind::Directory {
+        tr!("{name}, folder", name)
+    } else {
+        tr!("{name}, file", name)
+    };
     widget.update_property(&[gtk::accessible::Property::Label(&accessible_label)]);
     widget.remove_css_class("context-directory-target");
     widget.remove_css_class("context-file-target");
@@ -2630,6 +2761,7 @@ pub(super) fn build_grid_factory(
             &setup_sender,
             Rc::clone(&setup_file_drag_ui),
             move |widget| drop_pane_drag.borrow().folder_for_widget(widget),
+            move |path| Some(AppMsg::OpenForDrop(pane, path)),
         );
         item.set_child(Some(&card));
     });
@@ -2738,6 +2870,7 @@ pub(super) fn build_column_browser_factory(
     tag_store: Rc<RefCell<BTreeMap<String, String>>>,
     pane_drag: Rc<RefCell<PaneDragState>>,
     file_drag_ui: Rc<FileDragUiState>,
+    pane: PaneId,
     sender: &ComponentSender<AppModel>,
 ) -> gtk::SignalListItemFactory {
     let factory = gtk::SignalListItemFactory::new();
@@ -2780,6 +2913,7 @@ pub(super) fn build_column_browser_factory(
             &setup_sender,
             Rc::clone(&setup_file_drag_ui),
             move |widget| drop_pane_drag.borrow().folder_for_widget(widget),
+            move |path| Some(AppMsg::OpenForDrop(pane, path)),
         );
         item.set_child(Some(&row));
     });
@@ -2856,19 +2990,19 @@ impl ColumnKind {
         Self::SymlinkTarget,
     ];
 
-    pub(super) const fn title(self) -> &'static str {
+    pub(super) fn title(self) -> &'static str {
         match self {
-            Self::Name => "Name",
-            Self::Size => "Size",
-            Self::Modified => "Modified",
-            Self::Kind => "Type",
-            Self::Permissions => "Permissions",
-            Self::Owner => "Owner",
-            Self::SymlinkTarget => "Target",
+            Self::Name => tr("Name"),
+            Self::Size => tr("Size"),
+            Self::Modified => tr("Modified"),
+            Self::Kind => tr("Type"),
+            Self::Permissions => tr("Permissions"),
+            Self::Owner => tr("Owner"),
+            Self::SymlinkTarget => tr("Target"),
         }
     }
 
-    const fn id(self) -> &'static str {
+    fn id(self) -> &'static str {
         match self {
             Self::Name => "name",
             Self::Size => "size",
@@ -2880,7 +3014,7 @@ impl ColumnKind {
         }
     }
 
-    const fn sort_key(self) -> Option<SortKey> {
+    fn sort_key(self) -> Option<SortKey> {
         match self {
             Self::Name => Some(SortKey::Name),
             Self::Size => Some(SortKey::Size),
@@ -2890,7 +3024,7 @@ impl ColumnKind {
         }
     }
 
-    const fn is_visible(self, settings: &crate::session::ListColumnSettings) -> bool {
+    fn is_visible(self, settings: &crate::session::ListColumnSettings) -> bool {
         match self {
             Self::Name => true,
             Self::Size => settings.size,
@@ -3025,6 +3159,7 @@ pub(super) fn append_column(
                 &setup_sender,
                 Rc::clone(&setup_file_drag_ui),
                 move |widget| drop_pane_drag.borrow().folder_for_widget(widget),
+                move |path| Some(AppMsg::OpenForDrop(pane, path)),
             );
             item.set_child(Some(&cell));
         } else {
@@ -3043,6 +3178,7 @@ pub(super) fn append_column(
                 &setup_sender,
                 Rc::clone(&setup_file_drag_ui),
                 move |widget| drop_pane_drag.borrow().folder_for_widget(widget),
+                move |path| Some(AppMsg::OpenForDrop(pane, path)),
             );
             item.set_child(Some(&label));
         }
@@ -3141,7 +3277,7 @@ pub(super) fn append_column(
             }
             ColumnKind::Modified => metadata
                 .and_then(|metadata| metadata.modified)
-                .map_or_else(|| "—".to_owned(), |value| format_timestamp(value.seconds)),
+                .map_or_else(|| "—".to_owned(), |value| format_listed(value.seconds)),
             ColumnKind::Kind => crate::features::list_tree::format_entry_kind(entry_kind, name_os),
             ColumnKind::Permissions => metadata.and_then(|metadata| metadata.mode).map_or_else(
                 || "—".to_owned(),
@@ -3167,6 +3303,15 @@ pub(super) fn append_column(
             set_file_name(&label, &text, entry_kind);
         } else {
             label.set_label(&text);
+        }
+        if matches!(kind, ColumnKind::Modified) {
+            // The column shortens dates; the tooltip has all of it.
+            let modified = metadata.and_then(|metadata| metadata.modified);
+            label.set_tooltip_text(
+                modified
+                    .map(|value| format_moment(value.seconds))
+                    .as_deref(),
+            );
         }
         if matches!(kind, ColumnKind::Name)
             && row.child.is_none()
@@ -3208,9 +3353,9 @@ pub(super) fn append_column(
         column.set_fixed_width(match kind {
             ColumnKind::Size => 96,
             ColumnKind::Modified => 128,
-            ColumnKind::Kind => 96,
-            ColumnKind::Permissions => 96,
-            ColumnKind::Owner => 88,
+            ColumnKind::Kind => 108,
+            ColumnKind::Permissions => 108,
+            ColumnKind::Owner => 108,
             ColumnKind::SymlinkTarget => 160,
             ColumnKind::Name => -1,
         });
@@ -3295,22 +3440,90 @@ fn observe_scroll(
     });
 }
 
+/// Suppresses remembering scroll positions while one is being restored.
+struct RestoringScroll(Rc<Cell<u32>>);
+
+impl RestoringScroll {
+    fn new(timers: &Rc<Cell<u32>>) -> Self {
+        timers.set(timers.get().saturating_add(1));
+        Self(Rc::clone(timers))
+    }
+}
+
+impl Drop for RestoringScroll {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
+}
+
+/// The restoration in progress. Emptying it stops that, and a new one replaces it.
+type ScrollRestore = Rc<RefCell<Option<Rc<RestoringScroll>>>>;
+
+/// Returns to a scroll position after rows were replaced. Until GTK lays the new
+/// rows out, the view has its old height, and the layout may then move the view.
 fn restore_scroll_after_layout(
-    scroller: &gtk::ScrolledWindow,
-    value: u32,
-    restoring_timers: Rc<Cell<u32>>,
+    slot: &ScrollRestore,
+    view: &impl IsA<gtk::Widget>,
+    adjustment: &gtk::Adjustment,
+    value: f64,
+    restoring_timers: &Rc<Cell<u32>>,
 ) {
-    let scroller = scroller.downgrade();
-    restoring_timers.set(restoring_timers.get().saturating_add(1));
-    glib::timeout_add_local_once(Duration::from_millis(40), move || {
-        if let Some(scroller) = scroller.upgrade() {
-            let adjustment = scroller.vadjustment();
-            adjustment.set_value(
-                (value as f64).min((adjustment.upper() - adjustment.page_size()).max(0.0)),
-            );
+    const HELD_FRAMES: u32 = 3;
+    const MAX_FRAMES: u32 = 12;
+    let restore = move |adjustment: &gtk::Adjustment| {
+        let target = value.min((adjustment.upper() - adjustment.page_size()).max(0.0));
+        let held = (adjustment.value() - target).abs() < 1.0;
+        if !held {
+            adjustment.set_value(target);
         }
-        restoring_timers.set(restoring_timers.get().saturating_sub(1));
+        held
+    };
+    let restoring = Rc::new(RestoringScroll::new(restoring_timers));
+    let current = Rc::downgrade(&restoring);
+    *slot.borrow_mut() = Some(restoring);
+    let finish = {
+        let (slot, current) = (Rc::clone(slot), current.clone());
+        move || {
+            let mut slot = slot.borrow_mut();
+            if slot
+                .as_ref()
+                .is_some_and(|active| Rc::downgrade(active).ptr_eq(&current))
+            {
+                slot.take();
+            }
+        }
+    };
+    let adjustment = adjustment.clone();
+    if !view.is_mapped() {
+        // Hidden views have no frames to follow.
+        glib::timeout_add_local_once(Duration::from_millis(40), move || {
+            if current.strong_count() > 0 {
+                restore(&adjustment);
+            }
+            finish();
+        });
+        return;
+    }
+    let (frames, held) = (Cell::new(0), Cell::new(0));
+    let finished = finish.clone();
+    view.as_ref().add_tick_callback(move |_, _| {
+        if current.strong_count() == 0 {
+            return glib::ControlFlow::Break;
+        }
+        frames.set(frames.get() + 1);
+        held.set(if restore(&adjustment) {
+            held.get() + 1
+        } else {
+            0
+        });
+        if held.get() < HELD_FRAMES && frames.get() < MAX_FRAMES {
+            return glib::ControlFlow::Continue;
+        }
+        finished();
+        glib::ControlFlow::Break
     });
+    // Frames stop when the view is hidden meanwhile.
+    glib::timeout_add_local_once(Duration::from_secs(1), finish);
 }
 
 #[cfg(test)]

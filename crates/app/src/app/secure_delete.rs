@@ -30,24 +30,24 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
     let parent = relm4::main_application()
         .active_window()
         .or_else(|| relm4::main_application().windows().first().cloned())?;
-    let (dialog, view) = dialogs::utility_dialog("Secure Delete", 600, 0, "secure-delete-dialog");
+    let (dialog, view) =
+        dialogs::utility_dialog(tr("Secure Delete"), 600, 0, "secure-delete-dialog");
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     root.add_css_class("dialog-body");
 
     root.append(&label(
-        "Performs a 1-pass zero overwrite, syncs to disk, verifies the overwrite, then deletes. Files bypass Trash and cannot be restored with Undo.",
+        tr("Overwrites each file with zeros, checks the result, then deletes the file. These files skip Trash and can’t be restored with Undo."),
     ));
     root.append(&dialogs::dialog_banner(
         "commander-triangle-alert-symbolic",
-        "Recovery may still be possible on SSDs, flash drives, and copy-on-write or snapshot filesystems. Backups and other copies are not erased.",
+        tr("Recovery may still be possible on SSDs, flash drives, and copy-on-write or snapshot filesystems. Backups and other copies are not erased."),
         "dialog-banner-warning",
     ));
 
     // Persistent inline review status banner (loading -> ready or error)
     let status_banner = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    status_banner.add_css_class("dialog-banner");
-    status_banner.add_css_class("dialog-banner-info");
+    status_banner.add_css_class("dialog-status");
     let status_spinner = gtk::Spinner::new();
     status_spinner.start();
     let status_icon = gtk::Image::from_icon_name("commander-info-symbolic");
@@ -55,7 +55,7 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
     status_icon.set_valign(gtk::Align::Start);
     status_icon.set_margin_top(1);
     status_icon.set_visible(false);
-    let status_label = gtk::Label::new(Some("Reviewing selected files…"));
+    let status_label = gtk::Label::new(Some(tr("Reviewing selected files…")));
     status_label.set_xalign(0.0);
     status_label.set_hexpand(true);
     status_label.set_wrap(true);
@@ -66,20 +66,12 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
     root.append(&status_banner);
 
     let list_heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let list_eyebrow = gtk::Label::new(Some("Files to Overwrite"));
+    let list_eyebrow = gtk::Label::new(Some(tr("Files to overwrite")));
     list_eyebrow.set_xalign(0.0);
     list_eyebrow.set_hexpand(true);
     list_eyebrow.add_css_class("dialog-eyebrow");
     list_eyebrow.set_margin_top(0);
-    let count_pill = gtk::Label::new(Some(&format!(
-        "{} {}",
-        paths.len(),
-        if paths.len() == 1 { "item" } else { "items" }
-    )));
-    count_pill.add_css_class("dialog-pill");
-    count_pill.add_css_class("dialog-pill-muted");
     list_heading.append(&list_eyebrow);
-    list_heading.append(&count_pill);
     root.append(&list_heading);
 
     let names: Vec<_> = paths.iter().map(ToString::to_string).collect();
@@ -125,14 +117,14 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
     scroll.add_css_class("power-tools-table-card");
     root.append(&scroll);
 
-    let note = label(
+    let note = label(tr(
         "Local regular files only. Folders, symbolic links, and files with hard links are not supported. Stopping cannot undo bytes already overwritten.",
-    );
+    ));
     note.add_css_class("dialog-hint");
     root.append(&note);
 
     let acknowledge =
-        gtk::CheckButton::with_label("I understand that this cannot be undone in Commander");
+        gtk::CheckButton::with_label(tr("I understand that this cannot be undone in Commander"));
     if let Some(text) = acknowledge.child().and_downcast::<gtk::Label>() {
         text.set_wrap(true);
         text.set_xalign(0.0);
@@ -141,9 +133,9 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
     outer.append(&root);
 
     let actions = dialogs::dialog_actions();
-    let cancel = gtk::Button::with_label("Cancel");
+    let cancel = gtk::Button::with_label(tr("Cancel"));
     cancel.add_css_class("dialog-button");
-    let erase = gtk::Button::with_label("Overwrite and delete");
+    let erase = gtk::Button::with_label(tr("Overwrite and delete"));
     erase.add_css_class("dialog-button");
     erase.add_css_class("destructive-action");
     erase.set_sensitive(false);
@@ -216,7 +208,7 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
             let result = review_secure_delete(&paths, &mut || {
                 token
                     .check()
-                    .map_err(|_| std::io::Error::other("Review cancelled"))
+                    .map_err(|_| std::io::Error::other(tr("Review cancelled")))
             });
             let _ = tx.send(result);
         });
@@ -227,14 +219,15 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
             .status_icon
             .set_icon_name(Some("commander-triangle-alert-symbolic"));
         state.status_icon.set_visible(true);
-        state.status_banner.remove_css_class("dialog-banner-info");
+        state.status_banner.add_css_class("dialog-banner");
         state.status_banner.add_css_class("dialog-banner-error");
-        state.status_label.set_label(msg);
+        problem::explain(msg).show_in(&state.status_label);
+        state.status_label.set_tooltip_text(Some(msg));
         state.acknowledge.set_sensitive(false);
         state.erase.set_sensitive(false);
     };
     if let Err(error) = worker {
-        show_error(&state, &format!("Could not review files: {error}"));
+        show_error(&state, &tr!("Could not review files: {error}", error));
         return Some(state);
     }
     let weak = Rc::downgrade(&state);
@@ -244,17 +237,17 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
         };
         match rx.try_recv() {
             Ok(Ok(plan)) => {
-                let noun = if plan.len() == 1 { "file" } else { "files" };
                 state.status_spinner.stop();
                 state.status_spinner.set_visible(false);
                 state
                     .status_icon
                     .set_icon_name(Some("commander-circle-check-symbolic"));
                 state.status_icon.set_visible(true);
-                state.status_label.set_label(&format!(
-                    "{} {noun} · {} · ready to overwrite",
-                    plan.len(),
-                    format_size(plan.bytes, EntryKind::File)
+                state.status_label.set_label(&tr_n!(
+                    count = plan.len(),
+                    "{count} file · {size} · ready to overwrite",
+                    "{count} files · {size} · ready to overwrite",
+                    size = format_size(plan.bytes, EntryKind::File)
                 ));
                 state.plan.replace(Some(plan));
                 state.erase.set_sensitive(state.acknowledge.is_active());
@@ -262,14 +255,14 @@ fn show(pane: PaneId, paths: Vec<VPath>, input: relm4::Sender<AppMsg>) -> Option
             Ok(Err(error)) => {
                 show_error(
                     &state,
-                    &format!("Cannot securely delete this selection: {error}"),
+                    &tr!("Cannot securely delete this selection: {error}", error),
                 );
             }
             Err(std::sync::mpsc::TryRecvError::Empty) => return glib::ControlFlow::Continue,
             Err(_) => {
                 show_error(
                     &state,
-                    "Review stopped unexpectedly. Close this dialog and try again.",
+                    tr("Review stopped unexpectedly. Close this dialog and try again."),
                 );
             }
         }
@@ -283,7 +276,8 @@ impl AppModel {
         let paths = self.operation_sources(self.active_pane);
         if self.history_busy || self.active_operations > 0 {
             self.pane_mut(self.active_pane).error = Some(
-                "Wait for current file operations to finish before securely deleting files".into(),
+                tr("Wait for current file operations to finish before securely deleting files")
+                    .into(),
             );
             return;
         }
@@ -293,7 +287,7 @@ impl AppModel {
                 .any(|path| self.is_archive_browse_path(path) || !path.as_path().is_absolute())
         {
             self.pane_mut(self.active_pane).error =
-                Some("Select local files outside archives to securely delete".into());
+                Some(tr("Select local files outside archives to securely delete").into());
             return;
         }
         show(self.active_pane, paths, sender.input_sender().clone());
@@ -306,13 +300,13 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         if self.history_busy || self.active_operations > 0 || plan.is_empty() {
-            self.pane_mut(pane).error = Some("File operations are active. Wait for them to finish, then review secure deletion again.".into());
+            self.pane_mut(pane).error = Some(tr("File operations are active. Wait for them to finish, then review secure deletion again.").into());
             return;
         }
         let sources: Vec<_> = plan.paths().map(VPath::from).collect();
         if sources.iter().any(|path| self.is_archive_browse_path(path)) {
             self.pane_mut(pane).error = Some(
-                "Secure delete is not available inside archives. Use Remove from archive instead."
+                tr("Secure delete is not available inside archives. Use Remove from archive instead.")
                     .into(),
             );
             return;
@@ -352,7 +346,7 @@ impl AppModel {
                         &mut || {
                             control
                                 .checkpoint()
-                                .map_err(|_| std::io::Error::other("Secure deletion stopped"))
+                                .map_err(|_| std::io::Error::other(tr("Secure deletion stopped")))
                         },
                         &mut |progress| {
                             if last.elapsed() >= Duration::from_millis(50)
@@ -368,14 +362,14 @@ impl AppModel {
                     )
                     .map_err(|error| error.to_string())
                 }))
-                .unwrap_or_else(|_| Err("Secure deletion stopped unexpectedly".into()));
+                .unwrap_or_else(|_| Err(tr("Secure deletion stopped unexpectedly").into()));
                 let _ = input.send(AppMsg::SecureDeleteReady { id, pane, result });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => self.on_secure_delete_ready(
                 id,
                 pane,
-                Err(format!("Could not start secure deletion: {error}")),
+                Err(tr!("Could not start secure deletion: {error}", error)),
                 sender,
             ),
         }
@@ -412,12 +406,17 @@ impl AppModel {
         else {
             return;
         };
-        let message = match result {
+        let (status, message) = match result {
             Ok(count) => {
                 operation.state = JobState::Done;
                 operation.progress.items_done = count as u64;
-                format!(
-                    "Secure delete: {count} file(s) overwritten, verified, and deleted. Storage snapshots and other copies are not erased."
+                (
+                    OperationLogStatus::Success,
+                    tr_n!(
+                        count,
+                        "Secure delete: {count} file overwritten, verified, and deleted. Storage snapshots and other copies are not erased.",
+                        "Secure delete: {count} files overwritten, verified, and deleted. Storage snapshots and other copies are not erased."
+                    ),
                 )
             }
             Err(error) => {
@@ -426,16 +425,24 @@ impl AppModel {
                 } else {
                     JobState::Failed
                 };
-                let message = format!(
-                    "{error}. {} file(s) already deleted. Remaining files may be partially overwritten; this cannot be undone. Review the files again before another attempt.",
-                    operation.progress.items_done
+                let message = tr!(
+                    "Could not securely delete every file: {error}. {deleted} The remaining files may be partly overwritten, which can’t be undone. Review them before you try again.",
+                    error = error.to_string().trim_end_matches('.'),
+                    deleted = match operation.progress.items_done {
+                        0 => tr("No files were deleted before this.").to_owned(),
+                        count => tr_n!(
+                            count,
+                            "{count} file was deleted before this.",
+                            "{count} files were deleted before this."
+                        ),
+                    }
                 );
                 operation.error = Some(message.clone());
                 self.pane_mut(pane).error = Some(message.clone());
-                message
+                (OperationLogStatus::Error, message)
             }
         };
-        self.push_operation_log(message);
+        self.push_operation_log(OperationLogTopic::Files, status, message);
         self.active_operations = self.active_operations.saturating_sub(1);
         self.prune_finished_operations();
         self.start_listing(PaneId::Left, sender);

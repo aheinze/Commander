@@ -24,10 +24,14 @@ fn step_buttons(
     for (icon, label, next) in [
         (
             "commander-chevron-left-symbolic",
-            "Previous marked item",
+            tr("Previous marked item"),
             false,
         ),
-        ("commander-chevron-right-symbolic", "Next marked item", true),
+        (
+            "commander-chevron-right-symbolic",
+            tr("Next marked item"),
+            true,
+        ),
     ] {
         let button = icon_button(icon, label);
         button.add_css_class("pane-status-action");
@@ -79,7 +83,7 @@ impl SelectionReview {
         let step_slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         step_slot.append(&steps);
         footer.append(&step_slot);
-        let clear = icon_button("commander-x-symbolic", "Clear selection");
+        let clear = icon_button("commander-x-symbolic", tr("Clear selection"));
         clear.add_css_class("pane-status-action");
         connect_button(&clear, sender, move || AppMsg::ClearPaneSelection(pane));
         footer.append(&clear);
@@ -150,14 +154,13 @@ impl SelectionReview {
             .set_visible(available && state.selection.is_marked());
         self.popup_steps.set_visible(state.selection.is_marked());
         if available {
-            let kind = if state.selection.is_marked() {
-                "marked"
+            let count = state.selection.len();
+            self.heading.set_label(&if state.selection.is_marked() {
+                tr_n!(count, "{count} item marked", "{count} items marked")
             } else {
-                "selected"
-            };
-            self.heading
-                .set_label(&format!("{} {kind}", item_count(state.selection.len())));
-            let label = format!("Review selection · {status}");
+                tr_n!(count, "{count} item selected", "{count} items selected")
+            });
+            let label = tr!("Review selection · {status}", status);
             self.menu.set_tooltip_text(Some(&label));
             self.menu
                 .update_property(&[gtk::accessible::Property::Label(&label)]);

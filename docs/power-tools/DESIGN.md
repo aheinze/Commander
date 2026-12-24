@@ -13,7 +13,7 @@ The implementation authority is `app/power_tools.rs`, `app/batch_rename_view.rs`
 - Use the shared `dialog-body` inset and a separate `dialog-actions` footer. The
   footer is a sibling of the body, so its padding and separator are applied once.
 - Toolbar actions use `dialog-button`, which shares the existing footer button
-  styling: 34px minimum height, 4px corners, 12.5px semibold text, and a 90ms hover
+  styling: 34px minimum height, 7px corners, 13px semibold text, and a 90ms hover
   transition. Sentence-case verbs identify actions. Suggested actions use the
   existing settings contrast treatment across light, dark, and custom palettes.
 - Form rows use 12.5px labels and the shared native entries, dropdowns, spin buttons,
@@ -55,7 +55,7 @@ same contextual wording for archive removal and the same disabled reason across
 surfaces. Tab menus use their clicked folder's location and current operation state.
 
 Archive undo, redo, and manual recovery share the verified archive transaction.
-Recovery uses the existing operation-details alert with a destructive “Restore
+Recovery uses the operation-details alert with a destructive “Restore
 archive” action and the shared window close control. Its copy explains which
 version will be restored, the unchanged-file requirement, and that the restore
 can be undone. Recovery paths remain available in the operation details.
@@ -66,6 +66,25 @@ Creation requires matching nonempty passwords when protection is enabled. ZIP an
 7Z explain whether names are visible; TAR formats disable protection explicitly.
 Unlock requests are tied to the original worker and pane generation. Cancellation
 closes the sheet and cannot navigate a different tab after a late password reply.
+
+## Alert sheets and messages in dialogs
+
+`app/alert.rs` lays out every question. The sheet is as wide as its content, between
+400 and 540px, with the close control in the corner. The heading and buttons stay in
+view; a small window scrolls what is between them.
+
+- The heading names the item or asks the question, and the body adds only what the
+  heading does not say. Say once that something can't be undone.
+- Up to three answers share one row, with the suggested one last. Put rare answers in
+  **More** through `add_menu_response` instead of adding a fourth button.
+- A banner is a tinted area with an icon, without a colored edge. Use one for a risk
+  or a failure that affects the decision. Use `dialog-status` for a finished check.
+- Section labels are 12px semibold muted text in sentence case.
+- `problem::folded_details` keeps technical text closed until someone wants it.
+
+`gtk_dialogs_share_one_layout_and_explain_errors` opens the shared sheets in dark,
+light and small windows. It checks their width, the close control and that nothing is
+cut off, and captures each one.
 
 ## Components
 

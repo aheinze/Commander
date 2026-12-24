@@ -1,3 +1,4 @@
+use dualpane_core::tr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -378,9 +379,12 @@ impl JobControl {
                         Ok(Some(bytes)) => (Some(bytes), None),
                         Ok(None) => (
                             None,
-                            Some("The destination does not report available space.".into()),
+                            Some(tr("The destination does not report available space.").into()),
                         ),
-                        Err(error) => (None, Some(format!("Could not check free space: {error}"))),
+                        Err(error) => (
+                            None,
+                            Some(tr!("Could not check free space: {error}", error)),
+                        ),
                     };
                     space.available_bytes = available;
                     space.error = error;

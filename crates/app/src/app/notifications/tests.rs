@@ -92,7 +92,8 @@ fn gtk_toasts_replace_inline_feedback_queue_safely_and_work_in_dialogs() {
     clear();
     let message = "Cannot open <draft> & notes: permission denied.";
     app.emit(AppMsg::OpenFailed(PaneId::Left, message.into()));
-    wait_until(|| test_messages().iter().any(|text| text == message));
+    let shown = "Cannot open <draft> & notes\nPermission denied.";
+    wait_until(|| test_messages().iter().any(|text| text == shown));
     assert!(
         !app.widgets().panes[0]
             .status
@@ -119,8 +120,14 @@ fn gtk_toasts_replace_inline_feedback_queue_safely_and_work_in_dialogs() {
     );
     error(&long);
     let toast = pending()[0].clone();
-    assert_eq!(toast.button_label().as_deref(), Some("Copy"));
+    // The toast cannot hold it all, so the rest opens in a sheet that copies it.
+    assert_eq!(toast.button_label().as_deref(), Some("Details"));
     toast.emit_by_name::<()>("button-clicked", &[]);
+    wait_until(|| app.widget().visible_dialog().is_some());
+    let details = app.widget().visible_dialog().unwrap();
+    crate::app::ux_tests::button(&details, "Copy Details")
+        .unwrap()
+        .emit_clicked();
     let copied = Rc::new(RefCell::new(None));
     let result = copied.clone();
     glib::spawn_future_local(async move {
@@ -137,6 +144,10 @@ fn gtk_toasts_replace_inline_feedback_queue_safely_and_work_in_dialogs() {
     });
     wait_until(|| copied.borrow().is_some());
     assert_eq!(copied.borrow().as_deref(), Some(long.trim()));
+    details.close();
+    wait_until(|| app.widget().visible_dialog().is_none());
+    clear();
+    error(&long);
     app.widget().set_default_size(760, 740);
     apply_appearance(AppearanceMode::Light);
     snapshot(app.widget(), "toast-long-compact-light");
@@ -176,6 +187,7 @@ fn gtk_toasts_replace_inline_feedback_queue_safely_and_work_in_dialogs() {
     feedback.validate(Some("Enter a valid port between 1 and 65535."), &entry);
     wait_until(|| !pending().is_empty());
     assert_eq!(test_messages(), ["Enter a valid port between 1 and 65535."]);
+    assert!(pending()[0].button_label().is_none());
     assert!(dialog.child().unwrap().is::<adw::ToastOverlay>());
     snapshot(app.widget(), "toast-dialog-compact-light");
     pending()[0].dismiss();
@@ -191,7 +203,7 @@ fn gtk_toasts_replace_inline_feedback_queue_safely_and_work_in_dialogs() {
     assert!(diagnostic.chars().count() < 160);
     error(&diagnostic);
     let toast = pending()[0].clone();
-    assert_eq!(toast.button_label().as_deref(), Some("Copy"));
+    assert_eq!(toast.button_label().as_deref(), Some("Details"));
     let title = toast
         .custom_title()
         .unwrap()

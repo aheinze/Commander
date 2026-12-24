@@ -78,9 +78,9 @@ pub(super) fn install(
     id: &Rc<Cell<Option<u64>>>,
     input: &relm4::Sender<AppMsg>,
 ) {
-    surface.set_tooltip_text(Some(
+    surface.set_tooltip_text(Some(tr(
         "Ctrl+click a path to reveal it · Drop files to insert paths",
-    ));
+    )));
     let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
     {
         let id = Rc::clone(id);
@@ -158,11 +158,11 @@ impl AppModel {
             .iter()
             .any(|t| t.id == id && t.local_cwd.is_some() && t.session.is_some())
         {
-            notifications::info("Insert paths in a running local terminal");
+            notifications::info(tr("Insert paths in a running local terminal"));
             return;
         }
         let Some(mut text) = quoted_paths(paths) else {
-            notifications::error("These paths cannot be inserted safely in a shell");
+            notifications::error(tr("These paths cannot be inserted safely in a shell"));
             return;
         };
         if cd {
@@ -186,7 +186,7 @@ impl AppModel {
             .find(|tab| tab.id == id)
             .and_then(|tab| tab.local_cwd.as_ref())
         else {
-            notifications::info("Path navigation is available in local terminals");
+            notifications::info(tr("Path navigation is available in local terminals"));
             return;
         };
         let path = if text == "~" {

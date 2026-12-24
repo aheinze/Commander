@@ -122,7 +122,7 @@ impl AppModel {
         F: std::future::Future<Output = Result<VPath, String>> + 'static,
     {
         if let Some(previous) = self.remote_requests[pane.index()].take() {
-            self.leave_reopen(&previous, "Connection cancelled");
+            self.leave_reopen(&previous, tr("Connection cancelled"));
         }
         self.remote_serial = self.remote_serial.wrapping_add(1);
         let id = self.remote_serial;
@@ -268,12 +268,14 @@ impl AppModel {
         let uri = request.uri.clone();
         let tab = request.tab;
         if timed_out {
-            let error = "The server did not finish connecting within 60 seconds. Check the connection and try again.";
+            let error = tr(
+                "The server did not finish connecting within 60 seconds. Check the connection and try again.",
+            );
             self.leave_reopen(&request, &connection_failure(error));
             drop(request);
             show_remote_error(pane, tab, uri, error.into(), sender);
-        } else if !self.leave_reopen(&request, "Connection cancelled") {
-            notifications::show(notifications::Kind::Info, "Connection cancelled");
+        } else if !self.leave_reopen(&request, tr("Connection cancelled")) {
+            notifications::show(notifications::Kind::Info, tr("Connection cancelled"));
         }
     }
 
@@ -354,7 +356,15 @@ impl AppModel {
                 }
             }
             Err(error) => {
-                self.push_operation_log(format!("Could not connect to {}: {error}", request.uri));
+                self.push_operation_log(
+                    OperationLogTopic::Remote,
+                    OperationLogStatus::Error,
+                    tr!(
+                        "Could not connect to {uri}: {error}",
+                        uri = request.uri,
+                        error
+                    ),
+                );
                 self.leave_reopen(&request, &connection_failure(&error));
                 show_remote_error(pane, request.tab, request.uri.clone(), error, sender);
             }
@@ -441,7 +451,7 @@ impl StatusWidgets {
         label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         label.set_width_chars(1);
         root.append(&label);
-        let cancel = gtk::Button::with_label("Cancel");
+        let cancel = gtk::Button::with_label(tr("Cancel"));
         let id = Rc::new(Cell::new(0));
         let request_id = id.clone();
         let input = input.clone();
@@ -467,8 +477,11 @@ impl StatusWidgets {
             let name = names
                 .get(&request.uri)
                 .map_or(request.uri.as_str(), String::as_str);
-            self.label
-                .set_text(&format!("{}: Connecting to {name}…", self.pane.label()));
+            self.label.set_text(&tr!(
+                "{pane}: Connecting to {name}…",
+                pane = self.pane.label(),
+                name
+            ));
             self.label.set_tooltip_text(Some(&request.uri));
         }
     }

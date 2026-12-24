@@ -1,3 +1,4 @@
+use dualpane_core::tr;
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::Path;
@@ -32,17 +33,17 @@ pub fn run_pdf_tool(
     cancel: &CancelToken,
 ) -> Result<Vec<VPath>, String> {
     if sources.is_empty() {
-        return Err("Select at least one PDF".to_owned());
+        return Err(tr("Select at least one PDF").to_owned());
     }
     if options.tool == PdfTool::Merge {
         if sources.len() < 2 {
-            return Err("Select at least two PDFs to merge".to_owned());
+            return Err(tr("Select at least two PDFs to merge").to_owned());
         }
         let mut documents = Vec::with_capacity(sources.len());
         for source in sources {
             documents.push(load_document(vfs, source, None, cancel)?);
         }
-        let output = unique_pdf_path(vfs, destination, "Merged.pdf");
+        let output = unique_pdf_path(vfs, destination, tr("Merged.pdf"));
         save_document(vfs, merge_documents(documents)?, &output)?;
         return Ok(vec![output]);
     }
@@ -51,17 +52,17 @@ pub fn run_pdf_tool(
     for source in sources {
         cancel
             .check()
-            .map_err(|_| "PDF operation cancelled".to_owned())?;
+            .map_err(|_| tr("PDF operation cancelled").to_owned())?;
         let stem = source
             .file_name()
             .and_then(|name| Path::new(name).file_stem())
             .and_then(|name| name.to_str())
-            .unwrap_or("Document");
+            .unwrap_or(tr("Document"));
         match options.tool {
             PdfTool::Compress => {
                 let mut document = load_document(vfs, source, None, cancel)?;
                 document.compress();
-                let output = unique_pdf_path(vfs, destination, &format!("{stem} compressed.pdf"));
+                let output = unique_pdf_path(vfs, destination, &tr!("{stem} compressed.pdf", stem));
                 save_document(vfs, document, &output)?;
                 outputs.push(output);
             }
@@ -73,7 +74,7 @@ pub fn run_pdf_tool(
                     false,
                 )?;
                 keep_pages(&mut document, &pages);
-                let output = unique_pdf_path(vfs, destination, &format!("{stem} extracted.pdf"));
+                let output = unique_pdf_path(vfs, destination, &tr!("{stem} extracted.pdf", stem));
                 save_document(vfs, document, &output)?;
                 outputs.push(output);
             }
@@ -83,7 +84,7 @@ pub fn run_pdf_tool(
                 for page in 1..=count {
                     cancel
                         .check()
-                        .map_err(|_| "PDF operation cancelled".to_owned())?;
+                        .map_err(|_| tr("PDF operation cancelled").to_owned())?;
                     let mut page_document = load_document(vfs, source, None, cancel)?;
                     keep_pages(&mut page_document, &[page]);
                     let output =
@@ -97,13 +98,13 @@ pub fn run_pdf_tool(
                 let count = u32::try_from(document.get_pages().len()).unwrap_or(u32::MAX);
                 let pages = parse_page_ranges(&options.page_ranges, count, true)?;
                 rotate_pages(&mut document, &pages, options.rotation)?;
-                let output = unique_pdf_path(vfs, destination, &format!("{stem} rotated.pdf"));
+                let output = unique_pdf_path(vfs, destination, &tr!("{stem} rotated.pdf", stem));
                 save_document(vfs, document, &output)?;
                 outputs.push(output);
             }
             PdfTool::Unlock => {
                 let document = load_document(vfs, source, Some(&options.password), cancel)?;
-                let output = unique_pdf_path(vfs, destination, &format!("{stem} unlocked.pdf"));
+                let output = unique_pdf_path(vfs, destination, &tr!("{stem} unlocked.pdf", stem));
                 save_document(vfs, document, &output)?;
                 outputs.push(output);
             }
@@ -123,19 +124,19 @@ fn load_document(
     let mut bytes = Vec::new();
     reader
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("Could not read {path}: {error}"))?;
+        .map_err(|error| tr!("Could not read {path}: {error}", path, error))?;
     cancel
         .check()
-        .map_err(|_| "PDF operation cancelled".to_owned())?;
+        .map_err(|_| tr("PDF operation cancelled").to_owned())?;
     let mut document = Document::load_mem(&bytes)
-        .map_err(|error| format!("Could not parse PDF {path}: {error}"))?;
+        .map_err(|error| tr!("Could not parse PDF {path}: {error}", path, error))?;
     if document.is_encrypted() {
         let Some(password) = password else {
-            return Err(format!("{path} is encrypted; unlock it first"));
+            return Err(tr!("{path} is encrypted; unlock it first", path));
         };
         document
             .decrypt(password)
-            .map_err(|error| format!("Could not unlock {path}: {error}"))?;
+            .map_err(|error| tr!("Could not unlock {path}: {error}", path, error))?;
     }
     Ok(document)
 }
@@ -145,10 +146,10 @@ fn save_document(vfs: &dyn Vfs, mut document: Document, output: &VPath) -> Resul
     document.renumber_objects();
     let mut writer = vfs
         .create_write(output, SizeHint::Unknown)
-        .map_err(|error| format!("Could not create {output}: {error}"))?;
+        .map_err(|error| tr!("Could not create {output}: {error}", output, error))?;
     document
         .save_to(&mut writer)
-        .map_err(|error| format!("Could not save {output}: {error}"))?;
+        .map_err(|error| tr!("Could not save {output}: {error}", output, error))?;
     Ok(())
 }
 
@@ -165,7 +166,7 @@ fn merge_documents(documents: Vec<Document>) -> Result<Document, String> {
                 page_id,
                 document
                     .get_object(page_id)
-                    .map_err(|error| format!("Could not read PDF page: {error}"))?
+                    .map_err(|error| tr!("Could not read PDF page: {error}", error))?
                     .to_owned(),
             ));
         }
@@ -196,8 +197,8 @@ fn merge_documents(documents: Vec<Document>) -> Result<Document, String> {
             }
         }
     }
-    let (pages_id, pages_object) = page_tree.ok_or("PDF page tree is missing")?;
-    let (catalog_id, catalog_object) = catalog.ok_or("PDF catalog is missing")?;
+    let (pages_id, pages_object) = page_tree.ok_or(tr("PDF page tree is missing"))?;
+    let (catalog_id, catalog_object) = catalog.ok_or(tr("PDF catalog is missing"))?;
     for (id, object) in &pages {
         if let Ok(dictionary) = object.as_dict() {
             let mut dictionary = dictionary.clone();
@@ -248,7 +249,7 @@ fn keep_pages(document: &mut Document, selected_pages: &[u32]) {
 fn rotate_pages(document: &mut Document, pages: &[u32], rotation: i64) -> Result<(), String> {
     let rotation = match rotation.rem_euclid(360) {
         value @ (90 | 180 | 270) => value,
-        _ => return Err("Rotation must be 90, 180, or 270 degrees".to_owned()),
+        _ => return Err(tr("Rotation must be 90, 180, or 270 degrees").to_owned()),
     };
     let page_map = document.get_pages();
     for page in pages {
@@ -258,7 +259,7 @@ fn rotate_pages(document: &mut Document, pages: &[u32], rotation: i64) -> Result
         let dictionary = document
             .get_object_mut(*id)
             .and_then(Object::as_dict_mut)
-            .map_err(|error| format!("Could not rotate page {page}: {error}"))?;
+            .map_err(|error| tr!("Could not rotate page {page}: {error}", page, error))?;
         let current = dictionary
             .get(b"Rotate")
             .and_then(Object::as_i64)
@@ -278,7 +279,7 @@ fn parse_page_ranges(
         return Ok((1..=page_count).collect());
     }
     if input.is_empty() {
-        return Err("Enter pages such as 1-3,5".to_owned());
+        return Err(tr("Enter pages such as 1-3,5").to_owned());
     }
     let mut pages = Vec::new();
     let mut seen = HashSet::new();
@@ -291,8 +292,10 @@ fn parse_page_ranges(
         let start = parse_page(start)?;
         let end = parse_page(end)?;
         if start > end || end > page_count {
-            return Err(format!(
-                "Page range {token} is outside this {page_count}-page PDF"
+            return Err(tr!(
+                "Page range {token} is outside this {page_count}-page PDF",
+                token,
+                page_count
             ));
         }
         for page in start..=end {
@@ -310,7 +313,7 @@ fn parse_page(value: &str) -> Result<u32, String> {
         .parse::<u32>()
         .ok()
         .filter(|value| *value > 0)
-        .ok_or_else(|| format!("Invalid PDF page number: {value}"))
+        .ok_or_else(|| tr!("Invalid PDF page number: {value}", value))
 }
 
 fn unique_pdf_path(vfs: &dyn Vfs, directory: &VPath, name: &str) -> VPath {
@@ -322,14 +325,14 @@ fn unique_pdf_path(vfs: &dyn Vfs, directory: &VPath, name: &str) -> VPath {
     let stem = path
         .file_stem()
         .and_then(|value| value.to_str())
-        .unwrap_or("Document");
+        .unwrap_or(tr("Document"));
     for index in 2..10_000 {
-        let candidate = directory.join_name(format!("{stem} {index}.pdf").as_ref());
+        let candidate = directory.join_name(tr!("{stem} {index}.pdf", stem, index).as_ref());
         if vfs.stat(&candidate, false).is_err() {
             return candidate;
         }
     }
-    directory.join_name(format!("{stem} copy.pdf").as_ref())
+    directory.join_name(tr!("{stem} copy.pdf", stem).as_ref())
 }
 
 #[cfg(test)]

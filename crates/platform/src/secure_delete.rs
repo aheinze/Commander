@@ -1,5 +1,6 @@
 //! Best-effort file overwriting. This cannot erase snapshots, backups, or remapped blocks.
 
+use dualpane_core::tr;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -48,7 +49,9 @@ pub fn review_secure_delete(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (paths, checkpoint);
-        Err(io::Error::other("Secure delete is only supported on Linux"))
+        Err(io::Error::other(tr(
+            "Secure delete is only supported on Linux",
+        )))
     }
 }
 
@@ -64,7 +67,9 @@ pub fn secure_delete(
     #[cfg(not(target_os = "linux"))]
     {
         let _ = (plan, checkpoint, progress);
-        Err(io::Error::other("Secure delete is only supported on Linux"))
+        Err(io::Error::other(tr(
+            "Secure delete is only supported on Linux",
+        )))
     }
 }
 
@@ -94,14 +99,14 @@ mod linux {
     impl Snapshot {
         fn read(metadata: &Metadata) -> io::Result<Self> {
             if !metadata.is_file() {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Select regular files; folders, links, and devices are not supported",
-                ));
+                )));
             }
             if metadata.nlink() != 1 {
-                return Err(io::Error::other(
+                return Err(io::Error::other(tr(
                     "Files with hard links cannot be securely deleted",
-                ));
+                )));
             }
             Ok(Self {
                 device: metadata.dev(),
@@ -125,13 +130,13 @@ mod linux {
     // an ancestor symlink, may redirect this destructive operation.
     fn parent(path: &Path) -> io::Result<(File, OsString)> {
         if !path.is_absolute() {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "Secure delete requires an absolute local file path",
-            ));
+            )));
         }
         let mut parts: Vec<_> = path.components().collect();
         let Some(Component::Normal(name)) = parts.pop() else {
-            return Err(io::Error::other("Select a regular file"));
+            return Err(io::Error::other(tr("Select a regular file")));
         };
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         let mut directory = File::from(fs::open("/", flags, Mode::empty())?);
@@ -142,9 +147,9 @@ mod linux {
                     directory = File::from(fs::openat(&directory, name, flags, Mode::empty())?);
                 }
                 _ => {
-                    return Err(io::Error::other(
+                    return Err(io::Error::other(tr(
                         "Use a file path without parent-directory components",
-                    ));
+                    )));
                 }
             }
         }
@@ -179,9 +184,9 @@ mod linux {
                 | 0x858458f6
                 | 0x794c7630
         ) {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "This filesystem is not supported for secure delete",
-            ));
+            )));
         }
         Ok((directory, name, file))
     }
@@ -195,7 +200,9 @@ mod linux {
         checkpoint: &mut dyn FnMut() -> io::Result<()>,
     ) -> io::Result<SecureDeletePlan> {
         if paths.is_empty() {
-            return Err(io::Error::other("Select local files to securely delete"));
+            return Err(io::Error::other(tr(
+                "Select local files to securely delete",
+            )));
         }
         let mut files = Vec::new();
         let mut seen = HashSet::new();
@@ -207,7 +214,7 @@ mod linux {
             if seen.insert((snapshot.device, snapshot.inode)) {
                 bytes = bytes
                     .checked_add(snapshot.size)
-                    .ok_or_else(|| io::Error::other("Selection is too large"))?;
+                    .ok_or_else(|| io::Error::other(tr("Selection is too large")))?;
                 files.push(ReviewedFile {
                     path: path.clone(),
                     snapshot,
@@ -220,9 +227,9 @@ mod linux {
     fn revalidate(target: &ReviewedFile) -> io::Result<(File, OsString, File)> {
         let opened = open(&target.path, true)?;
         if Snapshot::read(&opened.2.metadata()?)? != target.snapshot {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "File changed after review; select it again and review the new contents",
-            ));
+            )));
         }
         Ok(opened)
     }
@@ -329,14 +336,14 @@ mod linux {
                     if !claimed.matches(&target.snapshot)?
                         || !target.snapshot.same_file(&file.metadata()?)
                     {
-                        return Err(io::Error::other(
+                        return Err(io::Error::other(tr(
                             "File changed while preparing deletion; nothing was overwritten",
-                        ));
+                        )));
                     }
                     // Renaming changes ctime, but must not hide a content change.
                     let metadata = file.metadata()?;
                     if (metadata.mtime(), metadata.mtime_nsec()) != target.snapshot.modified {
-                        return Err(io::Error::other("File contents changed after review"));
+                        return Err(io::Error::other(tr("File contents changed after review")));
                     }
                     claimed.directory.sync_all()?;
                     claimed.parent.sync_all()?;
@@ -346,17 +353,17 @@ mod linux {
                         while remaining > 0 {
                             checkpoint()?;
                             if !target.snapshot.same_file(&file.metadata()?) {
-                                return Err(io::Error::other(
+                                return Err(io::Error::other(tr(
                                     "File size or link count changed during deletion",
-                                ));
+                                )));
                             }
                             let length = remaining.min(CHUNK as u64) as usize;
                             if verifying {
                                 file.read_exact(&mut buffer[..length])?;
                                 if buffer[..length].iter().any(|byte| *byte != 0) {
-                                    return Err(io::Error::other(
+                                    return Err(io::Error::other(tr(
                                         "Overwrite verification failed; file retained",
-                                    ));
+                                    )));
                                 }
                             } else {
                                 file.write_all(&zeros[..length])?;
@@ -376,9 +383,9 @@ mod linux {
                     if !claimed.matches(&target.snapshot)?
                         || !target.snapshot.same_file(&file.metadata()?)
                     {
-                        return Err(io::Error::other(
+                        return Err(io::Error::other(tr(
                             "File changed before removal; file retained",
-                        ));
+                        )));
                     }
                     fs::unlinkat(&claimed.directory, "contents", AtFlags::empty())?;
                     claimed.retained = false;

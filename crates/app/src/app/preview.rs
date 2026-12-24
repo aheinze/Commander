@@ -121,7 +121,7 @@ impl QuickLookWidgets {
         standalone: bool,
     ) -> Self {
         let dialog = adw::Dialog::builder()
-            .title("Quick Look")
+            .title(tr("Quick Look"))
             .content_width(980)
             .content_height(720)
             .presentation_mode(adw::DialogPresentationMode::Floating)
@@ -134,11 +134,11 @@ impl QuickLookWidgets {
         let heading = gtk::Box::new(gtk::Orientation::Vertical, 1);
         heading.add_css_class("quick-look-heading");
         heading.set_valign(gtk::Align::Center);
-        let title = gtk::Label::new(Some("Quick Look"));
+        let title = gtk::Label::new(Some(tr("Quick Look")));
         title.add_css_class("quick-look-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         title.set_max_width_chars(56);
-        let detail = gtk::Label::new(Some("Space to close · ←/→ to browse"));
+        let detail = gtk::Label::new(Some(tr("Space to close · ←/→ to browse")));
         detail.add_css_class("quick-look-detail");
         detail.set_ellipsize(gtk::pango::EllipsizeMode::End);
         heading.append(&title);
@@ -147,13 +147,13 @@ impl QuickLookWidgets {
         header.set_title_widget(Some(&heading));
 
         let generation = Rc::new(Cell::new(0));
-        let previous = icon_button("commander-chevron-left-symbolic", "Previous item (←)");
-        let next = icon_button("commander-chevron-right-symbolic", "Next item (→)");
+        let previous = icon_button("commander-chevron-left-symbolic", tr("Previous item (←)"));
+        let next = icon_button("commander-chevron-right-symbolic", tr("Next item (→)"));
         let position = gtk::Label::new(None);
         position.add_css_class("preview-position");
-        position.set_tooltip_text(Some("First or last item · Home / End"));
-        let edit_button = icon_button("commander-file-pen-line-symbolic", "Quick Edit");
-        let open_button = icon_button("commander-app-window-symbolic", "Open (Enter)");
+        position.set_tooltip_text(Some(tr("First or last item · Home / End")));
+        let edit_button = icon_button("commander-file-pen-line-symbolic", tr("Quick Edit"));
+        let open_button = icon_button("commander-app-window-symbolic", tr("Open (Enter)"));
         for button in [&previous, &next, &edit_button, &open_button] {
             button.add_css_class("flat");
             button.add_css_class("quick-look-action");
@@ -417,9 +417,12 @@ impl QuickLookWidgets {
         let current = index.filter(|&i| i < count && path.is_some());
         self.position.set_visible(current.is_some());
         if let Some(index) = current {
-            let suffix = if marked { " marked" } else { "" };
-            self.position
-                .set_label(&format!("{} of {count}{suffix}", index + 1));
+            let number = index + 1;
+            self.position.set_label(&if marked {
+                tr!("{number} of {count} marked", number, count)
+            } else {
+                tr!("{number} of {count}", number, count)
+            });
         }
         self.previous
             .set_sensitive(count > 1 && (marked || current.is_some_and(|i| i > 0)));
@@ -446,37 +449,40 @@ impl QuickLookWidgets {
                 .and_then(|path| path.file_name())
                 .map(display_name)
                 .as_deref()
-                .unwrap_or("Quick Look"),
+                .unwrap_or(tr("Quick Look")),
         );
         if state.loading {
-            self.detail.set_label("Loading preview…");
+            self.detail.set_label(tr("Loading preview…"));
             self.loading.show(&self.stack);
             return;
         }
         if let Some(error) = &state.error {
             self.feedback.error(error, true);
             self.detail
-                .set_label("Preview unavailable · Space or Esc to close");
+                .set_label(tr("Preview unavailable · Space or Esc to close"));
             self.stack.set_visible_child_name("status");
             return;
         }
         let Some(preview) = &state.content else {
             self.feedback.empty();
-            self.detail.set_label("Space or Esc to close");
+            self.detail.set_label(tr("Space or Esc to close"));
             self.stack.set_visible_child_name("status");
             return;
         };
         let size_label = format_size(preview.metadata.size, preview.metadata.kind);
         let shortcuts = if self.standalone || !self.navigation.is_visible() {
-            "Space to close"
+            tr("Space to close")
         } else {
-            "←/→ to browse · Space to close"
+            tr("←/→ to browse · Space to close")
         };
         match &preview.payload {
             PreviewPayload::Table(document) => {
                 self.table_view.render(document);
-                self.detail
-                    .set_label(&format!("{size_label} · Table · {shortcuts}"));
+                self.detail.set_label(&tr!(
+                    "{size_label} · Table · {shortcuts}",
+                    size_label,
+                    shortcuts
+                ));
                 self.stack.set_visible_child_name("table");
             }
             PreviewPayload::Markdown {
@@ -485,9 +491,11 @@ impl QuickLookWidgets {
             } => {
                 self.markdown_view
                     .render(document, &preview.path, *truncated);
-                self.detail.set_label(&format!(
-                    "{size_label} · Markdown{} · {shortcuts}",
-                    if *truncated { " · truncated" } else { "" }
+                self.detail.set_label(&tr!(
+                    "{size_label} · Markdown{truncated} · {shortcuts}",
+                    size_label,
+                    truncated = if *truncated { tr(" · truncated") } else { "" },
+                    shortcuts
                 ));
                 self.stack.set_visible_child_name("markdown");
             }
@@ -498,9 +506,9 @@ impl QuickLookWidgets {
                     preview.path.file_name().unwrap_or_default(),
                 );
                 let kind = if self.standalone {
-                    "Folder"
+                    tr("Folder")
                 } else {
-                    "Folder · Enter to open"
+                    tr("Folder · Enter to open")
                 };
                 self.detail.set_label(&format!("{kind} · {shortcuts}"));
                 self.stack.set_visible_child_name("icon");
@@ -513,7 +521,7 @@ impl QuickLookWidgets {
                 let (Ok(width), Ok(height)) = (i32::try_from(*width), i32::try_from(*height))
                 else {
                     self.feedback
-                        .error("Image dimensions are too large to preview.", false);
+                        .error(tr("Image dimensions are too large to preview."), false);
                     self.stack.set_visible_child_name("status");
                     return;
                 };
@@ -532,10 +540,11 @@ impl QuickLookWidgets {
             }
             PreviewPayload::Pdf(document) => {
                 self.pdf_view.render(document);
-                self.detail.set_label(&format!(
-                    "{size_label} · PDF · {} page{} · Ctrl+L to go to a page",
-                    document.pages.len(),
-                    plural(document.pages.len())
+                self.detail.set_label(&tr_n!(
+                    count = document.pages.len(),
+                    "{size_label} · PDF · {count} page · Ctrl+L to go to a page",
+                    "{size_label} · PDF · {count} pages · Ctrl+L to go to a page",
+                    size_label
                 ));
                 self.stack.set_visible_child_name("pdf");
             }
@@ -548,7 +557,7 @@ impl QuickLookWidgets {
                 text::render(&self.text_view, content, highlights);
                 self.detail.set_label(&format!(
                     "{size_label} · {language}{} · {shortcuts}",
-                    if *truncated { " · truncated" } else { "" }
+                    if *truncated { tr(" · truncated") } else { "" }
                 ));
                 self.stack.set_visible_child_name("text");
             }
@@ -559,8 +568,10 @@ impl QuickLookWidgets {
                 } else {
                     self.audio_visualizer.deactivate();
                 }
-                self.detail.set_label(&format!(
-                    "{size_label} · {kind} · Space to play/pause · Esc to close"
+                self.detail.set_label(&tr!(
+                    "{size_label} · {kind} · Space to play/pause · Esc to close",
+                    size_label,
+                    kind = tr(kind)
                 ));
                 self.stack.set_visible_child_name("media");
             }
@@ -658,15 +669,15 @@ impl PreviewWidgets {
         tab_bar.add_css_class("inspector-tabs");
         tab_bar.set_halign(gtk::Align::Fill);
         tab_bar.set_hexpand(true);
-        let tab_title = gtk::Label::new(Some("Inspector"));
+        let tab_title = gtk::Label::new(Some(tr("Inspector")));
         tab_title.set_xalign(0.0);
         tab_title.set_hexpand(true);
         tab_title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         tab_title.add_css_class("inspector-tabs-title");
         tab_bar.append(&tab_title);
-        let info_tab = view_toggle_button("commander-info-symbolic", "Info");
-        let work_tab = view_toggle_button("commander-refresh-cw-symbolic", "Current work");
-        let log_tab = view_toggle_button("commander-file-symbolic", "Activity log");
+        let info_tab = view_toggle_button("commander-info-symbolic", tr("Info"));
+        let work_tab = view_toggle_button("commander-refresh-cw-symbolic", tr("Current work"));
+        let log_tab = view_toggle_button("commander-file-symbolic", tr("Activity log"));
         work_tab.set_group(Some(&info_tab));
         log_tab.set_group(Some(&info_tab));
         for (button, page) in [
@@ -685,7 +696,7 @@ impl PreviewWidgets {
         let float_toggle = gtk::Button::from_icon_name("commander-panel-right-symbolic");
         float_toggle.add_css_class("flat");
         float_toggle.add_css_class("inspector-tab");
-        float_toggle.set_tooltip_text(Some("Dock inspector side-by-side"));
+        float_toggle.set_tooltip_text(Some(tr("Dock inspector side-by-side")));
         {
             let input = sender.input_sender().clone();
             float_toggle.connect_clicked(move |_| {
@@ -696,7 +707,7 @@ impl PreviewWidgets {
         let close_button = gtk::Button::from_icon_name("commander-x-symbolic");
         close_button.add_css_class("flat");
         close_button.add_css_class("inspector-tab");
-        close_button.set_tooltip_text(Some("Hide inspector (Ctrl+I)"));
+        close_button.set_tooltip_text(Some(tr("Hide inspector (Ctrl+I)")));
         {
             let input = sender.input_sender().clone();
             close_button.connect_clicked(move |_| {
@@ -759,9 +770,9 @@ impl PreviewWidgets {
         empty.add_css_class("inspector-selection-empty");
         let empty_icon = gtk::Image::from_icon_name("commander-file-symbolic");
         empty_icon.set_pixel_size(42);
-        let empty_title = gtk::Label::new(Some("Nothing selected"));
+        let empty_title = gtk::Label::new(Some(tr("Nothing selected")));
         empty_title.add_css_class("inspector-empty-title");
-        let empty_copy = gtk::Label::new(Some("Select a file or folder to inspect"));
+        let empty_copy = gtk::Label::new(Some(tr("Select a file or folder to inspect")));
         empty_copy.add_css_class("inspector-empty-copy");
         empty.append(&empty_icon);
         empty.append(&empty_title);
@@ -772,10 +783,10 @@ impl PreviewWidgets {
 
         let identity = gtk::Box::new(gtk::Orientation::Vertical, 3);
         identity.add_css_class("file-identity");
-        let name = gtk::Label::new(Some("Home"));
+        let name = gtk::Label::new(Some(tr("Home")));
         name.add_css_class("preview-name");
         name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        let meta = gtk::Label::new(Some("Folder"));
+        let meta = gtk::Label::new(Some(tr("Folder")));
         meta.add_css_class("preview-meta");
         meta.set_wrap(true);
         meta.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -802,9 +813,9 @@ impl PreviewWidgets {
         marked_kinds.add_css_class("inspector-key");
         info_box.append(&marked);
 
-        let (details_section, details) = inspector_section("Content", true);
-        let (detail_type_row, detail_type_value) = inspector_row("Kind");
-        let (detail_dimensions_row, detail_dimensions_value) = inspector_row("Dimensions");
+        let (details_section, details) = inspector_section(tr("Content"), true);
+        let (detail_type_row, detail_type_value) = inspector_row(tr("Kind"));
+        let (detail_dimensions_row, detail_dimensions_value) = inspector_row(tr("Dimensions"));
         let detail_caption = detail_dimensions_row
             .first_child()
             .and_downcast::<gtk::Label>()
@@ -813,20 +824,20 @@ impl PreviewWidgets {
         details.append(&detail_dimensions_row);
         details_section.set_visible(false);
 
-        let (general_section, general) = inspector_section("General", true);
-        let (path_row, path_value) = inspector_row("Location");
+        let (general_section, general) = inspector_section(tr("General"), true);
+        let (path_row, path_value) = inspector_row(tr("Location"));
         path_row.add_css_class("inspector-path-row");
         path_row.set_orientation(gtk::Orientation::Vertical);
         path_row.set_spacing(4);
         path_value.set_xalign(0.0);
         path_value.set_selectable(true);
-        let (size_row, size_value) = inspector_row("Size");
-        let (modified_row, modified_value) = inspector_row("Modified");
-        let (created_row, created_value) = inspector_row("Created");
-        let (accessed_row, accessed_value) = inspector_row("Accessed");
-        let (extension_row, extension_value) = inspector_row("Extension");
-        let (hidden_row, hidden_value) = inspector_row("Hidden");
-        let (read_only_row, read_only_value) = inspector_row("Read only");
+        let (size_row, size_value) = inspector_row(tr("Size"));
+        let (modified_row, modified_value) = inspector_row(tr("Modified"));
+        let (created_row, created_value) = inspector_row(tr("Created"));
+        let (accessed_row, accessed_value) = inspector_row(tr("Accessed"));
+        let (extension_row, extension_value) = inspector_row(tr("Extension"));
+        let (hidden_row, hidden_value) = inspector_row(tr("Hidden"));
+        let (read_only_row, read_only_value) = inspector_row(tr("Read only"));
         for row in [
             &path_row,
             &size_row,
@@ -842,13 +853,14 @@ impl PreviewWidgets {
         info_box.append(&general_section);
         info_box.append(&details_section);
 
-        let (permissions_section, permissions) = inspector_section("Permissions", false);
-        let (permission_owner_row, permission_owner_value) = inspector_row("Owner");
-        let (permission_group_row, permission_group_value) = inspector_row("Group");
-        let (permission_others_row, permission_others_value) = inspector_row("Others");
-        let (permission_mode_row, permission_mode_value) = inspector_row("Mode");
-        let (permission_octal_row, permission_octal_value) = inspector_row("Octal");
-        let (permission_identity_row, permission_identity_value) = inspector_row("Owner / group");
+        let (permissions_section, permissions) = inspector_section(tr("Permissions"), false);
+        let (permission_owner_row, permission_owner_value) = inspector_row(tr("Owner"));
+        let (permission_group_row, permission_group_value) = inspector_row(tr("Group"));
+        let (permission_others_row, permission_others_value) = inspector_row(tr("Others"));
+        let (permission_mode_row, permission_mode_value) = inspector_row(tr("Mode"));
+        let (permission_octal_row, permission_octal_value) = inspector_row(tr("Octal"));
+        let (permission_identity_row, permission_identity_value) =
+            inspector_row(tr("Owner / group"));
         for value in [
             &permission_owner_value,
             &permission_group_value,
@@ -868,7 +880,7 @@ impl PreviewWidgets {
         ] {
             permissions.append(row);
         }
-        let permission_edit = gtk::Button::with_label("Edit Permissions…");
+        let permission_edit = gtk::Button::with_label(tr("Edit Permissions…"));
         permission_edit.add_css_class("permission-edit-button");
         permission_edit.set_halign(gtk::Align::Start);
         actions::connect(
@@ -880,7 +892,7 @@ impl PreviewWidgets {
         permissions.append(&permission_edit);
         info_box.append(&permissions_section);
 
-        let (git_section, git) = inspector_section("Git", false);
+        let (git_section, git) = inspector_section(tr("Git"), false);
         let git_header = git_section
             .label_widget()
             .and_downcast::<gtk::Box>()
@@ -890,14 +902,14 @@ impl PreviewWidgets {
         git_state_pill.add_css_class("git-pill");
         git_state_pill.set_valign(gtk::Align::Center);
         git_header.append(&git_state_pill);
-        let (git_branch_row, git_branch_value) = inspector_row("Branch");
-        let (git_upstream_row, git_upstream_value) = inspector_row("Upstream");
-        let (git_item_row, git_item_value) = inspector_row("This item");
-        let (git_tree_row, git_tree_value) = inspector_row("Working tree");
+        let (git_branch_row, git_branch_value) = inspector_row(tr("Branch"));
+        let (git_upstream_row, git_upstream_value) = inspector_row(tr("Upstream"));
+        let (git_item_row, git_item_value) = inspector_row(tr("This item"));
+        let (git_tree_row, git_tree_value) = inspector_row(tr("Working tree"));
         let git_commit_row = gtk::Box::new(gtk::Orientation::Vertical, 2);
         git_commit_row.add_css_class("inspector-row");
         git_commit_row.add_css_class("git-commit-row");
-        let git_commit_key = gtk::Label::new(Some("Last commit"));
+        let git_commit_key = gtk::Label::new(Some(tr("Last commit")));
         git_commit_key.add_css_class("inspector-key");
         git_commit_key.set_xalign(0.0);
         let git_commit_subject = gtk::Label::new(None);
@@ -918,7 +930,7 @@ impl PreviewWidgets {
         git_commit_row.append(&git_commit_key);
         git_commit_row.append(&git_commit_subject);
         git_commit_row.append(&git_commit_line);
-        let (git_root_row, git_root_value) = inspector_row("Repository");
+        let (git_root_row, git_root_value) = inspector_row(tr("Repository"));
         for row in [
             &git_branch_row,
             &git_upstream_row,
@@ -943,7 +955,7 @@ impl PreviewWidgets {
         work_box.add_css_class("inspector-page");
         let work_empty = inspector_panel_empty(
             "commander-refresh-cw-symbolic",
-            "No file operations are running.",
+            tr("No file operations are running."),
         );
         work_box.append(&work_empty);
         let work_list = job_view::JobListWidgets::new(sender.input_sender());
@@ -960,14 +972,14 @@ impl PreviewWidgets {
         let log_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         log_box.add_css_class("inspector-page");
         let log_header = inspector_page_actions();
-        let log_clear = gtk::Button::with_label("Clear");
+        let log_clear = gtk::Button::with_label(tr("Clear"));
         log_clear.add_css_class("inspector-section-action");
         log_clear.set_valign(gtk::Align::Center);
         connect_button(&log_clear, sender, || AppMsg::ClearOperationLog);
         log_header.append(&log_clear);
         log_box.append(&log_header);
         let log_empty =
-            inspector_panel_empty("commander-file-symbolic", "No operation log entries.");
+            inspector_panel_empty("commander-file-symbolic", tr("No operation log entries."));
         log_box.append(&log_empty);
         let log_list = gtk::Box::new(gtk::Orientation::Vertical, 8);
         log_list.add_css_class("inspector-log-list");
@@ -1064,9 +1076,9 @@ impl PreviewWidgets {
         self.tab_title.set_label(model.inspector_page.title());
         self.float_toggle
             .set_tooltip_text(Some(if model.preview_floating {
-                "Dock inspector side-by-side"
+                tr("Dock inspector side-by-side")
             } else {
-                "Float inspector over file panes"
+                tr("Float inspector over file panes")
             }));
         self.float_toggle.set_icon_name(if model.preview_floating {
             "commander-panel-right-symbolic"
@@ -1111,9 +1123,9 @@ impl PreviewWidgets {
             if let Some(path) = &state.path {
                 self.set_name(&model.archive_mounts.display(path));
                 self.meta.set_label(if state.loading {
-                    "Loading preview…"
+                    tr("Loading preview…")
                 } else {
-                    "Preview unavailable"
+                    tr("Preview unavailable")
                 });
             }
         }
@@ -1135,30 +1147,26 @@ impl PreviewWidgets {
         if !show {
             return;
         }
-        let label = if pane.selection.is_marked() {
-            "marked"
-        } else {
-            "selected"
-        };
-        self.marked_total.set_label(&format!(
-            "{count} {label} · {}",
-            pane.selection_size_label()
+        self.marked_total.set_label(&selection_summary(
+            pane.selection.is_marked(),
+            count,
+            &pane.selection_size_label(),
         ));
         let mut kinds = Vec::new();
         if let Some(total) = &pane.selection_size.result {
             let folders = total.folders.len();
             if total.files > 0 {
-                kinds.push(format!("{} file{}", total.files, plural(total.files)));
+                kinds.push(tr_n!(count = total.files, "{count} file", "{count} files"));
             }
             if folders > 0 {
-                kinds.push(format!("{folders} folder{}", plural(folders)));
+                kinds.push(tr_n!(count = folders, "{count} folder", "{count} folders"));
             }
             let other = count.saturating_sub(total.files + folders);
             if other > 0 {
-                kinds.push(format!("{other} other"));
+                kinds.push(tr!("{other} other", other));
             }
             if total.skipped > 0 {
-                kinds.push(format!("{} skipped", total.skipped));
+                kinds.push(tr!("{skipped} skipped", skipped = total.skipped));
             }
         }
         self.marked_kinds.set_visible(!kinds.is_empty());
@@ -1179,9 +1187,9 @@ impl PreviewWidgets {
         }
         if model.pane(model.active_pane).selection.is_marked() {
             type_label.push_str(if model.preview_state.in_selection {
-                " · Marked"
+                tr(" · Marked")
             } else {
-                " · Not marked"
+                tr(" · Not marked")
             });
         }
         self.meta.set_label(&type_label);
@@ -1196,19 +1204,19 @@ impl PreviewWidgets {
             &preview
                 .metadata
                 .modified
-                .map_or_else(|| "—".to_owned(), |value| format_timestamp(value.seconds)),
+                .map_or_else(|| "—".to_owned(), |value| format_moment(value.seconds)),
         );
         self.created_value.set_label(
             &preview
                 .metadata
                 .created
-                .map_or_else(|| "—".to_owned(), |value| format_timestamp(value.seconds)),
+                .map_or_else(|| "—".to_owned(), |value| format_moment(value.seconds)),
         );
         self.accessed_value.set_label(
             &preview
                 .metadata
                 .accessed
-                .map_or_else(|| "—".to_owned(), |value| format_timestamp(value.seconds)),
+                .map_or_else(|| "—".to_owned(), |value| format_moment(value.seconds)),
         );
         self.extension_value.set_label(
             preview
@@ -1232,9 +1240,9 @@ impl PreviewWidgets {
             preview.metadata.mode.is_some_and(|mode| mode & 0o222 == 0)
         };
         self.hidden_value
-            .set_label(if hidden { "Yes" } else { "No" });
+            .set_label(if hidden { tr("Yes") } else { tr("No") });
         self.read_only_value
-            .set_label(if read_only { "Yes" } else { "No" });
+            .set_label(if read_only { tr("Yes") } else { tr("No") });
         if let Some(mode) = preview.metadata.mode {
             self.permissions_section.set_visible(true);
             self.permission_owner_value
@@ -1270,52 +1278,60 @@ impl PreviewWidgets {
     pub(super) fn render_preview_details(&self, preview: &Preview) {
         let details = match &preview.payload {
             PreviewPayload::Table(document) => Some((
-                format!("{} spreadsheet", document.format),
+                tr!("{format} spreadsheet", format = document.format),
                 if document.sheets.len() == 1 {
                     let sheet = &document.sheets[0];
-                    format!("{} rows × {} columns", sheet.rows.len(), sheet.columns)
+                    tr!(
+                        "{count} rows × {columns} columns",
+                        count = sheet.rows.len(),
+                        columns = sheet.columns
+                    )
                 } else {
-                    format!("{} worksheets", document.sheets.len())
+                    tr_n!(
+                        count = document.sheets.len(),
+                        "{count} worksheet",
+                        "{count} worksheets"
+                    )
                 },
             )),
             PreviewPayload::Markdown { truncated, .. } => Some((
-                "Markdown document".to_owned(),
+                tr("Markdown document").to_owned(),
                 if *truncated {
-                    "Preview truncated"
+                    tr("Preview truncated")
                 } else {
-                    "Formatted preview"
+                    tr("Formatted preview")
                 }
                 .to_owned(),
             )),
             PreviewPayload::Image { width, height, .. } => {
-                Some(("Image".to_owned(), format!("{width} × {height}")))
+                Some((tr("Image").to_owned(), format!("{width} × {height}")))
             }
             PreviewPayload::Pdf(document) => Some((
-                "PDF document".to_owned(),
-                format!(
-                    "{} page{}",
-                    document.pages.len(),
-                    plural(document.pages.len())
+                tr("PDF document").to_owned(),
+                tr_n!(
+                    count = document.pages.len(),
+                    "{count} page",
+                    "{count} pages"
                 ),
             )),
             PreviewPayload::Text { truncated, .. } => Some((
                 preview_type_label(preview),
                 if *truncated {
-                    "Preview truncated".to_owned()
+                    tr("Preview truncated").to_owned()
                 } else {
-                    "Complete preview".to_owned()
+                    tr("Complete preview").to_owned()
                 },
             )),
             PreviewPayload::Media { kind, .. } => {
-                Some(((*kind).to_owned(), "Native media controls".to_owned()))
+                Some((tr(kind).to_owned(), tr("Native media controls").to_owned()))
             }
             _ => None,
         };
         self.detail_caption.set_label(match &preview.payload {
-            PreviewPayload::Image { .. } => "Dimensions",
-            PreviewPayload::Pdf(_) => "Length",
-            PreviewPayload::Table(_) => "Contents",
-            _ => "Preview",
+            PreviewPayload::Image { .. } => tr("Dimensions"),
+            PreviewPayload::Pdf(_) => tr("Length"),
+            PreviewPayload::Table(_) => tr("Contents"),
+            _ => tr("Preview"),
         });
         self.details_section.set_visible(details.is_some());
         if let Some((kind, detail)) = details {
@@ -1326,12 +1342,12 @@ impl PreviewWidgets {
 
     fn render_git(&self, info: &GitInfo) {
         let (pill_text, pill_class) = match info.item_state {
-            GitItemState::Clean => ("Clean", "git-pill-clean"),
-            GitItemState::Modified => ("Modified", "git-pill-modified"),
-            GitItemState::Staged => ("Staged", "git-pill-staged"),
-            GitItemState::Untracked => ("Untracked", "git-pill-untracked"),
-            GitItemState::Ignored => ("Ignored", "git-pill-ignored"),
-            GitItemState::Conflict => ("Conflict", "git-pill-conflict"),
+            GitItemState::Clean => (tr("Clean"), "git-pill-clean"),
+            GitItemState::Modified => (tr("Modified"), "git-pill-modified"),
+            GitItemState::Staged => (tr("Staged"), "git-pill-staged"),
+            GitItemState::Untracked => (tr("Untracked"), "git-pill-untracked"),
+            GitItemState::Ignored => (tr("Ignored"), "git-pill-ignored"),
+            GitItemState::Conflict => (tr("Conflict"), "git-pill-conflict"),
         };
         self.git_state_pill.set_label(pill_text);
         for class in [
@@ -1348,15 +1364,15 @@ impl PreviewWidgets {
         self.git_branch_value.set_label(&info.branch);
         self.git_branch_value.set_tooltip_text(Some(&info.branch));
         let upstream = match (&info.upstream, info.ahead, info.behind) {
-            (None, _, _) => "Not set".to_owned(),
-            (Some(_), 0, 0) => "Up to date".to_owned(),
+            (None, _, _) => tr("Not set").to_owned(),
+            (Some(_), 0, 0) => tr("Up to date").to_owned(),
             (Some(_), ahead, behind) => {
                 let mut parts = Vec::new();
                 if ahead > 0 {
-                    parts.push(format!("{ahead} ahead"));
+                    parts.push(tr!("{ahead} ahead", ahead));
                 }
                 if behind > 0 {
-                    parts.push(format!("{behind} behind"));
+                    parts.push(tr!("{behind} behind", behind));
                 }
                 parts.join(", ")
             }
@@ -1450,12 +1466,14 @@ impl PreviewWidgets {
                 height,
             } => {
                 let Ok(width_i32) = i32::try_from(*width) else {
-                    self.feedback.error("Image is too wide to preview", false);
+                    self.feedback
+                        .error(tr("Image is too wide to preview"), false);
                     self.content_stack.set_visible_child_name("status");
                     return;
                 };
                 let Ok(height_i32) = i32::try_from(*height) else {
-                    self.feedback.error("Image is too tall to preview", false);
+                    self.feedback
+                        .error(tr("Image is too tall to preview"), false);
                     self.content_stack.set_visible_child_name("status");
                     return;
                 };
@@ -1485,7 +1503,7 @@ impl PreviewWidgets {
                 self.text_view.set_tooltip_text(Some(&format!(
                     "{language}{}",
                     if *truncated {
-                        " · preview truncated"
+                        tr(" · preview truncated")
                     } else {
                         ""
                     }
@@ -1499,7 +1517,7 @@ impl PreviewWidgets {
                 } else {
                     self.audio_visualizer.deactivate();
                 }
-                self.video.set_tooltip_text(Some(kind));
+                self.video.set_tooltip_text(Some(tr(kind)));
                 self.content_stack.set_visible_child_name("media");
             }
             PreviewPayload::Unsupported => {
@@ -1538,7 +1556,7 @@ impl PreviewWidgets {
             let body = gtk::Box::new(gtk::Orientation::Vertical, 3);
             body.set_hexpand(true);
             let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let title = gtk::Label::new(Some(&entry.label));
+            let title = gtk::Label::new(Some(entry.topic.label()));
             title.set_xalign(0.0);
             title.set_hexpand(true);
             title.add_css_class("inspector-log-title");
@@ -1552,7 +1570,11 @@ impl PreviewWidgets {
             detail.set_wrap_mode(gtk::pango::WrapMode::WordChar);
             detail.set_selectable(true);
             detail.add_css_class("inspector-log-detail");
-            detail.set_tooltip_text(Some(&format!("Event {} · {}", entry.id, entry.detail)));
+            detail.set_tooltip_text(Some(&tr!(
+                "Event {id} · {detail}",
+                id = entry.id,
+                detail = entry.detail
+            )));
             body.append(&header);
             body.append(&detail);
             card.append(&dot);
@@ -1615,26 +1637,25 @@ fn item_size(model: &AppModel, preview: &Preview) -> String {
         &model.folder_measure
     };
     if measure.loading {
-        return "Calculating…".to_owned();
+        return tr("Calculating…").to_owned();
     }
     let Some(total) = measure
         .result
         .as_ref()
         .and_then(|r| r.folders.get(&preview.path))
     else {
-        return "Size unavailable".to_owned();
+        return tr("Size unavailable").to_owned();
     };
     if total.skipped > 0 && total.items == 0 {
-        return "Size unavailable".to_owned();
+        return tr("Size unavailable").to_owned();
     }
     let mut label = format!(
-        "{} · {} item{}",
+        "{} · {}",
         format_size(total.bytes, EntryKind::File),
-        total.items,
-        if total.items == 1 { "" } else { "s" }
+        tr_n!(count = total.items, "{count} item", "{count} items")
     );
     if total.skipped > 0 {
-        label.push_str(&format!(" · {} skipped", total.skipped));
+        label.push_str(&tr!(" · {skipped} skipped", skipped = total.skipped));
     }
     label
 }
@@ -1689,7 +1710,7 @@ pub(super) fn measure_folder_paths(
         while let Some(visit) = stack.pop() {
             cancel
                 .check()
-                .map_err(|_| "Folder size calculation cancelled".to_owned())?;
+                .map_err(|_| tr("Folder size calculation cancelled").to_owned())?;
             let path = match visit {
                 Visit::Entry(path) => path,
                 Visit::Finish(folder, start) => {
@@ -1741,7 +1762,7 @@ pub(super) fn measure_folder_paths(
             for entry in entries {
                 cancel
                     .check()
-                    .map_err(|_| "Folder size calculation cancelled".to_owned())?;
+                    .map_err(|_| tr("Folder size calculation cancelled").to_owned())?;
                 match entry {
                     Ok(entry) => {
                         let child = path.join_name(entry.name());
@@ -1784,9 +1805,9 @@ pub(super) fn git_info_for_path(path: &VPath) -> Option<GitInfo> {
         .filter(|branch| !branch.is_empty())
         .or_else(|| {
             git(&["rev-parse", "--short", "HEAD"])
-                .map(|hash| format!("Detached at {}", hash.trim()))
+                .map(|hash| tr!("Detached at {commit}", commit = hash.trim()))
         })
-        .unwrap_or_else(|| "No commits yet".to_owned());
+        .unwrap_or_else(|| tr("No commits yet").to_owned());
     let upstream = git(&["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
         .map(|name| name.trim().to_owned())
         .filter(|name| !name.is_empty());
@@ -1817,7 +1838,10 @@ pub(super) fn git_info_for_path(path: &VPath) -> Option<GitInfo> {
             .status()
             .is_ok_and(|status| status.success());
     let (item_state, item_summary) = if ignored {
-        (GitItemState::Ignored, "Ignored by .gitignore".to_owned())
+        (
+            GitItemState::Ignored,
+            tr("Ignored by .gitignore").to_owned(),
+        )
     } else if native.is_dir() {
         summarize_entries(&item_entries)
     } else {
@@ -1883,29 +1907,38 @@ fn is_conflict(code: &str) -> bool {
 /// Describes a single file from its porcelain status code.
 pub(super) fn describe_file(code: Option<&str>) -> (GitItemState, String) {
     let Some(code) = code else {
-        return (GitItemState::Clean, "Clean".to_owned());
+        return (GitItemState::Clean, tr("Clean").to_owned());
     };
     if is_conflict(code) {
-        return (GitItemState::Conflict, "Merge conflict".to_owned());
+        return (GitItemState::Conflict, tr("Merge conflict").to_owned());
     }
     let (index, worktree) = (&code[..1], &code[1..]);
     match (index, worktree) {
-        ("?", "?") => (GitItemState::Untracked, "Untracked".to_owned()),
-        ("!", "!") => (GitItemState::Ignored, "Ignored by .gitignore".to_owned()),
-        (_, "D") | ("D", _) => (GitItemState::Modified, "Deleted".to_owned()),
-        ("A", " ") => (GitItemState::Staged, "Added, staged".to_owned()),
+        ("?", "?") => (GitItemState::Untracked, tr("Untracked").to_owned()),
+        ("!", "!") => (
+            GitItemState::Ignored,
+            tr("Ignored by .gitignore").to_owned(),
+        ),
+        (_, "D") | ("D", _) => (GitItemState::Modified, tr("Deleted").to_owned()),
+        ("A", " ") => (GitItemState::Staged, tr("Added, staged").to_owned()),
         ("A", _) => (
             GitItemState::Modified,
-            "Added, with unstaged changes".to_owned(),
+            tr("Added, with unstaged changes").to_owned(),
         ),
-        ("R", " ") => (GitItemState::Staged, "Renamed, staged".to_owned()),
+        ("R", " ") => (GitItemState::Staged, tr("Renamed, staged").to_owned()),
         ("R", _) => (
             GitItemState::Modified,
-            "Renamed, with unstaged changes".to_owned(),
+            tr("Renamed, with unstaged changes").to_owned(),
         ),
-        (" ", _) => (GitItemState::Modified, "Modified, not staged".to_owned()),
-        (_, " ") => (GitItemState::Staged, "Modified, staged".to_owned()),
-        _ => (GitItemState::Modified, "Modified, partly staged".to_owned()),
+        (" ", _) => (
+            GitItemState::Modified,
+            tr("Modified, not staged").to_owned(),
+        ),
+        (_, " ") => (GitItemState::Staged, tr("Modified, staged").to_owned()),
+        _ => (
+            GitItemState::Modified,
+            tr("Modified, partly staged").to_owned(),
+        ),
     }
 }
 
@@ -1928,28 +1961,25 @@ pub(super) fn summarize_entries(entries: &[(String, String)]) -> (GitItemState, 
         }
     }
     let mut parts = Vec::new();
-    let plural = |count: usize, word: &str| format!("{count} {word}");
+
     if conflicts > 0 {
-        parts.push(plural(
-            conflicts,
-            if conflicts == 1 {
-                "conflict"
-            } else {
-                "conflicts"
-            },
+        parts.push(tr_n!(
+            count = conflicts,
+            "{count} conflict",
+            "{count} conflicts"
         ));
     }
     if staged > 0 {
-        parts.push(plural(staged, "staged"));
+        parts.push(tr!("{count} staged", count = staged));
     }
     if modified > 0 {
-        parts.push(plural(modified, "modified"));
+        parts.push(tr!("{count} modified", count = modified));
     }
     if untracked > 0 {
-        parts.push(plural(untracked, "untracked"));
+        parts.push(tr!("{count} untracked", count = untracked));
     }
     if parts.is_empty() {
-        return (GitItemState::Clean, "Clean".to_owned());
+        return (GitItemState::Clean, tr("Clean").to_owned());
     }
     let state = if conflicts > 0 {
         GitItemState::Conflict

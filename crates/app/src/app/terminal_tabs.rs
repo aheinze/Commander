@@ -54,11 +54,11 @@ impl TerminalTabs {
         scroll.add_css_class("terminal-tabs-scroll");
         let previous = icon_button(
             "commander-chevron-left-symbolic",
-            "Scroll terminal tabs left",
+            tr("Scroll terminal tabs left"),
         );
         let next = icon_button(
             "commander-chevron-right-symbolic",
-            "Scroll terminal tabs right",
+            tr("Scroll terminal tabs right"),
         );
         for (button, direction) in [(&previous, -1.0), (&next, 1.0)] {
             button.add_css_class("terminal-action");
@@ -148,21 +148,24 @@ impl TerminalTabs {
         actions.add_css_class("terminal-actions");
         let new = icon_button(
             "commander-plus-symbolic",
-            "New terminal in the active folder",
+            tr("New terminal in the active folder"),
         );
-        let hide = icon_button("commander-chevron-down-symbolic", "Hide terminal · Ctrl+`");
+        let hide = icon_button(
+            "commander-chevron-down-symbolic",
+            tr("Hide terminal · Ctrl+`"),
+        );
         let menu = gtk::MenuButton::builder()
             .icon_name("commander-ellipsis-symbolic")
-            .tooltip_text("Terminal options")
+            .tooltip_text(tr("Terminal options"))
             .valign(gtk::Align::Center)
             .build();
         menu.add_css_class("terminal-menu");
         let (popover, menu_actions) = context_menu::context_action_menu();
         popover.add_css_class("compact-context-menu");
-        let follow = gtk::CheckButton::with_label("Follow shell folder in active pane");
-        follow.set_tooltip_text(Some(
+        let follow = gtk::CheckButton::with_label(tr("Follow shell folder in active pane"));
+        follow.set_tooltip_text(Some(tr(
             "Keep the active file pane in sync with this local shell",
-        ));
+        )));
         let syncing = Rc::new(Cell::new(false));
         {
             let input = input.clone();
@@ -174,7 +177,7 @@ impl TerminalTabs {
             });
         }
         let insert = context_menu_item_button(
-            "Insert cd to active folder",
+            tr("Insert cd to active folder"),
             "commander-folder-symbolic",
             None,
         );
@@ -196,7 +199,7 @@ impl TerminalTabs {
         menu_actions.append(&insert);
         menu_actions.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let close_all =
-            context_menu_item_button("Close all terminals", "commander-x-symbolic", None);
+            context_menu_item_button(tr("Close all terminals"), "commander-x-symbolic", None);
         close_all.add_css_class("destructive-action");
         menu_actions.append(&close_all);
         menu.set_popover(Some(&popover));
@@ -225,7 +228,7 @@ impl TerminalTabs {
         }
         let find = icon_button(
             "commander-search-symbolic",
-            "Find in terminal · Ctrl+Shift+F",
+            tr("Find in terminal · Ctrl+Shift+F"),
         );
         find.add_css_class("terminal-action");
         find.add_css_class("flat");

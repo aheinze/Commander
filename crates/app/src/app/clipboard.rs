@@ -27,14 +27,14 @@ pub(super) fn provider(paths: &[VPath], cut: bool) -> Option<gdk::ContentProvide
 }
 
 fn parse(bytes: &[u8], gnome: bool) -> Result<(Vec<VPath>, bool), String> {
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| "The file clipboard contains invalid URI data")?;
+    let text = std::str::from_utf8(bytes)
+        .map_err(|_| tr("The file clipboard contains invalid URI data"))?;
     let mut lines = text.lines();
     let cut = if gnome {
         match lines.next() {
             Some("cut") => true,
             Some("copy") => false,
-            _ => return Err("The file clipboard has an invalid copy/cut marker".to_owned()),
+            _ => return Err(tr("The file clipboard has an invalid copy/cut marker").to_owned()),
         }
     } else {
         false
@@ -43,19 +43,21 @@ fn parse(bytes: &[u8], gnome: bool) -> Result<(Vec<VPath>, bool), String> {
     let mut seen = BTreeSet::new();
     for uri in lines.filter(|line| !line.is_empty() && !line.starts_with('#')) {
         if !uri.starts_with("file:") {
-            return Err("Connect the remote folder before pasting its files".to_owned());
+            return Err(tr("Connect the remote folder before pasting its files").to_owned());
         }
         let path = gio::File::for_uri(uri)
             .path()
             .filter(|path| path.is_absolute())
-            .ok_or("The clipboard contains a file address that is not available locally")?;
+            .ok_or(tr(
+                "The clipboard contains a file address that is not available locally",
+            ))?;
         let path = VPath::from(path);
         if seen.insert(path.clone()) {
             paths.push(path);
         }
     }
     if paths.is_empty() {
-        return Err("The clipboard does not contain files".to_owned());
+        return Err(tr("The clipboard does not contain files").to_owned());
     }
     Ok((paths, cut))
 }
@@ -75,7 +77,7 @@ async fn read_mime(clipboard: &gdk::Clipboard, mime: &str) -> Result<Vec<u8>, St
             break;
         }
         if bytes.len() + chunk.len() > MAX_CLIPBOARD_BYTES {
-            return Err("The file clipboard is too large (limit 64 MiB)".to_owned());
+            return Err(tr("The file clipboard is too large (limit 64 MiB)").to_owned());
         }
         bytes.extend_from_slice(&chunk);
     }
@@ -88,21 +90,21 @@ async fn read_files(clipboard: &gdk::Clipboard) -> Result<(Vec<VPath>, bool), St
         let bytes = read_mime(clipboard, GNOME).await?;
         return gio::spawn_blocking(move || parse(&bytes, true))
             .await
-            .map_err(|_| "Could not decode the file clipboard".to_owned())?;
+            .map_err(|_| tr("Could not decode the file clipboard").to_owned())?;
     }
     let mut result = if formats.contain_mime_type(URIS) {
         let bytes = read_mime(clipboard, URIS).await?;
         gio::spawn_blocking(move || parse(&bytes, false))
             .await
-            .map_err(|_| "Could not decode the file clipboard".to_owned())??
+            .map_err(|_| tr("Could not decode the file clipboard").to_owned())??
     } else {
         let value = clipboard
             .read_value_future(gdk::FileList::static_type(), glib::Priority::DEFAULT)
             .await
-            .map_err(|_| "The clipboard does not contain files")?;
+            .map_err(|_| tr("The clipboard does not contain files"))?;
         (
             pane_view::paths_from_file_list(&value)
-                .ok_or("Some clipboard files are unavailable locally")?,
+                .ok_or(tr("Some clipboard files are unavailable locally"))?,
             false,
         )
     };
@@ -113,6 +115,15 @@ async fn read_files(clipboard: &gdk::Clipboard) -> Result<(Vec<VPath>, bool), St
 }
 
 impl AppModel {
+    /// Something else was copied, here or in another application.
+    pub(super) fn on_clipboard_changed(&mut self) {
+        let ours = gdk::Display::default().and_then(|display| display.clipboard().content());
+        if !self.cut_files.is_empty() && (ours.is_none() || ours != self.clipboard_provider) {
+            self.cut_files.clear();
+            self.cut_revision = self.cut_revision.wrapping_add(1);
+        }
+    }
+
     pub(super) fn paste_file_clipboard(&mut self, sender: &ComponentSender<Self>) {
         let pane = self.active_pane;
         let destination = self.pane(pane).current_directory().clone();
@@ -142,11 +153,11 @@ impl AppModel {
             let mut result =
                 glib::future_with_timeout(Duration::from_secs(10), read_files(&clipboard))
                     .await
-                    .map_err(|_| "Reading the file clipboard timed out".to_owned())
+                    .map_err(|_| tr("Reading the file clipboard timed out").to_owned())
                     .and_then(|result| result);
             clipboard.disconnect(handler);
             if changed.get() {
-                result = Err("The clipboard changed while being read; paste again".to_owned());
+                result = Err(tr("The clipboard changed while being read; paste again").to_owned());
             }
             let _ = input.send(AppMsg::ClipboardFiles {
                 pane,

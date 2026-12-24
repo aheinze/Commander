@@ -80,9 +80,9 @@ pub(in crate::app) fn remote_button(name: &str, state: Connection) -> gtk::Butto
             spinner.set_spinning(true);
             status.append(&spinner);
             if matches!(state, Connection::Connecting) {
-                "Connecting…"
+                tr("Connecting…")
             } else {
-                "Disconnecting…"
+                tr("Disconnecting…")
             }
         }
         Connection::Connected | Connection::Disconnected => {
@@ -92,9 +92,9 @@ pub(in crate::app) fn remote_button(name: &str, state: Connection) -> gtk::Butto
             status.append(&dot);
             if matches!(state, Connection::Connected) {
                 dot.add_css_class("connected");
-                "Connected"
+                tr("Connected")
             } else {
-                "Disconnected"
+                tr("Disconnected")
             }
         }
     };
@@ -119,10 +119,10 @@ fn capacity(info: &gio::FileInfo) -> Option<(u64, u64)> {
 pub(in crate::app) fn device_button(name: &str, root: Option<&VPath>) -> gtk::Button {
     let icon = "commander-hard-drive-symbolic";
     let Some(root) = root else {
-        return location_button(name, icon, Some(caption("Mount and open").upcast_ref()));
+        return location_button(name, icon, Some(caption(tr("Mount and open")).upcast_ref()));
     };
     let detail = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    let space = caption("Checking space…");
+    let space = caption(tr("Checking space…"));
     space.set_ellipsize(gtk::pango::EllipsizeMode::End);
     let bar = gtk::ProgressBar::new();
     bar.add_css_class("sidebar-capacity");
@@ -152,7 +152,11 @@ pub(in crate::app) fn device_button(name: &str, root: Option<&VPath>) -> gtk::Bu
                     let free_label = format_size(free, EntryKind::File);
                     let total_label = format_size(total, EntryKind::File);
                     let fraction = (total - free) as f64 / total as f64;
-                    space.set_label(&format!("{free_label} free of {total_label}"));
+                    space.set_label(&tr!(
+                        "{free_label} free of {total_label}",
+                        free_label,
+                        total_label
+                    ));
                     bar.set_fraction(fraction);
                     bar.set_visible(true);
                     if fraction >= 0.9 {
@@ -161,7 +165,7 @@ pub(in crate::app) fn device_button(name: &str, root: Option<&VPath>) -> gtk::Bu
                         bar.remove_css_class("low-space");
                     }
                 } else {
-                    space.set_label("Space unavailable");
+                    space.set_label(tr("Space unavailable"));
                     bar.set_visible(false);
                 }
                 if let Some(button) = button.upgrade() {

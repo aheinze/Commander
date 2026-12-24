@@ -1,6 +1,16 @@
 //! Engine job orchestration: transfers, retries, clipboard pastes, and undo history.
 
 use super::*;
+use crate::admin_fs::{self, Attributes};
+
+/// A running engine job, before the window follows it.
+struct StartedJob {
+    pane: PaneId,
+    kind: JobKind,
+    handle: JobHandle,
+    /// The files it works on as administrator, if the user approved that.
+    elevated: Option<Arc<dyn Vfs>>,
+}
 
 impl AppModel {
     pub(super) fn start_operation(&mut self, command: CommandId, sender: &ComponentSender<Self>) {
@@ -24,12 +34,12 @@ impl AppModel {
     ) {
         if self.history_busy {
             self.pane_mut(source_pane).error =
-                Some("Wait for undo or redo to finish before changing files".to_owned());
+                Some(tr("Wait for undo or redo to finish before changing files").to_owned());
             return;
         }
         if sources.is_empty() {
             self.pane_mut(source_pane).error =
-                Some("No item is available to operate on".to_owned());
+                Some(tr("No item is available to operate on").to_owned());
             return;
         }
         if command == CommandId::Copy && self.is_archive_browse_path(&destination) {
@@ -136,18 +146,18 @@ impl AppModel {
                             let result =
                                 crate::features::trash::delete_from_trash(vfs.as_ref(), &sources)
                                     .map(|count| {
-                                        if count == 1 {
-                                            "Deleted 1 item from Trash".to_owned()
-                                        } else {
-                                            format!("Deleted {count} items from Trash")
-                                        }
+                                        tr_n!(
+                                            count,
+                                            "Deleted {count} item from Trash",
+                                            "Deleted {count} items from Trash"
+                                        )
                                     });
                             let _ = input.send(AppMsg::TrashActionFinished(result));
                         }) {
                         Ok(worker) => self.aux_workers.push(worker),
                         Err(error) => {
                             self.pane_mut(source_pane).error =
-                                Some(format!("Could not delete from Trash: {error}"));
+                                Some(tr!("Could not delete from Trash: {error}", error));
                         }
                     }
                     return;
@@ -163,7 +173,13 @@ impl AppModel {
         self.monitor_operation(source_pane, kind, handle, history, retry, sender);
     }
 
-    pub(super) fn retry_operation(&mut self, id: JobId, sender: &ComponentSender<Self>) {
+    /// Starts a failed job again with its unfinished items.
+    pub(super) fn retry_operation(
+        &mut self,
+        id: JobId,
+        access: Access,
+        sender: &ComponentSender<Self>,
+    ) {
         let Some(operation) = self.operations.get(&id) else {
             return;
         };
@@ -174,11 +190,26 @@ impl AppModel {
             return;
         }
         if matches!(operation.retry, OperationRetry::SecureDelete { .. }) {
-            self.pane_mut(self.active_pane).error = Some("Secure deletion requires a new review. Select the remaining files and choose Secure delete again.".into());
+            self.pane_mut(self.active_pane).error = Some(tr("Secure deletion requires a new review. Select the remaining files and choose Secure delete again.").into());
             return;
         }
         let retry = operation.retry.clone();
         let records = operation.recovery.records.clone();
+        let elevated = (access == Access::Administrator).then(|| {
+            // Moved files keep their owner; copies belong to the new folder's.
+            self.files_for(
+                access,
+                if matches!(retry, OperationRetry::Move { .. }) {
+                    Attributes::Original
+                } else {
+                    Attributes::Folder
+                },
+            ) as Arc<dyn Vfs>
+        });
+        let engine = elevated.as_ref().map_or_else(
+            || self.operation_engine.clone(),
+            |files| self.operation_engine.with_vfs(Arc::clone(files)),
+        );
         let transfer = TransferOptions {
             conflict_policy: ConflictPolicy::Ask,
             verify: true,
@@ -199,7 +230,7 @@ impl AppModel {
             } => (
                 *pane,
                 JobKind::Copy,
-                self.operation_engine.spawn_copy_retry(
+                engine.spawn_copy_retry(
                     sources.clone(),
                     destination.clone(),
                     ScanOptions::default(),
@@ -218,7 +249,7 @@ impl AppModel {
             } => (
                 *pane,
                 JobKind::Move,
-                self.operation_engine.spawn_move_retry(
+                engine.spawn_move_retry(
                     sources.clone(),
                     destination.clone(),
                     ScanOptions::default(),
@@ -248,8 +279,7 @@ impl AppModel {
             OperationRetry::Delete { pane, sources } => (
                 *pane,
                 JobKind::DeletePermanent,
-                self.operation_engine
-                    .spawn_delete_permanently(sources.clone(), sources.len()),
+                engine.spawn_delete_permanently(sources.clone(), sources.len()),
                 None,
             ),
             OperationRetry::Archive { .. } => {
@@ -259,11 +289,49 @@ impl AppModel {
             }
         };
         let next_id = handle.id();
-        self.monitor_operation(pane, kind, handle, history, retry, sender);
+        self.monitor_job(
+            StartedJob {
+                pane,
+                kind,
+                handle,
+                elevated,
+            },
+            history,
+            retry,
+            sender,
+        );
         self.operations.get_mut(&next_id).unwrap().recovery.records = records;
         if let Some(previous) = self.operations.get_mut(&id) {
             previous.recovery.retried = true;
         }
+    }
+
+    /// Deletes for good what the system kept out of the trash.
+    pub(super) fn delete_as_administrator(
+        &mut self,
+        pane: PaneId,
+        sources: Vec<VPath>,
+        sender: &ComponentSender<Self>,
+    ) {
+        if self.history_busy || sources.is_empty() {
+            return;
+        }
+        let files: Arc<dyn Vfs> = self.files_for(Access::Administrator, Attributes::Folder);
+        let handle = self
+            .operation_engine
+            .with_vfs(Arc::clone(&files))
+            .spawn_delete_permanently(sources.clone(), sources.len());
+        self.monitor_job(
+            StartedJob {
+                pane,
+                kind: JobKind::DeletePermanent,
+                handle,
+                elevated: Some(files),
+            },
+            None,
+            OperationRetry::Delete { pane, sources },
+            sender,
+        );
     }
 
     pub(super) fn monitor_operation(
@@ -275,6 +343,28 @@ impl AppModel {
         retry: OperationRetry,
         sender: &ComponentSender<Self>,
     ) {
+        let job = StartedJob {
+            pane: source_pane,
+            kind,
+            handle,
+            elevated: None,
+        };
+        self.monitor_job(job, history, retry, sender);
+    }
+
+    fn monitor_job(
+        &mut self,
+        job: StartedJob,
+        history: Option<HistoryEntry>,
+        retry: OperationRetry,
+        sender: &ComponentSender<Self>,
+    ) {
+        let StartedJob {
+            pane: source_pane,
+            kind,
+            handle,
+            elevated,
+        } = job;
         self.active_operations = self.active_operations.saturating_add(1);
         let id = handle.id();
         if let Some(history) = history {
@@ -284,7 +374,10 @@ impl AppModel {
         self.operations.insert(
             id,
             OperationStatus {
-                recovery: RetryState::default(),
+                recovery: RetryState {
+                    elevated: elevated.is_some(),
+                    ..RetryState::default()
+                },
                 phase: JobPhase::Preparing,
                 kind: OperationKind::Files(kind),
                 state: JobState::Scanning,
@@ -298,7 +391,7 @@ impl AppModel {
         );
         let input = sender.input_sender().clone();
         let events = handle.events().clone();
-        let vfs = Arc::clone(&self.vfs);
+        let vfs = elevated.unwrap_or_else(|| Arc::clone(&self.vfs));
         match thread::Builder::new()
             .name(format!("dualpane-job-bridge-{}", handle.id().get()))
             .spawn(move || {
@@ -386,7 +479,7 @@ impl AppModel {
                 self.operations.remove(&id);
                 self.pending_history.remove(&id);
                 self.pane_mut(source_pane).error =
-                    Some(format!("failed to monitor operation: {error}"));
+                    Some(tr!("failed to monitor operation: {error}", error));
             }
         }
     }
@@ -400,7 +493,7 @@ impl AppModel {
     ) {
         if self.history_busy {
             self.pane_mut(self.active_pane).error =
-                Some("Wait for undo or redo to finish before changing files".to_owned());
+                Some(tr("Wait for undo or redo to finish before changing files").to_owned());
             return;
         }
         sources.sort();
@@ -429,13 +522,10 @@ impl AppModel {
         if let Some(source) = sources.iter().find(|source| {
             destination == **source || destination.as_path().starts_with(source.as_path())
         }) {
-            self.pane_mut(self.active_pane).error = Some(format!(
-                "Cannot {} {source} into itself",
-                match action {
-                    FileDropAction::Copy => "copy",
-                    FileDropAction::Move => "move",
-                }
-            ));
+            self.pane_mut(self.active_pane).error = Some(match action {
+                FileDropAction::Copy => tr!("Cannot copy {source} into itself", source),
+                FileDropAction::Move => tr!("Cannot move {source} into itself", source),
+            });
             return;
         }
         let source_pane = [PaneId::Left, PaneId::Right]
@@ -511,7 +601,7 @@ impl AppModel {
     ) {
         if self.history_busy {
             self.pane_mut(self.active_pane).error =
-                Some("Wait for undo or redo to finish before changing files".to_owned());
+                Some(tr("Wait for undo or redo to finish before changing files").to_owned());
             return;
         }
         if !cut && self.is_archive_browse_path(&destination) {
@@ -586,11 +676,12 @@ impl AppModel {
     pub(super) fn start_batch_rename(
         &mut self,
         items: Vec<(VPath, String)>,
+        access: Access,
         sender: &ComponentSender<Self>,
     ) {
         if self.history_busy {
             self.pane_mut(self.active_pane).error =
-                Some("Wait for undo or redo to finish before changing files".to_owned());
+                Some(tr("Wait for undo or redo to finish before changing files").to_owned());
             return;
         }
         if items
@@ -598,7 +689,7 @@ impl AppModel {
             .any(|(path, _)| self.is_archive_browse_path(path))
         {
             self.pane_mut(self.active_pane).error =
-                Some("Batch rename is not supported inside archives. Rename entries individually or copy them out first.".to_owned());
+                Some(tr("Batch rename is not supported inside archives. Rename entries individually or copy them out first.").to_owned());
             return;
         }
         if let Some(cancel) = self.tool_cancel.take() {
@@ -606,21 +697,13 @@ impl AppModel {
         }
         let cancel = CancelToken::new();
         self.tool_cancel = Some(cancel.clone());
-        let vfs = Arc::clone(&self.vfs);
-        let input = sender.input_sender().clone();
-        match thread::Builder::new()
-            .name("dualpane-batch-rename".to_owned())
-            .spawn(move || {
-                let result = batch_rename(vfs.as_ref(), &items, &cancel);
-                let _ = input.send(AppMsg::BatchRenameFinished(result));
-            }) {
-            Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => {
-                self.tool_cancel = None;
-                self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not start batch rename: {error}"));
-            }
-        }
+        self.run_protected(
+            "dualpane-batch-rename",
+            (access, AdminAction::BatchRename(items.clone())),
+            sender,
+            move |vfs| batch_rename(vfs, &items, &cancel),
+            AppMsg::BatchRenameFinished,
+        );
     }
 
     pub(super) fn operation_sources(&self, pane: PaneId) -> Vec<VPath> {
@@ -649,9 +732,12 @@ impl AppModel {
 
     pub(super) fn record_history(&mut self, entry: HistoryEntry) {
         const HISTORY_LIMIT: usize = 100;
+        self.withdraw_undo_offer();
+        self.settle_undone_jobs();
         self.undo_stack.push(entry);
         if self.undo_stack.len() > HISTORY_LIMIT {
             let evicted = self.undo_stack.remove(0);
+            self.forget_job_history(1);
             self.discard_history([evicted]);
         }
         // Redo entries hold no backups: undoing put the originals back.
@@ -696,11 +782,12 @@ impl AppModel {
     pub(super) fn start_history(
         &mut self,
         direction: HistoryDirection,
+        access: Access,
         sender: &ComponentSender<Self>,
     ) {
         if self.history_busy || self.active_operations > 0 {
             self.pane_mut(self.active_pane).error =
-                Some("Wait for file operations to finish before undo or redo".to_owned());
+                Some(tr("Wait for file operations to finish before undo or redo").to_owned());
             return;
         }
         let entry = match direction {
@@ -709,14 +796,17 @@ impl AppModel {
         };
         let Some(entry) = entry else {
             self.pane_mut(self.active_pane).error = Some(match direction {
-                HistoryDirection::Undo => "There is nothing to undo".to_owned(),
-                HistoryDirection::Redo => "There is nothing to redo".to_owned(),
+                HistoryDirection::Undo => tr("There is nothing to undo").to_owned(),
+                HistoryDirection::Redo => tr("There is nothing to redo").to_owned(),
             });
             return;
         };
+        self.withdraw_undo_offer();
         self.history_busy = true;
-        let engine = self.operation_engine.clone();
-        let vfs = Arc::clone(&self.vfs);
+        // Undoing a move takes the files back as they are.
+        let vfs = self.files_for(access, Attributes::Original);
+        // Its engine reports refusals through `vfs` too, the trash included.
+        let engine = self.operation_engine.with_vfs(vfs.clone());
         let input = sender.input_sender().clone();
         let mut worker_entry = entry.clone();
         let writer = self.session_worker.history_writer();
@@ -731,10 +821,13 @@ impl AppModel {
                 let result = writer.save_confirmed(pending).and_then(|()| {
                     apply_history(engine, vfs.as_ref(), &mut worker_entry, direction)
                 });
+                let denied =
+                    result.is_err() && vfs.denied() && admin_fs::administrator().available();
                 let _ = input.send(AppMsg::HistoryFinished {
                     entry: worker_entry,
                     direction,
                     result,
+                    denied,
                 });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
@@ -745,7 +838,7 @@ impl AppModel {
                     HistoryDirection::Redo => self.redo_stack.push(entry),
                 }
                 self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not start history operation: {error}"));
+                    Some(tr!("Could not start history operation: {error}", error));
             }
         }
     }
@@ -788,8 +881,14 @@ impl AppModel {
         match result {
             Ok(moves) => {
                 if !moves.is_empty() {
+                    let renamed = tr_n!(
+                        count = moves.len(),
+                        "Renamed {count} item",
+                        "Renamed {count} items"
+                    );
                     self.move_rename_tags(&moves, HistoryDirection::Redo);
                     self.record_history(HistoryEntry::BatchRename { moves });
+                    self.offer_undo(&renamed, sender);
                 }
                 self.start_listing(PaneId::Left, sender);
                 self.start_listing(PaneId::Right, sender);
@@ -841,11 +940,15 @@ impl AppModel {
                 if let Some(operation) = self.operations.get_mut(&id) {
                     operation.waiting_for_conflict = true;
                 }
-                self.push_operation_log(format!(
-                    "{kind:?} job {} needs a decision for {}",
-                    id.get(),
-                    self.archive_mounts.display(&conflict.destination)
-                ));
+                self.push_operation_log(
+                    OperationLogTopic::Files,
+                    OperationLogStatus::Info,
+                    tr!(
+                        "{action} needs a decision for {path}",
+                        action = job_kind_label(kind),
+                        path = self.archive_mounts.display(&conflict.destination)
+                    ),
+                );
                 show_conflict_dialog(self.active_pane, id, conflict_id, &conflict, sender);
             }
             JobEvent::Finished { id, state, errors } => {
@@ -854,11 +957,25 @@ impl AppModel {
                     operation.waiting_for_conflict = false;
                     operation.error = errors.first().map(|error| error.message.clone());
                 }
-                self.push_operation_log(format!(
-                    "{kind:?} job {} finished as {state:?} with {} error(s)",
-                    id.get(),
-                    errors.len()
-                ));
+                let mut line = format!(
+                    "{} · {}",
+                    job_kind_label(kind),
+                    recovery::state_label(state)
+                );
+                if !errors.is_empty() {
+                    line.push_str(&tr_n!(
+                        count = errors.len(),
+                        " · {count} error",
+                        " · {count} errors"
+                    ));
+                }
+                let status = match state {
+                    JobState::Failed => OperationLogStatus::Error,
+                    JobState::Cancelled => OperationLogStatus::Warning,
+                    _ if errors.is_empty() => OperationLogStatus::Success,
+                    _ => OperationLogStatus::Error,
+                };
+                self.push_operation_log(OperationLogTopic::Files, status, line);
             }
         }
     }
@@ -872,6 +989,8 @@ impl AppModel {
     ) {
         if let Some(operation) = self.operations.get_mut(&job_id) {
             operation.waiting_for_conflict = false;
+            operation.recovery.kept_existing |=
+                !matches!(choice, ConflictChoice::Replace | ConflictChoice::KeepBoth);
             let _ = operation.commands.send(JobBridgeCommand::Resolve {
                 conflict_id,
                 choice,
@@ -914,7 +1033,7 @@ impl AppModel {
                     Err(error) => {
                         let _ = input.send(AppMsg::OpenFailed(
                             pane,
-                            format!("Could not compare conflicting files: {error}"),
+                            tr!("Could not compare conflicting files: {error}", error),
                         ));
                         let _ = input.send(AppMsg::ResolveConflict {
                             job_id,
@@ -928,7 +1047,7 @@ impl AppModel {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.pane_mut(pane).error =
-                    Some(format!("Could not start checksum comparison: {error}"));
+                    Some(tr!("Could not start checksum comparison: {error}", error));
                 let _ = sender.input_sender().send(AppMsg::ResolveConflict {
                     job_id,
                     conflict_id,
@@ -982,6 +1101,8 @@ impl AppModel {
         if let Some(operation) = self.operations.get_mut(&id) {
             operation.state = state;
             operation.recovery.ready = true;
+            operation.recovery.nothing_done =
+                matches!(kind, JobKind::Copy | JobKind::Move) && transfers.is_empty();
             if matches!(state, JobState::Cancelled | JobState::Failed) {
                 let mut records = std::mem::take(&mut operation.recovery.records)
                     .into_iter()
@@ -998,6 +1119,16 @@ impl AppModel {
             }
             operation.waiting_for_conflict = false;
             operation.error = errors.first().map(|error| error.message.clone());
+            operation.recovery.trashed = trash_records
+                .iter()
+                .map(|record| record.original.clone())
+                .collect();
+            operation.recovery.denied = state == JobState::Failed
+                && !operation.recovery.elevated
+                && errors.iter().any(|error| {
+                    error.kind == dualpane_engine::JobErrorKind::PermissionDenied
+                        && admin_fs::helps_with(&error.path)
+                });
         }
         if let Some(owner) = self.clipboard_cut_jobs.remove(&id)
             && let Some(display) = gdk::Display::default()
@@ -1010,6 +1141,8 @@ impl AppModel {
             }) = self.operations.get(&id)
         {
             let remaining = clipboard::remaining_cut_sources(sources, &transfers);
+            self.cut_files = remaining.iter().cloned().collect();
+            self.cut_revision = self.cut_revision.wrapping_add(1);
             if remaining.is_empty() {
                 let _ = display
                     .clipboard()
@@ -1053,45 +1186,64 @@ impl AppModel {
                 .cloned()
                 .collect();
             if kind == JobKind::Trash && !trash_records.is_empty() {
-                self.record_history(HistoryEntry::Trash {
-                    records: trash_records,
-                });
+                self.record_job_history(
+                    id,
+                    HistoryEntry::Trash {
+                        records: trash_records,
+                    },
+                );
             } else if history.is_some() && !transfers.is_empty() {
                 match fileops::classify_transfer(kind, transfers, backups) {
                     fileops::TransferHistory::Record(history) => {
                         unclaimed.clear();
-                        self.record_history(history);
+                        self.record_job_history(id, history);
                     }
                     fileops::TransferHistory::Unchanged => {}
                     fileops::TransferHistory::Invalidate => {
+                        self.withdraw_undo_offer();
+                        self.settle_undone_jobs();
                         let dropped = std::mem::take(&mut self.undo_stack);
+                        self.forget_job_history(dropped.len());
                         self.discard_history(dropped);
                         self.redo_stack.clear();
                         self.persist_history();
                         let message = if remote_backups_discarded {
-                            "Undo is unavailable after overwriting files on remote storage"
+                            tr("Undo is unavailable after overwriting files on remote storage")
                         } else {
-                            "Undo is unavailable for transfers that replace or merge existing items"
+                            tr(
+                                "Undo is unavailable for transfers that replace or merge existing items",
+                            )
                         };
-                        self.push_operation_log(message.to_owned());
+                        self.push_operation_log(
+                            OperationLogTopic::Files,
+                            OperationLogStatus::Info,
+                            message.to_owned(),
+                        );
                     }
                 }
             }
             self.discard_backups(unclaimed);
         } else {
+            let action = job_kind_label(kind);
             let summary = errors.first().map_or_else(
-                || format!("{kind:?} ended in {state:?}"),
+                || format!("{action} · {}", recovery::state_label(state)),
                 |error| {
-                    format!(
-                        "{kind:?} completed with {} error(s): {}",
-                        errors.len(),
-                        error.message
+                    tr_n!(
+                        count = errors.len(),
+                        "{action} completed with {count} error: {error}",
+                        "{action} completed with {count} errors: {error}",
+                        action,
+                        error = error.message
                     )
                 },
             );
-            self.pane_mut(source_pane).error = Some(format!(
-                "{summary}. {completed_items} item(s) completed; open Recovery for recorded destinations and retained originals."
+            self.pane_mut(source_pane).error = Some(tr_n!(
+                count = completed_items,
+                "{summary}. {count} item completed; open Recovery for recorded destinations and retained originals.",
+                "{summary}. {count} items completed; open Recovery for recorded destinations and retained originals.",
+                summary
             ));
+            self.offer_job_administrator(id, sender);
         }
         self.prune_finished_operations();
         self.refresh_search(sender);
@@ -1118,6 +1270,7 @@ impl AppModel {
         entry: HistoryEntry,
         direction: HistoryDirection,
         result: Result<fileops::Reversal, String>,
+        denied: bool,
         sender: &ComponentSender<Self>,
     ) {
         self.history_busy = false;
@@ -1138,14 +1291,17 @@ impl AppModel {
                     (HistoryDirection::Undo, fileops::Reversal::Unavailable { leftovers }) => {
                         // Later operations were redone on top of the copies just
                         // deleted; replaying them now would act on a different state.
+                        self.settle_undone_jobs();
                         self.redo_stack.clear();
-                        let mut message = "Undone. Redo is not available: remote storage has no trash, so the copies were deleted.".to_owned();
+                        let mut message = tr("Undone. Redo is not available: the copies could not go to a trash there, so they were deleted.").to_owned();
                         if leftovers > 0 {
-                            message.push_str(&format!(
-                                " {leftovers} hidden copies named .commander-undo-… could not be deleted."
-                            ));
+                            message.push_str(&tr_n!(count = leftovers, " {count} hidden copy named .commander-undo-… could not be deleted.", " {count} hidden copies named .commander-undo-… could not be deleted."));
                         }
-                        self.push_operation_log(message.clone());
+                        self.push_operation_log(
+                            OperationLogTopic::Files,
+                            OperationLogStatus::Info,
+                            message.clone(),
+                        );
                         notifications::info(&message);
                     }
                     (HistoryDirection::Undo, _) => self.redo_stack.push(entry),
@@ -1153,11 +1309,17 @@ impl AppModel {
                 }
             }
             Err(error) => {
+                let key = denied.then(|| administrator::history_key(&entry));
                 match direction {
                     HistoryDirection::Undo => self.undo_stack.push(entry),
                     HistoryDirection::Redo => self.redo_stack.push(entry),
                 }
-                notifications::error(&error);
+                if let Some(entry) = key {
+                    let action = AdminAction::History { direction, entry };
+                    self.on_offer_administrator(action, error, sender);
+                } else {
+                    notifications::error(&error);
+                }
             }
         }
         self.persist_history();

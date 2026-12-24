@@ -502,9 +502,40 @@ impl ListingListModel {
         let removed = old_len - prefix - suffix;
         let added = new_len - prefix - suffix;
 
-        *self.imp().tree_rows.borrow_mut() = new_tree_rows;
-        self.imp().published_items.set(new_items);
+        // Children that stay in place may still have a new size or date.
+        let changed_children = |visible: &HashMap<u32, glib::WeakRef<glib::BoxedAnyObject>>| {
+            let (Some(old), Some(new)) = (old_tree_rows.as_ref(), new_tree_rows.as_ref()) else {
+                return Vec::new();
+            };
+            let mut positions: Vec<_> = visible
+                .keys()
+                .copied()
+                .filter(|&position| {
+                    let index = position as usize;
+                    let previous = if index < prefix {
+                        index
+                    } else if index >= prefix + added {
+                        index - added + removed
+                    } else {
+                        return false;
+                    };
+                    match (old.get(previous), new.get(index)) {
+                        (
+                            Some(TreeRow::Child { node: old, .. }),
+                            Some(TreeRow::Child { node: new, .. }),
+                        ) => !old.same_details(new),
+                        _ => false,
+                    }
+                })
+                .collect();
+            positions.sort_unstable();
+            positions
+        };
         if removed == 0 && added == 0 {
+            let positions = changed_children(&self.imp().visible_items.borrow());
+            *self.imp().tree_rows.borrow_mut() = new_tree_rows;
+            self.imp().published_items.set(new_items);
+            self.rebind_positions(positions);
             return;
         }
         let prefix_u32 = u32::try_from(prefix).unwrap_or(u32::MAX);
@@ -527,7 +558,11 @@ impl ListingListModel {
             }
             *visible = updated;
         }
+        let positions = changed_children(&self.imp().visible_items.borrow());
+        *self.imp().tree_rows.borrow_mut() = new_tree_rows;
+        self.imp().published_items.set(new_items);
         self.items_changed(prefix_u32, removed_u32, added_u32);
+        self.rebind_positions(positions);
     }
 
     /// Resolves the path and entry kind at a rendered row position, including
@@ -547,6 +582,11 @@ impl ListingListModel {
         let source_index = listing.source_index_at_row(position as usize)?;
         let entry = listing.entry(source_index)?;
         Some((listing.parent().join_name(entry.name()), entry.kind()))
+    }
+
+    /// Returns the row object GTK currently keeps alive at `position`.
+    pub fn live_row(&self, position: u32) -> Option<glib::BoxedAnyObject> {
+        self.imp().visible_items.borrow().get(&position)?.upgrade()
     }
 
     /// Rebinds only row objects that GTK currently keeps alive.
@@ -585,6 +625,11 @@ impl ListingListModel {
             })
             .collect::<Vec<_>>();
         positions.sort_unstable();
+        self.rebind_positions(positions);
+    }
+
+    /// Replaces the row objects at these sorted positions.
+    fn rebind_positions(&self, positions: Vec<u32>) {
         for position in &positions {
             self.imp().visible_items.borrow_mut().remove(position);
         }

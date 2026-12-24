@@ -28,7 +28,7 @@ impl CollapsibleGroup {
         label.set_max_width_chars(SIDEBAR_LABEL_WIDTH_CHARS);
         title.append(&icon);
         title.append(&label);
-        let empty = gtk::Label::new(Some("Empty"));
+        let empty = gtk::Label::new(Some(tr("Empty")));
         empty.add_css_class("sidebar-empty");
         empty.set_visible(false);
         title.append(&empty);
@@ -53,10 +53,11 @@ impl CollapsibleGroup {
                     "commander-chevron-right-symbolic"
                 }));
                 button.update_state(&[gtk::accessible::State::Expanded(Some(expanded))]);
-                button.set_tooltip_text(Some(&format!(
-                    "{} {name}",
-                    if expanded { "Collapse" } else { "Expand" }
-                )));
+                button.set_tooltip_text(Some(&if expanded {
+                    tr!("Collapse {name}", name)
+                } else {
+                    tr!("Expand {name}", name)
+                }));
             }
         };
         update(&toggle);

@@ -1,3 +1,4 @@
+use dualpane_core::tr;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
@@ -13,14 +14,15 @@ impl Installation {
     pub fn detect() -> Self {
         if std::env::var_os("APPIMAGE").is_some_and(|path| Path::new(&path).is_file()) {
             return Self { preferred: Some(Format::AppImage), description:
-                "AppImage installation. Download the new AppImage and replace it after closing Commander.".into() };
+                tr("AppImage installation. Download the new AppImage and replace it after closing Commander.").into() };
         }
         if std::env::var_os("FLATPAK_ID").is_some() || std::env::var_os("SNAP").is_some() {
             return Self {
                 preferred: None,
-                description:
-                    "Managed by your software store. Use the store to update this installation."
-                        .into(),
+                description: tr(
+                    "Managed by your software store. Use the store to update this installation.",
+                )
+                .into(),
             };
         }
         if let Ok(executable) = std::env::current_exe() {
@@ -46,12 +48,12 @@ impl Installation {
                     .is_ok_and(|status| status.success())
                 {
                     return Self { preferred: Some(format), description:
-                        "Managed by your system package manager. Prefer its updates; a downloaded package can be installed manually.".into() };
+                        tr("Managed by your system package manager. Prefer its updates; a downloaded package can be installed manually.").into() };
                 }
             }
         }
         Self { preferred: None, description:
-            "Source build or unrecognized installation. Choose a package for a manual installation, or rebuild from the release tag.".into() }
+            tr("Source build or unrecognized installation. Choose a package for a manual installation, or rebuild from the release tag.").into() }
     }
 }
 

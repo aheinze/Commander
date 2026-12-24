@@ -22,17 +22,17 @@ impl ArchiveMount {
         let relative = path
             .as_path()
             .strip_prefix(self.root())
-            .map_err(|_| "The archive location is no longer available")?;
+            .map_err(|_| tr("The archive location is no longer available"))?;
         if relative
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))
         {
-            return Err("Invalid archive entry path".into());
+            return Err(tr("Invalid archive entry path").into());
         }
         relative
             .to_str()
             .map(str::to_owned)
-            .ok_or_else(|| "Archive entries require UTF-8 file names".into())
+            .ok_or_else(|| tr("Archive entries require UTF-8 file names").into())
     }
 }
 
@@ -274,7 +274,7 @@ fn open_location_with_task(
     for candidate in target.as_path().ancestors() {
         cancel
             .check()
-            .map_err(|_| "Opening archive cancelled".to_owned())?;
+            .map_err(|_| tr("Opening archive cancelled").to_owned())?;
         let source = VPath::from(candidate);
         if !is_archive_path(&source) {
             continue;
@@ -290,7 +290,7 @@ fn open_location_with_task(
             .components()
             .any(|part| !matches!(part, Component::Normal(_) | Component::CurDir))
         {
-            return Err("Use the Parent folder button to leave an archive".to_owned());
+            return Err(tr("Use the Parent folder button to leave an archive").to_owned());
         }
         let mount = if let Some(mount) = cached.iter().rev().find(|mount| {
             mount.source == source
@@ -312,19 +312,19 @@ fn open_location_with_task(
                 .iter()
                 .any(|mount| source.as_path().starts_with(mount.root()))
             {
-                Err(
-                    "Nested archives are read-only. Copy this archive out to change its contents."
-                        .into(),
+                Err(tr(
+                    "Nested archives are read-only. Copy this archive out to change its contents.",
                 )
+                .into())
             } else if metadata.mode.is_some_and(|mode| mode & 0o222 == 0) {
-                Err("The archive file is read-only.".into())
+                Err(tr("The archive file is read-only.").into())
             } else {
                 crate::archive::edit::inspect_with_password(&source, cancel, task.password())
             };
             if let Ok(snapshot) = &editable
                 && original_digest != snapshot.digest
             {
-                return Err("Archive changed while opening. Open it again.".into());
+                return Err(tr("Archive changed while opening. Open it again.").into());
             }
             Arc::new(ArchiveMount {
                 source,
@@ -338,7 +338,7 @@ fn open_location_with_task(
         let location = join_relative(mount.directory.path(), relative);
         return Ok(OpenedArchive { mount, location });
     }
-    Err("No supported archive found at this location (ZIP, 7Z, TAR, TAR.GZ or TGZ)".to_owned())
+    Err(tr("No supported archive found at this location (ZIP, 7Z, TAR, TAR.GZ or TGZ)").to_owned())
 }
 
 impl AppModel {
@@ -386,12 +386,12 @@ impl AppModel {
                     });
                     open_location_with_task(vfs.as_ref(), &source, &cached, &mut task)
                 }))
-                .unwrap_or_else(|_| Err("The archive reader stopped unexpectedly".into()));
+                .unwrap_or_else(|_| Err(tr("The archive reader stopped unexpectedly").into()));
                 cancel.cancel();
                 let _ = input.send(AppMsg::ArchiveReloadReady { source, id, result });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => notifications::error(&format!("Could not refresh archive: {error}")),
+            Err(error) => notifications::error(&tr!("Could not refresh archive: {error}", error)),
         }
     }
 
@@ -421,7 +421,7 @@ impl AppModel {
                 self.refresh_search(sender);
                 self.persist_session();
             }
-            Err(error) => notifications::error(&format!("Could not refresh archive: {error}")),
+            Err(error) => notifications::error(&tr!("Could not refresh archive: {error}", error)),
         }
     }
 
@@ -546,13 +546,13 @@ impl AppModel {
                     });
                     open_location_with_task(vfs.as_ref(), &target, &cached, &mut task)
                 }))
-                .unwrap_or_else(|_| Err("The archive reader stopped unexpectedly".to_owned()));
+                .unwrap_or_else(|_| Err(tr("The archive reader stopped unexpectedly").to_owned()));
                 let _ = input.send(AppMsg::ArchiveBrowseReady { pane, id, result });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.pane_mut(pane).archive_browse.cancel();
-                self.pane_mut(pane).error = Some(format!("Could not open archive: {error}"));
+                self.pane_mut(pane).error = Some(tr!("Could not open archive: {error}", error));
             }
         }
     }
@@ -629,7 +629,7 @@ impl AppModel {
                 }
             }
             Err(error) => {
-                self.pane_mut(pane).error = Some(format!("Could not open archive: {error}"))
+                self.pane_mut(pane).error = Some(tr!("Could not open archive: {error}", error))
             }
         }
     }

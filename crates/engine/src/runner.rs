@@ -1,3 +1,4 @@
+use dualpane_core::tr;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -33,6 +34,15 @@ impl OperationEngine {
     pub fn with_journal_directory(mut self, directory: std::path::PathBuf) -> Self {
         self.journal_directory = Some(directory);
         self
+    }
+
+    /// The same service working on another view of the files.
+    #[must_use]
+    pub fn with_vfs(&self, vfs: Arc<dyn Vfs>) -> Self {
+        Self {
+            vfs,
+            journal_directory: self.journal_directory.clone(),
+        }
     }
 
     #[must_use]
@@ -254,14 +264,14 @@ impl OperationEngine {
         transfer_options: TransferOptions,
     ) -> Result<JobHandle, String> {
         if self.journal_directory.is_none() {
-            return Err("Recovery retries require durable operation records.".into());
+            return Err(tr("Recovery retries require durable operation records.").into());
         }
         let record = recovery.record();
         let sources = record.sources.clone();
         let destination = record
             .destination
             .clone()
-            .ok_or("Missing retry destination")?;
+            .ok_or(tr("Missing retry destination"))?;
         let records = record.transfers.clone();
         Ok(match record.kind {
             JobKind::Copy => self.spawn_copy_with_recovery(
@@ -280,7 +290,11 @@ impl OperationEngine {
                 records,
                 Some(recovery),
             ),
-            _ => return Err("Only copy and move operations can be retried from Recovery.".into()),
+            _ => {
+                return Err(
+                    tr("Only copy and move operations can be retried from Recovery.").into(),
+                );
+            }
         })
     }
 

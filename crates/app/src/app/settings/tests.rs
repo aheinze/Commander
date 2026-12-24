@@ -179,6 +179,10 @@ fn gtk_settings_shortcuts_preferences_about_and_persistence() {
     ui.stack.set_visible_child_name("appearance");
     control::<gtk::Switch>(&dialog, "Calculate folder sizes").set_active(false);
     control::<gtk::Switch>(&dialog, "Show Git information").set_active(false);
+    const LANGUAGE_HINT: &str = "Takes effect the next time you start Commander.";
+    let language = control::<gtk::DropDown>(&dialog, LANGUAGE_HINT);
+    assert_eq!(language.selected(), 0, "The desktop decides at first");
+    language.set_selected(2);
     snapshot(&dialog, "settings-appearance-dark");
     ui.stack.set_visible_child_name("privacy");
     control::<gtk::Switch>(&dialog, "Remember recent locations").set_active(false);
@@ -217,6 +221,8 @@ fn gtk_settings_shortcuts_preferences_about_and_persistence() {
     assert!(!app.model().workflow.browse_archives);
     assert!(!app.model().workflow.inspector_git);
     assert!(!app.model().workflow.inspector_folder_sizes);
+    assert_eq!(app.model().language.as_deref(), Some("de"));
+    assert_eq!(tr("Settings"), "Settings", "The running app stays as it is");
     assert!(app.model().recent.is_empty());
     assert_eq!(
         app.model()
@@ -257,6 +263,10 @@ fn gtk_settings_shortcuts_preferences_about_and_persistence() {
     );
     assert!(!reopened.draft.borrow().workflow.directories_first);
     assert_eq!(
+        control::<gtk::DropDown>(&reopened.stack, LANGUAGE_HINT).selected(),
+        2
+    );
+    assert_eq!(
         reopened
             .draft
             .borrow()
@@ -282,8 +292,11 @@ fn find(widget: &gtk::Widget, matches: &impl Fn(&gtk::Widget) -> bool) -> Option
     None
 }
 
-fn control<T: IsA<gtk::Widget> + glib::types::StaticType>(dialog: &adw::Dialog, title: &str) -> T {
-    let label = find(dialog.upcast_ref(), &|widget| {
+fn control<T: IsA<gtk::Widget> + glib::types::StaticType>(
+    root: &impl IsA<gtk::Widget>,
+    title: &str,
+) -> T {
+    let label = find(root.upcast_ref(), &|widget| {
         widget
             .downcast_ref::<gtk::Label>()
             .is_some_and(|label| label.text() == title)

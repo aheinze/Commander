@@ -1,6 +1,7 @@
 //! Check legacy BIFF allocation sizes before its eager workbook decoder runs.
 
 use super::*;
+use dualpane_core::tr;
 
 pub(super) fn validate(bytes: &[u8], cancel: &CancelToken) -> Result<(), PreviewError> {
     let mut compound = cfb::CompoundFile::open(Cursor::new(bytes)).map_err(error)?;
@@ -11,7 +12,7 @@ pub(super) fn validate(bytes: &[u8], cancel: &CancelToken) -> Result<(), Preview
     };
     let stream = compound.open_stream(name).map_err(error)?;
     if stream.len() > MAX_WORKBOOK_BYTES as u64 {
-        return Err(error("legacy workbook exceeds the preview limit"));
+        return Err(error(tr("legacy workbook exceeds the preview limit")));
     }
     let mut bytes = Vec::new();
     stream
@@ -34,13 +35,15 @@ pub(super) fn validate(bytes: &[u8], cancel: &CancelToken) -> Result<(), Preview
         offset += 4;
         let data = bytes
             .get(offset..offset + size)
-            .ok_or_else(|| error("invalid legacy workbook record"))?;
+            .ok_or_else(|| error(tr("invalid legacy workbook record")))?;
         offset += size;
         match id {
             0x0085 => {
                 sheets.push(u32_at(data, 0)? as usize);
                 if sheets.len() > 256 {
-                    return Err(error("legacy workbook contains too many sheets to preview"));
+                    return Err(error(tr(
+                        "legacy workbook contains too many sheets to preview",
+                    )));
                 }
             }
             0x0200 => {
@@ -57,10 +60,10 @@ pub(super) fn validate(bytes: &[u8], cancel: &CancelToken) -> Result<(), Preview
                         u16_at(data, 8)? as u32,
                         u16_at(data, 10)? as u32,
                     ),
-                    _ => return Err(error("invalid legacy worksheet dimensions")),
+                    _ => return Err(error(tr("invalid legacy worksheet dimensions"))),
                 };
                 if end_row < first_row || end_col < first_col || end_row > 65_536 || end_col > 256 {
-                    return Err(error("invalid legacy worksheet dimensions"));
+                    return Err(error(tr("invalid legacy worksheet dimensions")));
                 }
                 reserved +=
                     u64::from(end_row - first_row).max(1) * u64::from(end_col - first_col).max(1);
@@ -73,11 +76,11 @@ pub(super) fn validate(bytes: &[u8], cancel: &CancelToken) -> Result<(), Preview
                     u16_at(data, 2)?
                 } as u32;
                 if col >= 256 {
-                    return Err(error("invalid legacy worksheet column"));
+                    return Err(error(tr("invalid legacy worksheet column")));
                 }
                 let first_col = u16_at(data, 2)? as u32;
                 if first_col > col {
-                    return Err(error("invalid legacy worksheet columns"));
+                    return Err(error(tr("invalid legacy worksheet columns")));
                 }
                 let bounds = range.get_or_insert((row, row, first_col, col));
                 bounds.0 = bounds.0.min(row);
@@ -92,9 +95,9 @@ pub(super) fn validate(bytes: &[u8], cancel: &CancelToken) -> Result<(), Preview
             _ => {}
         }
         if total_area + area(range).max(reserved) > 1_000_000 {
-            return Err(error(
+            return Err(error(tr(
                 "legacy workbook is too large to preview; save it as XLSX",
-            ));
+            )));
         }
     }
     let mut unique = std::collections::BTreeSet::new();
@@ -102,7 +105,7 @@ pub(super) fn validate(bytes: &[u8], cancel: &CancelToken) -> Result<(), Preview
         .iter()
         .any(|offset| !starts.contains(offset) || !unique.insert(*offset))
     {
-        return Err(error("invalid legacy worksheet offsets"));
+        return Err(error(tr("invalid legacy worksheet offsets")));
     }
     Ok(())
 }
@@ -117,7 +120,7 @@ fn u16_at(bytes: &[u8], offset: usize) -> Result<u16, PreviewError> {
     Ok(u16::from_le_bytes(
         bytes
             .get(offset..offset + 2)
-            .ok_or_else(|| error("invalid legacy workbook record"))?
+            .ok_or_else(|| error(tr("invalid legacy workbook record")))?
             .try_into()
             .unwrap(),
     ))
@@ -127,7 +130,7 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, PreviewError> {
     Ok(u32::from_le_bytes(
         bytes
             .get(offset..offset + 4)
-            .ok_or_else(|| error("invalid legacy workbook record"))?
+            .ok_or_else(|| error(tr("invalid legacy workbook record")))?
             .try_into()
             .unwrap(),
     ))

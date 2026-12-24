@@ -22,18 +22,18 @@ impl Batch {
         content.set_width_request(330);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let name = gtk::Entry::builder()
-            .placeholder_text("Preset name")
+            .placeholder_text(tr("Preset name"))
             .hexpand(true)
             .max_length(80)
             .build();
-        let save = power_tools::button("Save");
+        let save = power_tools::button(tr("Save"));
         save.add_css_class("suggested-action");
         line.append(&name);
         line.append(&save);
         content.append(&line);
-        let hint = power_tools::summary(Some(
+        let hint = power_tools::summary(Some(tr(
             "Save the steps and extension setting. Loading keeps the current file order.",
-        ));
+        )));
         hint.set_max_width_chars(40);
         content.append(&hint);
         let weak = Rc::downgrade(self);
@@ -43,11 +43,11 @@ impl Batch {
             let Some(state) = weak.upgrade() else { return };
             let key = entry.text().trim().to_owned();
             let error = if key.is_empty() {
-                Some("Enter a preset name.")
+                Some(tr("Enter a preset name."))
             } else if state.presets.borrow().contains_key(&key) {
-                Some("That preset name is already in use.")
+                Some(tr("That preset name is already in use."))
             } else if state.planned.borrow().is_empty() {
-                Some("Check the preview before saving this preset.")
+                Some(tr("Check the preview before saving this preset."))
             } else {
                 None
             };
@@ -89,11 +89,11 @@ impl Batch {
             let steps: Vec<_> = preset
                 .steps
                 .iter()
-                .map(|step| editor::METHODS[editor::method(step)])
+                .map(|step| tr(editor::METHODS[editor::method(step)]))
                 .collect();
             load.set_tooltip_text(Some(&steps.join(" → ")));
             load.set_child(Some(&title));
-            let remove = icon_button("commander-x-symbolic", "Remove saved preset");
+            let remove = icon_button("commander-x-symbolic", tr("Remove saved preset"));
             remove.set_widget_name("remove-rename-preset");
             remove.add_css_class("flat");
             row.append(&load);

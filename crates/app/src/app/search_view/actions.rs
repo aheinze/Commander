@@ -24,7 +24,7 @@ impl Controls {
     pub fn new(input: relm4::Sender<AppMsg>, keymap: Keymap) -> Rc<Self> {
         let store = gio::ListStore::new::<glib::BoxedAnyObject>();
         let selection = gtk::MultiSelection::new(Some(store.clone()));
-        let count = gtk::Label::new(Some("No selection"));
+        let count = gtk::Label::new(Some(tr("No selection")));
         count.set_xalign(0.0);
         count.set_hexpand(true);
         count.add_css_class("search-selection-count");
@@ -39,9 +39,9 @@ impl Controls {
                 policy: action_policy::Context::default(),
             }),
             count,
-            reveal: gtk::Button::with_label("Show in folder"),
-            copy: gtk::Button::with_label("Copy"),
-            more: gtk::Button::with_label("Actions"),
+            reveal: gtk::Button::with_label(tr("Show in folder")),
+            copy: gtk::Button::with_label(tr("Copy")),
+            more: gtk::Button::with_label(tr("Actions")),
             popup: RefCell::new(None),
         });
         let weak = Rc::downgrade(&controls);
@@ -122,17 +122,18 @@ impl Controls {
     fn sync(&self) {
         let hits = self.hits();
         self.count.set_visible(!hits.is_empty());
-        self.count.set_label(&format!("{} selected", hits.len()));
+        self.count
+            .set_label(&tr!("{count} selected", count = hits.len()));
         for (button, command, tooltip) in [
             (
                 &self.reveal,
                 CommandId::Reveal,
-                "Show the selected result in its containing folder · Alt+Enter",
+                tr("Show the selected result in its containing folder · Alt+Enter"),
             ),
             (
                 &self.copy,
                 CommandId::CopyClipboard,
-                "Copy the selected results to the clipboard",
+                tr("Copy the selected results to the clipboard"),
             ),
         ] {
             let reason = self.reason(command, &hits);
@@ -141,7 +142,7 @@ impl Controls {
         }
         self.more.set_sensitive(!hits.is_empty());
         self.more
-            .set_tooltip_text(Some("Actions for the selected results · Shift+F10"));
+            .set_tooltip_text(Some(tr("Actions for the selected results · Shift+F10")));
     }
 
     pub fn update(&self, model: &AppModel) {
@@ -234,7 +235,11 @@ impl Controls {
                 .to_string_lossy()
                 .into_owned()
         } else {
-            format!("{} selected results", hits.len())
+            tr_n!(
+                count = hits.len(),
+                "{count} selected result",
+                "{count} selected results"
+            )
         };
         let title = gtk::Label::new(Some(&title_text));
         title.set_xalign(0.0);
@@ -244,9 +249,9 @@ impl Controls {
         title.set_tooltip_text(Some(&title_text));
         header.append(&title);
         let badge_text = if hits.len() > 1 {
-            format!("{} items", hits.len())
+            item_count(hits.len())
         } else if hits[0].kind.is_directory() {
-            "Folder".to_owned()
+            tr("Folder").to_owned()
         } else {
             hits[0]
                 .path
@@ -254,7 +259,7 @@ impl Controls {
                 .extension()
                 .and_then(std::ffi::OsStr::to_str)
                 .filter(|ext| !ext.is_empty() && ext.len() <= 6)
-                .map_or_else(|| "File".to_owned(), str::to_uppercase)
+                .map_or_else(|| tr("File").to_owned(), str::to_uppercase)
         };
         let badge = gtk::Label::new(Some(&badge_text));
         badge.add_css_class("context-menu-badge");
@@ -267,44 +272,48 @@ impl Controls {
         let mut groups = Vec::new();
         for commands in [
             vec![
-                (Open, "Open", "commander-folder-open-symbolic"),
-                (Reveal, "Show in folder", "commander-folder-symbolic"),
+                (Open, tr("Open"), "commander-folder-open-symbolic"),
+                (Reveal, tr("Show in folder"), "commander-folder-symbolic"),
                 (
                     OpenInNewTab,
-                    "Open in new tab",
+                    tr("Open in new tab"),
                     "commander-square-plus-symbolic",
                 ),
                 (
                     OpenOtherPane,
-                    "Open in other pane",
+                    tr("Open in other pane"),
                     "commander-columns-2-symbolic",
                 ),
-                (OpenWith, "Open with…", "commander-app-window-symbolic"),
+                (OpenWith, tr("Open with…"), "commander-app-window-symbolic"),
             ],
             vec![
-                (Cut, "Cut", "commander-scissors-symbolic"),
-                (Paste, "Paste into folder", "commander-clipboard-symbolic"),
-                (CopyClipboard, "Copy", "commander-copy-symbolic"),
-                (CopyPath, "Copy path", "commander-copy-symbolic"),
+                (Cut, tr("Cut"), "commander-scissors-symbolic"),
+                (
+                    Paste,
+                    tr("Paste into folder"),
+                    "commander-clipboard-symbolic",
+                ),
+                (CopyClipboard, tr("Copy"), "commander-copy-symbolic"),
+                (CopyPath, tr("Copy path"), "commander-copy-symbolic"),
             ],
             vec![
-                (Copy, "Copy to other pane", "commander-copy-symbolic"),
+                (Copy, tr("Copy to other pane"), "commander-copy-symbolic"),
                 (
                     Move,
-                    "Move to other pane",
+                    tr("Move to other pane"),
                     "commander-corner-up-right-symbolic",
                 ),
                 (
                     if hits.len() == 1 { Rename } else { BatchRename },
-                    "Rename…",
+                    tr("Rename…"),
                     "commander-file-pen-line-symbolic",
                 ),
             ],
             vec![
-                (Trash, "Move to Trash", "commander-trash-symbolic"),
+                (Trash, tr("Move to Trash"), "commander-trash-symbolic"),
                 (
                     DeletePermanent,
-                    "Delete permanently…",
+                    tr("Delete permanently…"),
                     "commander-trash-symbolic",
                 ),
             ],
@@ -318,7 +327,7 @@ impl Controls {
                     continue;
                 }
                 let shortcut = if command == Reveal {
-                    "Alt+Enter".into()
+                    tr("Alt+Enter").into()
                 } else {
                     self.keymap.binding_label(command)
                 };

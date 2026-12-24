@@ -1,9 +1,11 @@
+use dualpane_core::tr;
 use std::io::{BufReader, Read};
 
 use dualpane_core::{CancelToken, EntryKind, VPath};
 use dualpane_vfs::Vfs;
 use sha2::{Digest, Sha256};
 
+pub mod accounts;
 pub mod checksums;
 pub mod compare;
 pub mod disk_usage;
@@ -74,7 +76,7 @@ pub fn convert_image(
 ) -> Result<(), String> {
     cancel
         .check()
-        .map_err(|_| "Image conversion cancelled".to_owned())?;
+        .map_err(|_| tr("Image conversion cancelled").to_owned())?;
     let reader = BufReader::new(vfs.open_read(source).map_err(|error| error.to_string())?);
     let mut reader = image::ImageReader::new(reader);
     // Formats such as TGA have no identifying header. Keep the extension as a
@@ -89,7 +91,7 @@ pub fn convert_image(
         .map_err(|error| error.to_string())?;
     cancel
         .check()
-        .map_err(|_| "Image conversion cancelled".to_owned())?;
+        .map_err(|_| tr("Image conversion cancelled").to_owned())?;
     let mut writer = vfs
         .create_write(destination, dualpane_core::SizeHint::Unknown)
         .map_err(|error| error.to_string())?;
@@ -106,7 +108,7 @@ pub fn sha256(vfs: &dyn Vfs, path: &VPath, cancel: &CancelToken) -> Result<Strin
     loop {
         cancel
             .check()
-            .map_err(|_| "Checksum cancelled".to_owned())?;
+            .map_err(|_| tr("Checksum cancelled").to_owned())?;
         let count = reader
             .read(&mut buffer)
             .map_err(|error| error.to_string())?;

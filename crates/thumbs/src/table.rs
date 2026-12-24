@@ -1,5 +1,6 @@
 //! Bounded, read-only spreadsheet data prepared on the preview worker.
 
+use dualpane_core::tr;
 use std::io::Read;
 use std::path::Path;
 
@@ -71,7 +72,7 @@ pub(super) fn load(
     if delimited {
         load_csv(&bytes, extension == "tsv", truncated, cancel)
     } else if truncated {
-        Err(error("file exceeds the 32 MiB workbook preview limit"))
+        Err(error(tr("file exceeds the 32 MiB workbook preview limit")))
     } else {
         excel::load(&bytes, &extension, cancel)
     }
@@ -117,9 +118,9 @@ fn csv_text(bytes: &[u8], truncated: bool) -> Result<String, PreviewError> {
             return Ok(String::from_utf16_lossy(&words));
         }
         if !(bytes.len() - 2).is_multiple_of(2) {
-            return Err(error("incomplete UTF-16 text"));
+            return Err(error(tr("incomplete UTF-16 text")));
         }
-        return String::from_utf16(&words).map_err(|_| error("invalid UTF-16 text"));
+        return String::from_utf16(&words).map_err(|_| error(tr("invalid UTF-16 text")));
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
     match std::str::from_utf8(bytes) {
@@ -129,9 +130,9 @@ fn csv_text(bytes: &[u8], truncated: bool) -> Result<String, PreviewError> {
                 .unwrap()
                 .to_owned())
         }
-        Err(_) => Err(error(
+        Err(_) => Err(error(tr(
             "text encoding is not supported; save the file as UTF-8 or UTF-16",
-        )),
+        ))),
     }
 }
 
@@ -179,7 +180,7 @@ fn load_csv(
     let text = csv_text(bytes, clipped)?;
     let mut reader = reader(&text, delimiter(&text, tsv));
     let mut sheet = TableSheet {
-        name: "Data".into(),
+        name: tr("Data").into(),
         truncated: clipped,
         ..TableSheet::default()
     };

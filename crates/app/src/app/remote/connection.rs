@@ -30,14 +30,18 @@ impl Protocol {
 
     /// Explains which package provides a missing backend.
     pub fn missing_backend(&self) -> String {
-        let name = self.label.split(" · ").next().unwrap_or(self.label);
+        let label = tr(self.label);
+        let name = label.split(" · ").next().unwrap_or(label);
         match self.package {
-            Some(package) => format!(
-                "{name} needs the GVfs {name} backend. Install {package} (gvfs-backends on Debian and Ubuntu), then log out and back in."
+            Some(package) => tr!(
+                "{name} needs the GVfs {name} backend. Install {package} (gvfs-backends on Debian and Ubuntu), then log out and back in.",
+                name,
+                package
             ),
-            None => format!(
-                "{name} needs a GIO provider for {}:// addresses, and GVfs does not include one.",
-                self.scheme
+            None => tr!(
+                "{name} needs a GIO provider for {scheme}:// addresses, and GVfs does not include one.",
+                name,
+                scheme = self.scheme
             ),
         }
     }
@@ -57,31 +61,31 @@ pub(super) const PROTOCOLS: &[Protocol] = &[
         package: Some("gvfs"),
     },
     Protocol {
-        label: "FTP · TLS",
+        label: mark("FTP · TLS"),
         scheme: "ftps",
         port: 21,
         package: Some("gvfs"),
     },
     Protocol {
-        label: "SMB · Windows share",
+        label: mark("SMB · Windows share"),
         scheme: "smb",
         port: 445,
         package: Some("gvfs-smb"),
     },
     Protocol {
-        label: "WebDAV · HTTPS",
+        label: mark("WebDAV · HTTPS"),
         scheme: "davs",
         port: 443,
         package: Some("gvfs"),
     },
     Protocol {
-        label: "WebDAV · HTTP",
+        label: mark("WebDAV · HTTP"),
         scheme: "dav",
         port: 80,
         package: Some("gvfs"),
     },
     Protocol {
-        label: "AFP · Apple share",
+        label: mark("AFP · Apple share"),
         scheme: "afp",
         port: 548,
         package: Some("gvfs-afp"),
@@ -170,19 +174,24 @@ pub(super) struct ConnectionFields {
     pub save: gio::PasswordSave,
 }
 
+// The form marks the field that these messages are about.
+pub(super) const PORT_RANGE: &str = mark("Port must be a number from 1 to 65535.");
+pub(super) const PORT_AFP: &str = mark("AFP connects on port 548 only. Clear the port field.");
+pub(super) const USERNAME: &str = mark("Enter a username or choose Anonymous login.");
+
 impl ConnectionFields {
     pub fn parse(address: &str) -> Result<Self, &'static str> {
         // Never propagate GLib's parse error: it may quote a password-bearing URL.
         let uri = glib::Uri::parse(address.trim(), glib::UriFlags::HAS_PASSWORD)
-            .map_err(|_| "Enter a valid server address, such as ftp://server/folder.")?;
+            .map_err(|_| tr("Enter a valid server address, such as ftp://server/folder."))?;
         let protocol = PROTOCOLS
             .iter()
             .position(|protocol| protocol.scheme == uri.scheme())
-            .ok_or("Choose a supported connection type.")?;
+            .ok_or(tr("Choose a supported connection type."))?;
         if uri.query().is_some() || uri.fragment().is_some() {
-            return Err(
+            return Err(tr(
                 "Server addresses cannot contain a query or fragment. Use the Folder field for names containing ? or #.",
-            );
+            ));
         }
         let mut username = uri.user().unwrap_or_default().to_string();
         let mut domain = String::new();
@@ -215,21 +224,23 @@ impl ConnectionFields {
     pub fn connection(&self) -> Result<RemoteConnection, &'static str> {
         let protocol = PROTOCOLS
             .get(self.protocol)
-            .ok_or("Choose a connection type.")?;
+            .ok_or(tr("Choose a connection type."))?;
         let host = self.host.trim();
         let host = host
             .strip_prefix('[')
             .and_then(|value| value.strip_suffix(']'))
             .unwrap_or(host);
         if host.is_empty() {
-            return Err("Enter a server name or IP address.");
+            return Err(tr("Enter a server name or IP address."));
         }
         if host.contains(['/', '@', '?', '#', '[', ']', '\\', '%'])
             || host.chars().any(char::is_whitespace)
             || host.chars().any(char::is_control)
             || (host.contains(':') && host.parse::<std::net::Ipv6Addr>().is_err())
         {
-            return Err("Use a hostname or IP address; enter the port and folder separately.");
+            return Err(tr(
+                "Use a hostname or IP address; enter the port and folder separately.",
+            ));
         }
         let port = if self.port.trim().is_empty() {
             -1
@@ -240,12 +251,12 @@ impl ConnectionFields {
                 .parse::<u16>()
                 .ok()
                 .filter(|value| *value > 0)
-                .ok_or("Port must be a number from 1 to 65535.")?;
+                .ok_or(tr(PORT_RANGE))?;
             if value == protocol.port {
                 -1
             } else if protocol.scheme == "afp" {
                 // GVfs drops the port from AFP addresses and always dials 548.
-                return Err("AFP connects on port 548 only. Clear the port field.");
+                return Err(tr(PORT_AFP));
             } else {
                 i32::from(value)
             }

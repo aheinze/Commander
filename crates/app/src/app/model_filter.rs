@@ -93,7 +93,7 @@ impl AppModel {
             let state = self.pane_mut(pane);
             state.filtering = false;
             state.filter_sender = None;
-            state.error = Some("filter worker stopped unexpectedly".to_owned());
+            state.error = Some(tr("filter worker stopped unexpectedly").to_owned());
         }
     }
 
@@ -177,7 +177,7 @@ impl AppModel {
                 state.workers.push(worker);
             }
             Err(error) => {
-                self.pane_mut(pane).error = Some(format!("failed to start filter: {error}"));
+                self.pane_mut(pane).error = Some(tr!("failed to start filter: {error}", error));
             }
         }
     }
@@ -203,7 +203,7 @@ impl AppModel {
         match result {
             Ok(result) => {
                 tracing::info!(
-                    pane = pane.label(),
+                    pane = pane.log_name(),
                     query = %state.filter_query,
                     matches = result.listing.len(),
                     elapsed_ms = result.elapsed.as_secs_f64() * 1_000.0,
@@ -340,7 +340,7 @@ impl AppModel {
             Ok(worker) => self.pane_mut(pane).workers.push(worker),
             Err(error) => {
                 self.pane_mut(pane).glob_cancel = None;
-                self.pane_mut(pane).error = Some(format!("failed to match glob: {error}"));
+                self.pane_mut(pane).error = Some(tr!("failed to match glob: {error}", error));
             }
         }
     }
@@ -358,7 +358,7 @@ impl AppModel {
             return;
         }
         tracing::info!(
-            pane = pane.label(),
+            pane = pane.log_name(),
             matches = keys.len(),
             elapsed_ms = elapsed.as_secs_f64() * 1_000.0,
             "glob selection ready"

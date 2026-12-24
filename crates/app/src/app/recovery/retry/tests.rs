@@ -63,19 +63,10 @@ fn gtk_recovery_retry_reviews_original_paths_after_restart_and_reuses_completed_
     let list = app.widget().visible_dialog().unwrap();
     let row = format!("Copy · Failed · 1 item\n{}", destination.display());
     button(&list, &row).unwrap().emit_clicked();
-    wait(|| {
-        button(
-            &app.widget().visible_dialog().unwrap(),
-            "Retry remaining items…",
-        )
-        .is_some()
-    });
-    button(
-        &app.widget().visible_dialog().unwrap(),
-        "Retry remaining items…",
-    )
-    .unwrap()
-    .emit_clicked();
+    wait(|| button(&app.widget().visible_dialog().unwrap(), "Retry remaining…").is_some());
+    button(&app.widget().visible_dialog().unwrap(), "Retry remaining…")
+        .unwrap()
+        .emit_clicked();
     wait(|| app.model().recovery_retry.prepared.is_some());
     let review = app.widget().visible_dialog().unwrap();
     button(&review, "Cancel").unwrap().emit_clicked();

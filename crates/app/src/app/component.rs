@@ -51,9 +51,13 @@ impl SimpleComponent for AppModel {
             init.options.right.as_ref(),
         );
         // Moves SFTP file contents through GVfs's pipelined transfers.
-        let vfs: Arc<dyn Vfs> = Arc::new(crate::gvfs_fs::GvfsFs::default());
-        let operation_engine = OperationEngine::new(Arc::clone(&vfs))
-            .with_journal_directory(recovery::journal_directory());
+        let files: Arc<dyn Vfs> = Arc::new(crate::gvfs_fs::GvfsFs::default());
+        // Only looking at files may use administrator access without a new
+        // question, and only in folders the user opened that way.
+        let vfs: Arc<dyn Vfs> =
+            Arc::new(crate::admin_fs::ProtectedFs::browsing(Arc::clone(&files)));
+        let operation_engine =
+            OperationEngine::new(files).with_journal_directory(recovery::journal_directory());
         let (thumbnail_scheduler, thumbnail_bridge) =
             match ThumbnailScheduler::new(Arc::clone(&vfs)) {
                 Ok(scheduler) => {
@@ -155,6 +159,7 @@ impl SimpleComponent for AppModel {
                 .collect(),
             appearance: saved.appearance,
             color_theme: saved.color_theme,
+            language: saved.language.clone(),
             parallel_transfers: saved.parallel_transfers,
             workflow: saved.workflow.clone(),
             custom_tools: saved.custom_tools.clone(),
@@ -186,12 +191,17 @@ impl SimpleComponent for AppModel {
             undo_stack: init.history.undo,
             redo_stack: init.history.redo,
             history_busy: false,
+            undo_notice: None,
+            job_notices: job_notices::Notices::default(),
             recovery_records: Vec::new(),
             recovery_retry: recovery::retry::State::default(),
             recovery_errors: init.history_warning.into_iter().collect(),
             clipboard_cut_jobs: BTreeMap::new(),
             clipboard_provider: None,
             clipboard_generation: 0,
+            cut_files: HashSet::new(),
+            cut_revision: 0,
+            today: local_day(),
             searches: saved.searches.clone(),
             sync_profiles: saved.sync_profiles.clone(),
             rename_presets: saved.rename_presets.clone(),
@@ -206,6 +216,7 @@ impl SimpleComponent for AppModel {
             search_session: None,
             search_tag: None,
             tool_cancel: None,
+            administrator_request: None,
             archive_mounts: archive_browser::ArchiveLocations::default(),
             terminal_visible: false,
             terminal_tabs: Vec::new(),
@@ -291,7 +302,8 @@ impl SimpleComponent for AppModel {
         let stopping = gtk::Spinner::new();
         stopping.start();
         shutdown_status.append(&stopping);
-        let stopping_label = gtk::Label::new(Some("Stopping operations and saving your session…"));
+        let stopping_label =
+            gtk::Label::new(Some(tr("Stopping operations and saving your session…")));
         stopping_label.set_wrap(true);
         shutdown_status.append(&stopping_label);
         main_box.append(&shutdown_status);
@@ -312,12 +324,12 @@ impl SimpleComponent for AppModel {
         let palette_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         palette_header.add_css_class("command-palette-header");
         let palette_entry = gtk::SearchEntry::new();
-        palette_entry.update_property(&[gtk::accessible::Property::Label(
+        palette_entry.update_property(&[gtk::accessible::Property::Label(tr(
             "Search available commands",
-        )]);
+        ))]);
         palette_entry.add_css_class("command-palette-search");
         palette_entry.set_hexpand(true);
-        palette_entry.set_placeholder_text(Some("Search commands…"));
+        palette_entry.set_placeholder_text(Some(tr("Search commands…")));
         palette_header.append(&palette_entry);
         palette_header.append(&chrome::dialog_close_button(&palette_dialog));
         palette_box.append(&palette_header);
@@ -333,9 +345,9 @@ impl SimpleComponent for AppModel {
         let palette_footer = gtk::Box::new(gtk::Orientation::Horizontal, 16);
         palette_footer.add_css_class("command-palette-footer");
         for (keys, text) in [
-            (&["↑", "↓"][..], "Navigate"),
-            (&["↵"][..], "Run"),
-            (&["Esc"][..], "Close"),
+            (&["↑", "↓"][..], tr("Navigate")),
+            (&["↵"][..], tr("Run")),
+            (&[tr("Esc")][..], tr("Close")),
         ] {
             palette_footer.append(&palette_hint(keys, text));
         }
@@ -446,6 +458,25 @@ impl SimpleComponent for AppModel {
         let custom_tool_store = Rc::new(RefCell::new(model.custom_tools.clone()));
         let thumbnail_ui = Rc::new(RefCell::new(ThumbnailUiState::new()));
         let file_drag_ui = Rc::new(FileDragUiState::default());
+        job_notices::install(&window, sender.input_sender());
+        {
+            let input = sender.input_sender().clone();
+            gtk::prelude::WidgetExt::display(&window)
+                .clipboard()
+                .connect_changed(move |_| {
+                    let _ = input.send(AppMsg::ClipboardChanged);
+                });
+            // A timer set for midnight would run late after the computer slept.
+            let input = sender.input_sender().clone();
+            let shown = Cell::new(model.today);
+            glib::timeout_add_seconds_local(60, move || {
+                let today = local_day();
+                if shown.replace(today) != today && input.send(AppMsg::DayChanged(today)).is_err() {
+                    return glib::ControlFlow::Break;
+                }
+                glib::ControlFlow::Continue
+            });
+        }
         let panes = [
             PaneWidgets::new(
                 PaneId::Left,
@@ -803,6 +834,8 @@ impl SimpleComponent for AppModel {
             rendered_focus_filter_epoch: 0,
             rendered_focus_location_epoch: 0,
             rendered_present_window_epoch: 0,
+            rendered_cut_revision: 0,
+            rendered_today: model.today,
             jobs,
             preview,
             quick_look,
@@ -903,18 +936,30 @@ impl SimpleComponent for AppModel {
                 self.on_recovery_retry_claimed(id, result, &sender)
             }
             AppMsg::RecoveryFinished(result) => {
-                match &result {
-                    Ok(message) => notifications::success(message),
-                    Err(error) => notifications::error(error),
-                }
-                let message = result.unwrap_or_else(|error| error);
-                self.push_operation_log(message.clone());
+                let (status, message) = match result {
+                    Ok(message) => {
+                        notifications::success(&message);
+                        (OperationLogStatus::Success, message)
+                    }
+                    Err(error) => {
+                        notifications::error(&error);
+                        (OperationLogStatus::Error, error)
+                    }
+                };
+                self.push_operation_log(OperationLogTopic::Files, status, message);
                 self.start_listing(PaneId::Left, &sender);
                 self.start_listing(PaneId::Right, &sender);
             }
             AppMsg::ExecuteCommand(command) => self.execute_command(command, &sender),
+            AppMsg::UndoOperation(id) => self.undo_operation(id, &sender),
+            AppMsg::PresentWindow => {
+                self.present_window_epoch = self.present_window_epoch.wrapping_add(1);
+            }
+            AppMsg::ClipboardChanged => self.on_clipboard_changed(),
+            AppMsg::DayChanged(today) => self.today = today,
+            AppMsg::OpenForDrop(pane, path) => self.open_for_drop(pane, path, &sender),
             AppMsg::PermissionsInspected { pane, path, result } => match result {
-                Ok(mode) => show_permissions_dialog(path, mode, &sender),
+                Ok(current) => show_permissions_dialog(path, current, &sender),
                 Err(error) => self.pane_mut(pane).error = Some(error),
             },
             AppMsg::TabFolderAction { target, action } => {
@@ -1108,24 +1153,17 @@ impl SimpleComponent for AppModel {
                 right,
                 result,
             } => self.on_checksums_ready(left, right, result),
-            AppMsg::ApplyPermissions {
-                path,
-                mode,
-                recursive,
-            } => self.start_permissions(path, mode, recursive, &sender),
-            AppMsg::PermissionsReady {
-                path,
-                mode,
-                recursive,
-                result,
-            } => self.on_permissions_ready(path, mode, recursive, result, &sender),
-            AppMsg::ApplyElevatedPermissions {
-                path,
-                mode,
-                recursive,
-            } => self.start_elevated_permissions(path, mode, recursive, &sender),
-            AppMsg::ElevatedPermissionsReady(result) => {
-                self.on_elevated_permissions_ready(result, &sender)
+            AppMsg::ApplyPermissions(change) => {
+                self.start_permissions(change, Access::User, &sender);
+            }
+            AppMsg::PermissionsReady(result) => self.on_permissions_ready(result, &sender),
+            AppMsg::OfferAdministrator { action, error } => {
+                self.on_offer_administrator(*action, error, &sender);
+            }
+            AppMsg::OfferJobAdministrator(id) => self.offer_job_administrator(id, &sender),
+            AppMsg::RunAsAdministrator(action) => self.on_run_as_administrator(action, &sender),
+            AppMsg::AdministratorReady { action, result } => {
+                self.on_administrator_ready(*action, result, &sender);
             }
             AppMsg::CreateArchive {
                 name,
@@ -1209,7 +1247,7 @@ impl SimpleComponent for AppModel {
                     self.on_dismiss_operation(id);
                 }
             }
-            AppMsg::RetryOperation(id) => self.retry_operation(id, &sender),
+            AppMsg::RetryOperation(id) => self.retry_operation(id, Access::User, &sender),
             AppMsg::CreateDirectory(name) => self.create_directory(name, &sender),
             AppMsg::DirectoryCreated { pane, result } => match result {
                 Ok(()) => self.start_listing(pane, &sender),
@@ -1233,7 +1271,7 @@ impl SimpleComponent for AppModel {
                 source,
                 result,
             } => self.on_archive_update_ready(id, pane, source, result, &sender),
-            AppMsg::BatchRename(items) => self.start_batch_rename(items, &sender),
+            AppMsg::BatchRename(items) => self.start_batch_rename(items, Access::User, &sender),
             AppMsg::BatchRenameFinished(result) => self.on_batch_rename_finished(result, &sender),
             AppMsg::DeletePermanentConfirmed { pane, sources } => {
                 self.start_operation_on_paths(
@@ -1628,9 +1666,11 @@ impl SimpleComponent for AppModel {
                     });
                 match worker {
                     Ok(worker) => self.aux_workers.push(worker),
-                    Err(error) => self.push_operation_log(format!(
-                        "Could not forget the saved password: {error}"
-                    )),
+                    Err(error) => self.push_operation_log(
+                        OperationLogTopic::Remote,
+                        OperationLogStatus::Error,
+                        tr!("Could not forget the saved password: {error}", error),
+                    ),
                 }
             }
             AppMsg::RemotePasswordForgotten {
@@ -1640,14 +1680,18 @@ impl SimpleComponent for AppModel {
                 result,
             } => match result {
                 Ok(_) => {
-                    self.push_operation_log(format!("Forgot the saved password for {uri}"));
+                    self.push_operation_log(
+                        OperationLogTopic::Remote,
+                        OperationLogStatus::Success,
+                        tr!("Forgot the saved password for {uri}", uri),
+                    );
                     self.connect_remote_in_pane(pane, tab, uri, &sender);
                 }
                 Err(error) => self.pane_mut(pane).error = Some(error),
             },
             AppMsg::SetSettings(settings) => self.on_set_settings(*settings, &sender),
             AppMsg::SettingsSaveFailed(error) => {
-                notifications::error(&format!("Could not save keyboard shortcuts: {error}"));
+                notifications::error(&tr!("Could not save keyboard shortcuts: {error}", error));
             }
             AppMsg::ManageCustomTools => {
                 dialogs::show_custom_tools_dialog(self.custom_tools.clone(), &sender);
@@ -1659,7 +1703,11 @@ impl SimpleComponent for AppModel {
             }
             AppMsg::RunCustomTool(index) => self.run_custom_tool(index, &sender),
             AppMsg::CustomToolFinished(result) => match result {
-                Ok(message) => self.push_operation_log(message),
+                Ok(message) => self.push_operation_log(
+                    OperationLogTopic::Activity,
+                    OperationLogStatus::Success,
+                    message,
+                ),
                 Err(error) => self.pane_mut(self.active_pane).error = Some(error),
             },
             AppMsg::DropFiles {
@@ -1697,8 +1745,9 @@ impl SimpleComponent for AppModel {
             AppMsg::MetadataReady {
                 pane,
                 generation,
+                requested,
                 result,
-            } => self.handle_metadata(pane, generation, result, &sender),
+            } => self.handle_metadata(pane, generation, requested, result, &sender),
             AppMsg::FilterReady {
                 pane,
                 generation,
@@ -1781,7 +1830,8 @@ impl SimpleComponent for AppModel {
                 entry,
                 direction,
                 result,
-            } => self.on_history_finished(entry, direction, result, &sender),
+                denied,
+            } => self.on_history_finished(entry, direction, result, denied, &sender),
             AppMsg::ExternalRequest(request) => self.on_external_request(request, &sender),
             AppMsg::OpenTrash => self.on_open_trash(&sender),
             AppMsg::RestoreFromTrash(pane) => self.on_restore_from_trash(pane, &sender),
@@ -1790,7 +1840,11 @@ impl SimpleComponent for AppModel {
             AppMsg::TrashActionFinished(result) => {
                 match result {
                     Ok(message) => {
-                        self.push_operation_log(message.clone());
+                        self.push_operation_log(
+                            OperationLogTopic::Files,
+                            OperationLogStatus::Success,
+                            message.clone(),
+                        );
                         notifications::show(notifications::Kind::Success, &message);
                     }
                     Err(error) => {
@@ -1820,7 +1874,7 @@ impl SimpleComponent for AppModel {
                 pane,
                 link,
                 new_target,
-            } => self.on_retarget_symlink(pane, link, new_target, &sender),
+            } => self.on_retarget_symlink(pane, link, new_target, Access::User, &sender),
             AppMsg::LinkActionFinished {
                 pane,
                 reveal,
@@ -1828,7 +1882,11 @@ impl SimpleComponent for AppModel {
             } => {
                 match result {
                     Ok(message) => {
-                        self.push_operation_log(message.clone());
+                        self.push_operation_log(
+                            OperationLogTopic::Files,
+                            OperationLogStatus::Success,
+                            message.clone(),
+                        );
                         notifications::show(notifications::Kind::Success, &message);
                         if let Some(path) = reveal {
                             self.reveal_path(pane, path, &sender);
@@ -1915,7 +1973,11 @@ impl SimpleComponent for AppModel {
             AppMsg::ChecksumManifestFinished(result) => {
                 match result {
                     Ok(summary) => {
-                        self.push_operation_log(summary.clone());
+                        self.push_operation_log(
+                            OperationLogTopic::Files,
+                            OperationLogStatus::Success,
+                            summary.clone(),
+                        );
                         notifications::show(notifications::Kind::Success, &summary);
                     }
                     Err(error) => {
@@ -1936,6 +1998,8 @@ impl SimpleComponent for AppModel {
             self.sync_selection_size(pane, &sender);
         }
         self.sync_preview_demand(&sender);
+        self.sync_undo_marks();
+        self.notify_jobs();
     }
 
     fn update_view(&self, widgets: &mut Self::Widgets, sender: ComponentSender<Self>) {
@@ -1971,7 +2035,11 @@ impl SimpleComponent for AppModel {
         for (id, operation) in &self.operations {
             notifications::observe(
                 format!("operation-{id:?}"),
-                operation.error.as_deref(),
+                // The offer to continue as administrator already shows it.
+                operation
+                    .error
+                    .as_deref()
+                    .filter(|_| !operation.recovery.denied),
                 if operation.state == JobState::Cancelled {
                     notifications::Kind::Info
                 } else {
@@ -2202,6 +2270,18 @@ impl SimpleComponent for AppModel {
                     .thumbnail_ui
                     .borrow_mut()
                     .complete(&event.path, event.thumbnail.as_ref());
+            }
+        }
+        if widgets.rendered_cut_revision != self.cut_revision {
+            widgets.rendered_cut_revision = self.cut_revision;
+            for pane in &widgets.panes {
+                pane.pane_drag.borrow_mut().set_cut(&self.cut_files);
+            }
+        }
+        if widgets.rendered_today != self.today {
+            widgets.rendered_today = self.today;
+            for pane in &widgets.panes {
+                pane.model.refresh_visible();
             }
         }
         for pane in [PaneId::Left, PaneId::Right] {

@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -9,12 +10,17 @@ use dualpane_core::{CancelToken, Entry, Metadata, SortDirection, SortKey, SortSp
 use dualpane_vfs::{Vfs, VfsError};
 
 use crate::IndexError;
+use crate::metadata;
 use crate::natural;
 
 const LATER_CHUNK_ENTRIES: usize = 2_048;
 const CHUNK_LATENCY: Duration = Duration::from_millis(16);
 const LISTING_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const CANCEL_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// Entries whose metadata is read between two progress checks.
+const METADATA_BATCH: usize = 512;
+/// How often a listing that is still reading metadata reports progress.
+const METADATA_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Debug)]
 pub(crate) struct IndexedEntry {
@@ -227,6 +233,9 @@ impl Listing {
                 sort,
                 self.complete,
             );
+            // The entries are the same ones, only their order may differ.
+            updated.chunks = Arc::clone(&self.chunks);
+            updated.chunk_offsets = Arc::clone(&self.chunk_offsets);
             if let Some(visible_order) = &self.row_order {
                 let mut visible = vec![false; self.source_count];
                 for &source_index in visible_order.iter() {
@@ -239,13 +248,125 @@ impl Listing {
                     .iter()
                     .copied()
                     .filter(|source_index| visible[*source_index as usize])
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice()
-                    .into();
-                updated.row_order = Some(row_order);
+                    .collect::<Vec<_>>();
+                // Consumers recognize unmoved rows by their shared order.
+                updated.row_order = Some(if row_order == visible_order[..] {
+                    Arc::clone(visible_order)
+                } else {
+                    row_order.into_boxed_slice().into()
+                });
             }
             updated
         }
+    }
+
+    /// Maps entry names to their stable source indices.
+    pub(crate) fn source_positions(&self) -> HashMap<&OsStr, u32> {
+        self.chunks
+            .iter()
+            .flat_map(|chunk| chunk.iter())
+            .zip(0_u32..)
+            .map(|(indexed, index)| (indexed.entry.name(), index))
+            .collect()
+    }
+
+    /// Applies a newer listing of the same folder. When the entries are the same,
+    /// the result shares this snapshot's rows and only takes over metadata that
+    /// differs; when nothing differs it is this snapshot itself.
+    fn refreshed_with(self: &Arc<Self>, fresh: Self) -> Arc<Self> {
+        if !self.complete
+            || self.parent != fresh.parent
+            || self.sort != fresh.sort
+            || self.source_count != fresh.source_count
+        {
+            return Arc::new(fresh);
+        }
+        let positions = self.source_positions();
+        if positions.len() != self.source_count {
+            return Arc::new(fresh);
+        }
+        let mut updates = Vec::new();
+        for index in 0..fresh.source_count as u32 {
+            let entry = fresh.entry(index).expect("source entry exists");
+            let Some(&known) = positions
+                .get(entry.name())
+                .filter(|&&known| self.entry(known) == Some(entry))
+            else {
+                return Arc::new(fresh);
+            };
+            if let Some(metadata) = fresh.metadata(index)
+                && !self
+                    .metadata(known)
+                    .is_some_and(|old| old.same_details(metadata))
+            {
+                updates.push((known, metadata.clone()));
+            }
+        }
+        if updates.is_empty() {
+            Arc::clone(self)
+        } else {
+            Arc::new(self.with_metadata_updates(&updates, self.sort))
+        }
+    }
+
+    /// Entries whose metadata `previous` knew and this snapshot of the same rows
+    /// replaced with different details.
+    pub fn changed_since<'a>(&'a self, previous: &'a Self) -> impl Iterator<Item = &'a Entry> {
+        let shared = Arc::ptr_eq(&self.chunks, &previous.chunks);
+        (0..self.source_count as u32)
+            .filter(move |&index| {
+                shared
+                    && previous
+                        .metadata(index)
+                        .zip(self.metadata(index))
+                        .is_some_and(|(old, new)| !old.same_details(new))
+            })
+            .filter_map(|index| self.entry(index))
+    }
+
+    /// Fills metadata this view lacks from another view of the same rows,
+    /// keeping its own values and row order.
+    #[must_use]
+    pub fn with_missing_metadata_from(self: &Arc<Self>, other: &Self) -> Arc<Self> {
+        let Some(theirs) = other
+            .metadata
+            .as_ref()
+            .filter(|_| Arc::ptr_eq(&self.chunks, &other.chunks))
+        else {
+            return Arc::clone(self);
+        };
+        let mut result = Self::clone(self);
+        result.metadata = Some(match &self.metadata {
+            None => Arc::clone(theirs),
+            Some(ours) if Arc::ptr_eq(ours, theirs) => return Arc::clone(self),
+            Some(ours) => Arc::new(MetadataStore {
+                chunks: ours
+                    .chunks
+                    .iter()
+                    .zip(theirs.chunks.iter())
+                    .map(|(ours, theirs)| match (ours, theirs) {
+                        (Some(ours), Some(theirs))
+                            if ours
+                                .iter()
+                                .zip(theirs.iter())
+                                .any(|(ours, theirs)| ours.is_none() && theirs.is_some()) =>
+                        {
+                            Some(
+                                ours.iter()
+                                    .zip(theirs.iter())
+                                    .map(|(ours, theirs)| {
+                                        ours.as_ref().or(theirs.as_ref()).cloned()
+                                    })
+                                    .collect(),
+                            )
+                        }
+                        (Some(ours), _) => Some(Arc::clone(ours)),
+                        (None, theirs) => theirs.clone(),
+                    })
+                    .collect(),
+            }),
+        });
+        Arc::new(result)
     }
 
     /// Returns the interned parent path shared by every entry.
@@ -324,6 +445,19 @@ impl Listing {
                 .rows()
                 .zip(other.rows())
                 .all(|(left, right)| left == right)
+            // Sorting by size or date reads metadata along with the rows, and
+            // older values must not stand in for it.
+            && (other.metadata.is_none()
+                || (0..self.len()).all(|row| {
+                    let details = |listing: &'_ Self| {
+                        listing
+                            .source_index_at_row(row)
+                            .and_then(|index| listing.metadata(index).cloned())
+                    };
+                    details(other).is_none_or(|new| {
+                        details(self).is_some_and(|old| old.same_details(&new))
+                    })
+                }))
     }
 
     /// Returns the sort used by this snapshot.
@@ -515,12 +649,56 @@ impl ListingTask {
     ///
     /// Returns [`IndexError::Spawn`] if the worker thread cannot be created.
     pub fn spawn(vfs: Arc<dyn Vfs>, request: ListingRequest) -> Result<Self, IndexError> {
-        Self::spawn_with_timeout(vfs, request, LISTING_IDLE_TIMEOUT)
+        Self::spawn_with_timeout(vfs, request, Scope::default(), LISTING_IDLE_TIMEOUT)
+    }
+
+    /// Lists a folder together with the metadata of every entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::Spawn`] if the worker thread cannot be created.
+    pub fn spawn_detailed(vfs: Arc<dyn Vfs>, request: ListingRequest) -> Result<Self, IndexError> {
+        let scope = Scope {
+            details: Details::All,
+            previous: None,
+        };
+        Self::spawn_with_timeout(vfs, request, scope, LISTING_IDLE_TIMEOUT)
+    }
+
+    /// Lists a folder again to find out what changed since `previous`.
+    ///
+    /// The completed listing is `previous` itself when nothing changed, and
+    /// shares its rows when only metadata did. With `details`, metadata that
+    /// `previous` holds is read again, and that of all entries where the folder
+    /// returns it in one request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`IndexError::Spawn`] if the worker thread cannot be created.
+    pub fn spawn_refresh(
+        vfs: Arc<dyn Vfs>,
+        previous: Arc<Listing>,
+        details: bool,
+    ) -> Result<Self, IndexError> {
+        let request = ListingRequest {
+            path: previous.parent().clone(),
+            sort: previous.sort(),
+        };
+        let scope = Scope {
+            details: if details {
+                Details::Known
+            } else {
+                Details::Sorted
+            },
+            previous: Some(previous),
+        };
+        Self::spawn_with_timeout(vfs, request, scope, LISTING_IDLE_TIMEOUT)
     }
 
     fn spawn_with_timeout(
         vfs: Arc<dyn Vfs>,
         request: ListingRequest,
+        scope: Scope,
         idle_timeout: Duration,
     ) -> Result<Self, IndexError> {
         let cancel = CancelToken::new();
@@ -529,7 +707,7 @@ impl ListingTask {
         let (sender, receiver) = unbounded();
         let worker = thread::Builder::new()
             .name("dualpane-listing".to_owned())
-            .spawn(move || run_listing(vfs.as_ref(), request, worker_cancel, &sender))
+            .spawn(move || run_listing(vfs.as_ref(), request, scope, worker_cancel, &sender))
             .map_err(|source| IndexError::Spawn {
                 worker: "listing",
                 source,
@@ -617,6 +795,25 @@ impl ListingTask {
         }
     }
 
+    /// Like [`Self::wait_complete`], but also stops once `cancel` is cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns the worker's error, cancellation, or a disconnected-channel failure.
+    pub fn wait_complete_cancellable(
+        &self,
+        cancel: &CancelToken,
+    ) -> Result<Arc<Listing>, IndexError> {
+        loop {
+            match self.next_event_cancellable(cancel)? {
+                ListingEvent::Complete { listing, .. } => return Ok(listing),
+                ListingEvent::Snapshot { .. } => {}
+                ListingEvent::Cancelled => return Err(IndexError::Cancelled),
+                ListingEvent::Failed(error) => return Err(error),
+            }
+        }
+    }
+
     /// Joins the worker and reports a panic.
     ///
     /// # Errors
@@ -675,9 +872,28 @@ pub fn listing_blocked(path: &VPath) -> bool {
     abandoned.iter().any(|(blocked, _)| blocked == path)
 }
 
+/// Metadata a listing reads before it completes.
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
+enum Details {
+    /// Only what its sort order compares. Visible rows fetch theirs later.
+    #[default]
+    Sorted,
+    /// Also what the previous snapshot held.
+    Known,
+    All,
+}
+
+#[derive(Default)]
+struct Scope {
+    details: Details,
+    /// The snapshot a refresh compares its folder with.
+    previous: Option<Arc<Listing>>,
+}
+
 fn run_listing(
     vfs: &dyn Vfs,
     request: ListingRequest,
+    scope: Scope,
     cancel: CancelToken,
     sender: &Sender<ListingEvent>,
 ) {
@@ -752,17 +968,33 @@ fn run_listing(
         return;
     }
 
+    let unsorted = Listing::from_chunks(parent, chunks, None, request.sort, false);
+    let metadata = match read_metadata(vfs, &unsorted, &scope, &cancel, started, sender) {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            let _ = sender.send(match error {
+                IndexError::Cancelled => ListingEvent::Cancelled,
+                error => ListingEvent::Failed(error),
+            });
+            return;
+        }
+    };
+
     let sorting_started = Instant::now();
     let listing = {
-        let sorting_span = tracing::info_span!("listing.sort", entries = chunks.len());
+        let sorting_span = tracing::info_span!("listing.sort", entries = unsorted.source_len());
         let _sorting_guard = sorting_span.enter();
-        Arc::new(Listing::from_chunks(
-            parent,
-            chunks,
-            None,
+        let listing = Listing::from_chunks(
+            unsorted.parent,
+            unsorted.chunks.to_vec(),
+            metadata,
             request.sort,
             true,
-        ))
+        );
+        match &scope.previous {
+            Some(previous) => previous.refreshed_with(listing),
+            None => Arc::new(listing),
+        }
     };
     let sorting = sorting_started.elapsed();
     let timings = ListingTimings {
@@ -772,6 +1004,65 @@ fn run_listing(
         total: started.elapsed(),
     };
     let _ = sender.send(ListingEvent::Complete { listing, timings });
+}
+
+/// Reads the metadata a listing needs before its rows can be ordered or compared.
+fn read_metadata(
+    vfs: &dyn Vfs,
+    listing: &Listing,
+    scope: &Scope,
+    cancel: &CancelToken,
+    started: Instant,
+    sender: &Sender<ListingEvent>,
+) -> Result<Option<Arc<MetadataStore>>, IndexError> {
+    let all = scope.details == Details::All
+        || matches!(listing.sort.key, SortKey::Size | SortKey::Modified);
+    let mut wanted: Vec<u32> = match &scope.previous {
+        _ if all => (0..listing.source_count as u32).collect(),
+        Some(previous) if scope.details == Details::Known => {
+            let positions = listing.source_positions();
+            (0..previous.source_count as u32)
+                .filter(|&index| previous.metadata(index).is_some())
+                .filter_map(|index| positions.get(previous.entry(index)?.name()).copied())
+                .collect()
+        }
+        _ => Vec::new(),
+    };
+    if wanted.is_empty() {
+        return Ok(None);
+    }
+    let mut last_publish = started;
+    // Slow folders show their rows meanwhile and prove they still respond.
+    let mut publish = |updates: &[(u32, Metadata)]| {
+        if last_publish.elapsed() >= METADATA_PROGRESS_INTERVAL {
+            last_publish = Instant::now();
+            let _ = sender.send(ListingEvent::Snapshot {
+                listing: Arc::new(listing.with_metadata_updates(updates, listing.sort)),
+                elapsed: started.elapsed(),
+            });
+        }
+    };
+    let mut updates = Vec::new();
+    if metadata::prefers_folder(wanted.len(), listing) {
+        publish(&updates);
+        updates = metadata::fetch_folder(vfs, listing, cancel)?.unwrap_or_default();
+        let mut known = vec![false; listing.source_count];
+        for (index, _) in &updates {
+            known[*index as usize] = true;
+        }
+        wanted.retain(|&index| !known[index as usize]);
+    }
+    for batch in wanted.chunks(METADATA_BATCH) {
+        let fetched = metadata::fetch_each(vfs, listing, cancel, batch.to_vec())?;
+        updates.extend(fetched.updates);
+        for failure in fetched.failures {
+            tracing::debug!(path = %failure.path, error = %failure.message, "no metadata");
+        }
+        publish(&updates);
+    }
+    Ok(listing
+        .with_metadata_updates(&updates, listing.sort)
+        .metadata)
 }
 
 fn flush_chunk(
@@ -851,6 +1142,8 @@ fn raw_name(name: &OsStr) -> &[u8] {
     name.as_encoded_bytes()
 }
 
+#[cfg(test)]
+mod refresh_tests;
 #[cfg(test)]
 mod task_tests;
 

@@ -289,19 +289,23 @@ impl TopBarWidgets {
             navigation.append(&button);
             button
         };
-        let _back = nav_button("Back", "commander-chevron-left-symbolic", CommandId::Back);
+        let _back = nav_button(
+            tr("Back"),
+            "commander-chevron-left-symbolic",
+            CommandId::Back,
+        );
         let _forward = nav_button(
-            "Forward",
+            tr("Forward"),
             "commander-chevron-right-symbolic",
             CommandId::Forward,
         );
         let _up = nav_button(
-            "Parent folder",
+            tr("Parent folder"),
             "commander-arrow-up-symbolic",
             CommandId::Parent,
         );
         let refresh = nav_button(
-            "Refresh",
+            tr("Refresh"),
             "commander-refresh-cw-symbolic",
             CommandId::Refresh,
         );
@@ -398,7 +402,7 @@ impl TopBarWidgets {
         let filter_button = toolbar_command(
             &mut commands,
             sender,
-            "Filter names in this pane",
+            tr("Filter names in this pane"),
             "commander-filter-symbolic",
             CommandId::FocusFilter,
         );
@@ -408,7 +412,7 @@ impl TopBarWidgets {
         let search_button = toolbar_command(
             &mut commands,
             sender,
-            "Search files in this folder and subfolders",
+            tr("Search files in this folder and subfolders"),
             "commander-search-symbolic",
             CommandId::UnifiedSearch,
         );
@@ -418,7 +422,7 @@ impl TopBarWidgets {
         search_content.set_halign(gtk::Align::Center);
         let search_icon = search_button.child().unwrap();
         search_button.set_child(gtk::Widget::NONE);
-        let search_label = gtk::Label::new(Some("Search"));
+        let search_label = gtk::Label::new(Some(tr("Search")));
         search_label.set_ellipsize(gtk::pango::EllipsizeMode::End);
         search_content.append(&search_icon);
         search_content.append(&search_label);
@@ -427,27 +431,27 @@ impl TopBarWidgets {
         trailing.append(&find_group);
 
         let (new_menu, new_label, _, _, new_popover, new_items) =
-            menu("New", "commander-plus-symbolic", false);
+            menu(tr("New"), "commander-plus-symbolic", false);
         new_menu.add_css_class("topbar-new-menu");
-        section(&new_items, "Create in the active folder");
+        section(&new_items, tr("Create in the active folder"));
         for (label, icon, command) in [
             (
-                "New folder",
+                tr("New folder"),
                 "commander-folder-plus-symbolic",
                 CommandId::NewDirectory,
             ),
             (
-                "New file",
+                tr("New file"),
                 "commander-file-plus-symbolic",
                 CommandId::NewFile,
             ),
             (
-                "Archive selected items…",
+                tr("Archive selected items…"),
                 "commander-archive-symbolic",
                 CommandId::CreateArchive,
             ),
             (
-                "New tab",
+                tr("New tab"),
                 "commander-square-plus-symbolic",
                 CommandId::NewTab,
             ),
@@ -469,19 +473,19 @@ impl TopBarWidgets {
         segment_group.set_valign(gtk::Align::Center);
 
         let (view_menu, view_label, view_chevron, view_icon, view_popover, view_items) =
-            menu("View", "commander-list-symbolic", true);
+            menu(tr("View"), "commander-list-symbolic", true);
         view_menu.add_css_class("topbar-segment");
         view_menu.add_css_class("topbar-segment-start");
-        let scope = section(&view_items, "View for the active pane");
+        let scope = section(&view_items, tr("View for the active pane"));
         let list = toggle_row(
-            view_toggle_button("commander-list-symbolic", "List"),
-            "List",
+            view_toggle_button("commander-list-symbolic", tr("List")),
+            tr("List"),
         );
         let grid = toggle_row(
-            view_toggle_button("commander-layout-grid-symbolic", "Grid"),
-            "Grid",
+            view_toggle_button("commander-layout-grid-symbolic", tr("Grid")),
+            tr("Grid"),
         );
-        let columns = toggle_row(column_view_toggle_button("Columns"), "Columns");
+        let columns = toggle_row(column_view_toggle_button(tr("Columns")), tr("Columns"));
         grid.set_group(Some(&list));
         columns.set_group(Some(&list));
         for (button, mode) in [
@@ -499,10 +503,10 @@ impl TopBarWidgets {
             });
             view_items.append(button);
         }
-        section(&view_items, "Visibility");
+        section(&view_items, tr("Visibility"));
         let hidden = toggle_row(
-            view_toggle_button("commander-folder-dot-symbolic", "Show hidden files"),
-            "Show hidden files",
+            view_toggle_button("commander-folder-dot-symbolic", tr("Show hidden files")),
+            tr("Show hidden files"),
         );
         connect_button(hidden.upcast_ref(), sender, || {
             AppMsg::ExecuteCommand(CommandId::ToggleHidden)
@@ -510,13 +514,13 @@ impl TopBarWidgets {
         commands.push(CommandControl {
             widget: hidden.clone().upcast(),
             command: CommandId::ToggleHidden,
-            label: "Show hidden files",
+            label: tr("Show hidden files"),
             shortcut: None,
         });
         view_items.append(&hidden);
-        section(&view_items, "Density for both panes");
-        let comfortable = toggle_row(gtk::ToggleButton::new(), "Comfortable");
-        let compact = toggle_row(gtk::ToggleButton::new(), "Compact");
+        section(&view_items, tr("Density for both panes"));
+        let comfortable = toggle_row(gtk::ToggleButton::new(), tr("Comfortable"));
+        let compact = toggle_row(gtk::ToggleButton::new(), tr("Compact"));
         compact.set_group(Some(&comfortable));
         for (button, value) in [(&comfortable, false), (&compact, true)] {
             connect_button(button.upcast_ref(), sender, move || {
@@ -531,38 +535,38 @@ impl TopBarWidgets {
         segment_group.append(&segment_divider);
 
         let (layout_menu, layout_label, layout_chevron, _, _, layout_items) =
-            menu("Layout", "commander-panels-top-left-symbolic", true);
+            menu(tr("Layout"), "commander-panels-top-left-symbolic", true);
         layout_menu.add_css_class("topbar-segment");
         layout_menu.add_css_class("topbar-segment-end");
-        section(&layout_items, "Panels and tools");
+        section(&layout_items, tr("Panels and tools"));
         let sidebar = toggle_row(
-            view_toggle_button("commander-panel-left-symbolic", "Locations sidebar"),
-            "Locations sidebar",
+            view_toggle_button("commander-panel-left-symbolic", tr("Locations sidebar")),
+            tr("Locations sidebar"),
         );
         let panels = toggle_row(
-            pane_count_toggle_button("Two file panels"),
-            "Two file panels",
+            pane_count_toggle_button(tr("Two file panels")),
+            tr("Two file panels"),
         );
         let preview = toggle_row(
-            view_toggle_button("commander-panel-right-symbolic", "Inspector"),
-            "Inspector",
+            view_toggle_button("commander-panel-right-symbolic", tr("Inspector")),
+            tr("Inspector"),
         );
         let terminal = toggle_row(
-            view_toggle_button("commander-terminal-symbolic", "Terminal"),
-            "Terminal",
+            view_toggle_button("commander-terminal-symbolic", tr("Terminal")),
+            tr("Terminal"),
         );
         let vertical = toggle_row(
-            view_toggle_button("commander-rows-2-symbolic", "Stack panels vertically"),
-            "Stack panels vertically",
+            view_toggle_button("commander-rows-2-symbolic", tr("Stack panels vertically")),
+            tr("Stack panels vertically"),
         );
         for (button, label, command) in [
-            (&sidebar, "Locations sidebar", CommandId::ToggleSidebar),
-            (&panels, "Two file panels", CommandId::ToggleDualPane),
-            (&preview, "Inspector", CommandId::TogglePreview),
-            (&terminal, "Terminal", CommandId::ToggleTerminal),
+            (&sidebar, tr("Locations sidebar"), CommandId::ToggleSidebar),
+            (&panels, tr("Two file panels"), CommandId::ToggleDualPane),
+            (&preview, tr("Inspector"), CommandId::TogglePreview),
+            (&terminal, tr("Terminal"), CommandId::ToggleTerminal),
             (
                 &vertical,
-                "Stack panels vertically",
+                tr("Stack panels vertically"),
                 CommandId::ToggleOrientation,
             ),
         ] {
@@ -586,7 +590,7 @@ impl TopBarWidgets {
 
         let hidden_toggle = view_toggle_button(
             "commander-folder-dot-symbolic",
-            "Show hidden files and folders",
+            tr("Show hidden files and folders"),
         );
         hidden_toggle.add_css_class("flat");
         hidden_toggle.add_css_class("toolbar-icon");
@@ -598,13 +602,13 @@ impl TopBarWidgets {
         commands.push(CommandControl {
             widget: hidden_toggle.clone().upcast(),
             command: CommandId::ToggleHidden,
-            label: "Show hidden files and folders",
+            label: tr("Show hidden files and folders"),
             shortcut: None,
         });
         utility_group.append(&hidden_toggle);
 
         let (more_menu, more_label, _, _, more_popover, more_items) =
-            menu("More actions", "commander-ellipsis-symbolic", false);
+            menu(tr("More actions"), "commander-ellipsis-symbolic", false);
         more_menu.add_css_class("topbar-more-menu");
         more_items.set_width_request(310);
         more_label.set_visible(false);
@@ -613,29 +617,29 @@ impl TopBarWidgets {
             &more_popover,
             &mut commands,
             sender.input_sender(),
-            "Command palette…",
+            tr("Command palette…"),
             "commander-menu-symbolic",
             CommandId::CommandPalette,
         );
         more_items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         for (label, icon, command) in [
             (
-                "Batch rename…",
+                tr("Batch rename…"),
                 "commander-file-pen-line-symbolic",
                 CommandId::BatchRename,
             ),
             (
-                "Find duplicate files…",
+                tr("Find duplicate files…"),
                 "commander-search-symbolic",
                 CommandId::FindDuplicates,
             ),
             (
-                "Compare files…",
+                tr("Compare files…"),
                 "commander-file-symbolic",
                 CommandId::CompareFiles,
             ),
             (
-                "Compare and sync folders…",
+                tr("Compare and sync folders…"),
                 "commander-folder-symbolic",
                 CommandId::CompareDirectories,
             ),
@@ -653,22 +657,22 @@ impl TopBarWidgets {
         more_items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         for (label, icon, command) in [
             (
-                "Copy to other pane",
+                tr("Copy to other pane"),
                 "commander-copy-symbolic",
                 CommandId::Copy,
             ),
             (
-                "Move to other pane",
+                tr("Move to other pane"),
                 "commander-corner-up-right-symbolic",
                 CommandId::Move,
             ),
             (
-                "Move to Trash",
+                tr("Move to Trash"),
                 "commander-trash-symbolic",
                 CommandId::Trash,
             ),
-            ("Undo", "commander-undo-2-symbolic", CommandId::Undo),
-            ("Redo", "commander-redo-2-symbolic", CommandId::Redo),
+            (tr("Undo"), "commander-undo-2-symbolic", CommandId::Undo),
+            (tr("Redo"), "commander-redo-2-symbolic", CommandId::Redo),
         ] {
             command_row(
                 &more_items,
@@ -682,7 +686,7 @@ impl TopBarWidgets {
         }
         more_items.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let recovery = context_menu::context_menu_item_button(
-            "Recovery and saved operations…",
+            tr("Recovery and saved operations…"),
             "commander-rotate-ccw-clock-symbolic",
             None,
         );
@@ -700,7 +704,7 @@ impl TopBarWidgets {
             &more_popover,
             &mut commands,
             sender.input_sender(),
-            "Settings…",
+            tr("Settings…"),
             "commander-settings-2-symbolic",
             CommandId::Settings,
         );
@@ -862,30 +866,31 @@ impl TopBarWidgets {
             self.syncing_filter.set(false);
         }
         self.new_menu
-            .set_tooltip_text(Some(&format!("Create in {path}")));
+            .set_tooltip_text(Some(&tr!("Create in {path}", path)));
         self.layout_menu.set_tooltip_text(Some(if model.dual_pane {
-            "Layout options · two file panels"
+            tr("Layout options · two file panels")
         } else {
-            "Layout options · one file panel"
+            tr("Layout options · one file panel")
         }));
-        self.more_menu.set_tooltip_text(Some(&format!(
-            "More actions · command palette {}",
-            model.keymap.binding_label(CommandId::CommandPalette)
+        self.more_menu.set_tooltip_text(Some(&tr!(
+            "More actions · command palette {shortcut}",
+            shortcut = model.keymap.binding_label(CommandId::CommandPalette)
         )));
         self.title.set_label(
             &path
                 .file_name()
-                .map_or_else(|| "File System".to_owned(), display_name),
+                .map_or_else(|| tr("File System").to_owned(), display_name),
         );
-        let location_tip = format!(
-            "{}\nEdit location · {}",
+        let location_tip = tr!(
+            "{path}\nEdit location · {shortcut}",
             path,
-            model.keymap.binding_label(CommandId::FocusLocation)
+            shortcut = model.keymap.binding_label(CommandId::FocusLocation)
         );
         self.location.set_tooltip_text(Some(&location_tip));
         self.location
-            .update_property(&[gtk::accessible::Property::Label(&format!(
-                "Edit location: {path}"
+            .update_property(&[gtk::accessible::Property::Label(&tr!(
+                "Edit location: {path}",
+                path
             ))]);
         self.density_buttons[usize::from(model.compact_rows)].set_active(true);
         for (button, mode) in self.view_buttons.iter().zip([
@@ -898,16 +903,16 @@ impl TopBarWidgets {
         if self.rendered_view != Some(state.view_mode) {
             self.rendered_view = Some(state.view_mode);
             let label = match state.view_mode {
-                PaneViewMode::List => "List",
-                PaneViewMode::Grid => "Grid",
-                PaneViewMode::Columns => "Columns",
+                PaneViewMode::List => tr("List"),
+                PaneViewMode::Grid => tr("Grid"),
+                PaneViewMode::Columns => tr("Columns"),
             };
             self.menu_labels[1].set_label(label);
             while let Some(child) = self.view_icon.first_child() {
                 self.view_icon.remove(&child);
             }
             if state.view_mode == PaneViewMode::Columns {
-                let button = column_view_toggle_button("Columns");
+                let button = column_view_toggle_button(tr("Columns"));
                 let icon = button.child().unwrap();
                 button.set_child(gtk::Widget::NONE);
                 self.view_icon.append(&icon);
@@ -921,7 +926,7 @@ impl TopBarWidgets {
                 ));
             }
             self.view_menu
-                .set_tooltip_text(Some(&format!("View options · {label}")));
+                .set_tooltip_text(Some(&tr!("View options · {label}", label)));
         }
         self.hidden.set_active(state.show_hidden);
         self.hidden_toggle.set_active(state.show_hidden);
@@ -932,22 +937,24 @@ impl TopBarWidgets {
         self.vertical.set_active(model.vertical_split);
         self.vertical.set_sensitive(model.dual_pane);
         let pane = match (model.dual_pane, stacked, model.active_pane) {
-            (false, _, _) => "current folder",
-            (true, true, PaneId::Left) => "Top pane",
-            (true, true, PaneId::Right) => "Bottom pane",
-            (true, false, PaneId::Left) => "Left pane",
-            (true, false, PaneId::Right) => "Right pane",
+            (false, _, _) => tr("current folder"),
+            (true, true, PaneId::Left) => tr("Top pane"),
+            (true, true, PaneId::Right) => tr("Bottom pane"),
+            (true, false, PaneId::Left) => tr("Left pane"),
+            (true, false, PaneId::Right) => tr("Right pane"),
         };
-        self.scope.set_label(&format!("View for {pane}"));
+        self.scope.set_label(&tr!("View for {pane}", pane));
         self.search
-            .set_placeholder_text(Some(&format!("Filter {pane}…")));
-        self.search.set_tooltip_text(Some(&format!(
-            "Filter names in {path} · {}\nEscape clears the filter",
-            model.keymap.binding_label(CommandId::FocusFilter)
+            .set_placeholder_text(Some(&tr!("Filter {pane}…", pane)));
+        self.search.set_tooltip_text(Some(&tr!(
+            "Filter names in {path} · {shortcut}\nEscape clears the filter",
+            path,
+            shortcut = model.keymap.binding_label(CommandId::FocusFilter)
         )));
         self.search
-            .update_property(&[gtk::accessible::Property::Label(&format!(
-                "Filter files in {pane}"
+            .update_property(&[gtk::accessible::Property::Label(&tr!(
+                "Filter files in {pane}",
+                pane
             ))]);
         for control in [
             self.search.upcast_ref::<gtk::Widget>(),
@@ -986,9 +993,9 @@ impl TopBarWidgets {
             };
             if control.command == CommandId::Refresh {
                 if state.loading {
-                    tip.push_str("\nLoading folder contents");
+                    tip.push_str(tr("\nLoading folder contents"));
                 } else if state.filtering {
-                    tip.push_str("\nFiltering names");
+                    tip.push_str(tr("\nFiltering names"));
                 }
             }
             if let Some(reason) = decision.reason {

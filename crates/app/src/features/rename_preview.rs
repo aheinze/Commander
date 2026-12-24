@@ -3,6 +3,7 @@ mod steps;
 pub use steps::{CaseMode, Preset, Step, StepError};
 
 use dualpane_core::VPath;
+use dualpane_core::tr;
 use std::os::unix::fs::MetadataExt;
 use std::{
     collections::{HashMap, HashSet},
@@ -143,20 +144,22 @@ pub fn validate(items: &[(VPath, String)], snapshot: &Snapshot) -> Vec<Option<St
         .zip(&targets)
         .map(|((source, name), target)| {
             if source.file_name().and_then(OsStr::to_str).is_none() {
-                return Some("Filename is not valid UTF-8".into());
+                return Some(tr("Filename is not valid UTF-8").into());
             }
             if name.is_empty() || matches!(name.as_str(), "." | "..") || name.contains(['/', '\0'])
             {
-                return Some("Invalid filename".into());
+                return Some(tr("Invalid filename").into());
             }
             let Some(target) = target else {
-                return Some("Cannot rename a filesystem root".into());
+                return Some(tr("Cannot rename a filesystem root").into());
             };
             if counts.get(&destination_key(target)).copied().unwrap_or(0) > 1 {
-                return Some("Duplicate destination name".into());
+                return Some(tr("Duplicate destination name").into());
             }
             match snapshot.exists(target) {
-                Ok(true) if !sources.contains(target) => Some("Destination already exists".into()),
+                Ok(true) if !sources.contains(target) => {
+                    Some(tr("Destination already exists").into())
+                }
                 Err(error) => Some(error),
                 _ => None,
             }

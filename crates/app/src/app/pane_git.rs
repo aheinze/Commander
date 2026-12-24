@@ -45,31 +45,32 @@ impl GitStatus {
 
     fn tooltip(&self) -> String {
         let mut lines = vec![if self.branch == "(detached)" {
-            format!("Git · Detached HEAD at {}", self.oid)
+            tr!("Git · Detached HEAD at {oid}", oid = self.oid)
         } else {
-            format!("Git · {}", self.branch)
+            tr!("Git · {branch}", branch = self.branch)
         }];
         if self.oid == "(initial)" {
-            lines.push("No commits yet".to_owned());
+            lines.push(tr("No commits yet").to_owned());
         }
         lines.push(
             if self.conflicts {
-                "Working tree has merge conflicts (!)"
+                tr("Working tree has merge conflicts (!)")
             } else if self.changed {
-                "Working tree has uncommitted changes (*)"
+                tr("Working tree has uncommitted changes (*)")
             } else {
-                "Working tree clean"
+                tr("Working tree clean")
             }
             .to_owned(),
         );
         if let Some(upstream) = &self.upstream {
-            lines.push(format!("Tracking {upstream}"));
+            lines.push(tr!("Tracking {upstream}", upstream));
             lines.push(if self.ahead == 0 && self.behind == 0 {
-                "Up to date with the locally known upstream".to_owned()
+                tr("Up to date with the locally known upstream").to_owned()
             } else {
-                format!(
-                    "{} ahead, {} behind (locally known upstream)",
-                    self.ahead, self.behind
+                tr!(
+                    "{ahead} ahead, {behind} behind (locally known upstream)",
+                    ahead = self.ahead,
+                    behind = self.behind
                 )
             });
         }

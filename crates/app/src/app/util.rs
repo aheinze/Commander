@@ -26,9 +26,22 @@ pub(super) fn home_path() -> VPath {
         .map_or_else(|| VPath::from("/"), VPath::from)
 }
 
+/// The name of a tag color inside a sentence.
+pub(super) fn tag_name(color: &str) -> &str {
+    match color {
+        "red" => tr_c("Color tag", "red"),
+        "orange" => tr_c("Color tag", "orange"),
+        "yellow" => tr_c("Color tag", "yellow"),
+        "green" => tr_c("Color tag", "green"),
+        "blue" => tr_c("Color tag", "blue"),
+        "purple" => tr_c("Color tag", "purple"),
+        _ => color,
+    }
+}
+
 pub(super) fn display_name(name: &OsStr) -> String {
     name.to_str().map_or_else(
-        || format!("{}  [invalid UTF-8]", name.to_string_lossy()),
+        || tr!("{name}  [invalid UTF-8]", name = name.to_string_lossy()),
         str::to_owned,
     )
 }
@@ -72,7 +85,7 @@ pub(super) fn format_size(size: u64, kind: EntryKind) -> String {
     if unit == 0 {
         format!("{size} B")
     } else {
-        format!("{value:.1} {}", UNITS[unit])
+        format!("{} {}", i18n::decimal(value), UNITS[unit])
     }
 }
 
@@ -101,9 +114,9 @@ pub(super) fn launch_custom_tool(
     paths: &[VPath],
 ) -> Result<String, String> {
     let tokens = shlex::split(&tool.command)
-        .ok_or_else(|| format!("{} has invalid command quoting", tool.name))?;
+        .ok_or_else(|| tr!("{name} has invalid command quoting", name = tool.name))?;
     if tokens.is_empty() {
-        return Err(format!("{} has an empty command", tool.name));
+        return Err(tr!("{name} has an empty command", name = tool.name));
     }
     let launch = |path: &VPath, include_all: bool| -> Result<(), String> {
         let path_text = path.to_string();
@@ -129,27 +142,28 @@ pub(super) fn launch_custom_tool(
         }
         let (program, arguments) = expanded
             .split_first()
-            .ok_or_else(|| format!("{} has an empty command", tool.name))?;
+            .ok_or_else(|| tr!("{name} has an empty command", name = tool.name))?;
         std::process::Command::new(program)
             .args(arguments)
             .spawn()
             .map(drop)
-            .map_err(|error| format!("Could not launch {}: {error}", tool.name))
+            .map_err(|error| tr!("Could not launch {name}: {error}", name = tool.name, error))
     };
     if tokens.iter().any(|token| token == "%paths%") {
         let first = paths
             .first()
-            .ok_or_else(|| "No selected paths".to_owned())?;
+            .ok_or_else(|| tr("No selected paths").to_owned())?;
         launch(first, true)?;
     } else {
         for path in paths {
             launch(path, false)?;
         }
     }
-    Ok(format!(
-        "Launched {} for {} item(s)",
-        tool.name,
-        paths.len()
+    Ok(tr_n!(
+        count = paths.len(),
+        "Launched {name} for {count} item",
+        "Launched {name} for {count} items",
+        name = tool.name
     ))
 }
 
@@ -182,8 +196,96 @@ pub(super) fn wildcard_matches(pattern: &str, candidate: &str) -> bool {
 
 pub(super) fn format_timestamp(seconds: i64) -> String {
     glib::DateTime::from_unix_local(seconds)
-        .and_then(|value| value.format("%d %b %Y"))
-        .map_or_else(|_| seconds.to_string(), |value| value.to_string())
+        .map_or_else(|_| seconds.to_string(), |value| Moment::of(&value).date())
+}
+
+/// The parts of a date, in the language of the interface.
+struct Moment {
+    day: String,
+    month: &'static str,
+    year: i32,
+    time: String,
+}
+
+impl Moment {
+    fn of(value: &glib::DateTime) -> Self {
+        Self {
+            day: format!("{:02}", value.day_of_month()),
+            month: match value.month() {
+                1 => tr_c("Short month name", "Jan"),
+                2 => tr_c("Short month name", "Feb"),
+                3 => tr_c("Short month name", "Mar"),
+                4 => tr_c("Short month name", "Apr"),
+                5 => tr_c("Short month name", "May"),
+                6 => tr_c("Short month name", "Jun"),
+                7 => tr_c("Short month name", "Jul"),
+                8 => tr_c("Short month name", "Aug"),
+                9 => tr_c("Short month name", "Sep"),
+                10 => tr_c("Short month name", "Oct"),
+                11 => tr_c("Short month name", "Nov"),
+                _ => tr_c("Short month name", "Dec"),
+            },
+            year: value.year(),
+            time: format!("{:02}:{:02}", value.hour(), value.minute()),
+        }
+    }
+
+    fn date(self) -> String {
+        let Self {
+            day, month, year, ..
+        } = self;
+        tr!("{day} {month} {year}", day, month, year)
+    }
+
+    fn date_and_time(self) -> String {
+        let Self {
+            day,
+            month,
+            year,
+            time,
+        } = self;
+        tr!("{day} {month} {year}, {time}", day, month, year, time)
+    }
+}
+
+/// The local calendar day, for noticing when "today" is over.
+pub(super) fn local_day() -> i32 {
+    glib::DateTime::now_local().map_or(0, |now| now.year() * 1_000 + now.day_of_year())
+}
+
+/// A date short enough for a list column. Recent files carry the time, older
+/// ones the year.
+pub(super) fn format_listed(seconds: i64) -> String {
+    glib::DateTime::now_local().map_or_else(
+        |_| format_timestamp(seconds),
+        |now| format_relative_to(seconds, &now),
+    )
+}
+
+fn format_relative_to(seconds: i64, now: &glib::DateTime) -> String {
+    const HALF_A_YEAR: i64 = 182 * 24 * 60 * 60;
+    let Ok(value) = glib::DateTime::from_unix_local(seconds) else {
+        return seconds.to_string();
+    };
+    let moment = Moment::of(&value);
+    if value.ymd() == now.ymd() {
+        tr!("Today, {time}", time = moment.time)
+    } else if (0..HALF_A_YEAR).contains(&(now.to_unix() - seconds)) {
+        let Moment {
+            day, month, time, ..
+        } = moment;
+        tr!("{day} {month}, {time}", day, month, time)
+    } else {
+        moment.date()
+    }
+}
+
+/// Date and time, for telling two versions of a file apart.
+pub(super) fn format_moment(seconds: i64) -> String {
+    glib::DateTime::from_unix_local(seconds).map_or_else(
+        |_| seconds.to_string(),
+        |value| Moment::of(&value).date_and_time(),
+    )
 }
 
 pub(super) fn format_mode(mode: u32) -> String {
@@ -204,8 +306,17 @@ pub(super) fn format_mode(mode: u32) -> String {
     format!("{symbolic} · {:04o}", mode & 0o7777)
 }
 
-pub(super) const fn plural(count: usize) -> &'static str {
-    if count == 1 { "" } else { "s" }
+pub(super) fn item_count(count: usize) -> String {
+    tr_n!(count, "{count} item", "{count} items")
+}
+
+/// The line that sums up a selection in the pane status and in the inspector.
+pub(super) fn selection_summary(marked: bool, count: usize, size: &str) -> String {
+    if marked {
+        tr!("{count} marked · {size}", count, size)
+    } else {
+        tr!("{count} selected · {size}", count, size)
+    }
 }
 
 pub(super) fn permission_triplet(mode: u32, shift: u32) -> String {
@@ -220,61 +331,45 @@ pub(super) fn permission_triplet(mode: u32, shift: u32) -> String {
 
 pub(super) fn preview_type_label(preview: &Preview) -> String {
     match &preview.payload {
-        PreviewPayload::Directory => "Folder".to_owned(),
-        PreviewPayload::Table(document) => format!("{} spreadsheet", document.format),
-        PreviewPayload::Markdown { .. } => "Markdown document".to_owned(),
-        PreviewPayload::Image { .. } => "Image".to_owned(),
+        PreviewPayload::Directory => tr("Folder").to_owned(),
+        PreviewPayload::Table(document) => tr!("{format} spreadsheet", format = document.format),
+        PreviewPayload::Markdown { .. } => tr("Markdown document").to_owned(),
+        PreviewPayload::Image { .. } => tr("Image").to_owned(),
         PreviewPayload::Pdf(document) => {
-            let page_count = document.pages.len();
-            format!("PDF document · {page_count} page{}", plural(page_count))
+            tr_n!(
+                count = document.pages.len(),
+                "PDF document · {count} page",
+                "PDF document · {count} pages"
+            )
         }
         PreviewPayload::Text {
             language: "Text", ..
-        } => "Plain text".to_owned(),
-        PreviewPayload::Text { language, .. } => format!("{language} source"),
-        PreviewPayload::Media { kind, .. } => (*kind).to_owned(),
+        } => tr("Plain text").to_owned(),
+        PreviewPayload::Text { language, .. } => tr!("{language} source", language),
+        PreviewPayload::Media { kind, .. } => tr(kind).to_owned(),
         PreviewPayload::Unsupported => entry_kind_label(preview.metadata.kind).to_owned(),
     }
 }
 
-pub(super) const fn entry_kind_label(kind: EntryKind) -> &'static str {
+pub(super) fn entry_kind_label(kind: EntryKind) -> &'static str {
     match kind {
-        EntryKind::Directory => "Folder",
-        EntryKind::File => "File",
-        EntryKind::Symlink => "Symbolic link",
-        EntryKind::Fifo => "Named pipe",
-        EntryKind::Socket => "Socket",
-        EntryKind::CharacterDevice => "Character device",
-        EntryKind::BlockDevice => "Block device",
-        EntryKind::Unknown => "Item",
+        EntryKind::Directory => tr("Folder"),
+        EntryKind::File => tr("File"),
+        EntryKind::Symlink => tr("Symbolic link"),
+        EntryKind::Fifo => tr("Named pipe"),
+        EntryKind::Socket => tr("Socket"),
+        EntryKind::CharacterDevice => tr("Character device"),
+        EntryKind::BlockDevice => tr("Block device"),
+        EntryKind::Unknown => tr("Item"),
     }
 }
 
-pub(super) const fn job_kind_label(kind: JobKind) -> &'static str {
+pub(super) fn job_kind_label(kind: JobKind) -> &'static str {
     match kind {
-        JobKind::Copy => "Copy",
-        JobKind::Move => "Move",
-        JobKind::Trash => "Move to Trash",
-        JobKind::DeletePermanent => "Delete",
-    }
-}
-
-pub(super) fn operation_log_label(message: &str) -> &str {
-    let lower = message.to_ascii_lowercase();
-    if lower.contains("permission") {
-        "Permissions"
-    } else if lower.contains("archive") {
-        "Archive"
-    } else if lower.contains("pdf") {
-        "PDF tools"
-    } else if lower.contains("image") {
-        "Image tools"
-    } else if lower.contains("connected") || lower.contains("server") {
-        "Remote storage"
-    } else if lower.contains("job") || lower.contains("copy") || lower.contains("move") {
-        "File operation"
-    } else {
-        "Activity"
+        JobKind::Copy => tr("Copy"),
+        JobKind::Move => tr("Move"),
+        JobKind::Trash => tr("Move to Trash"),
+        JobKind::DeletePermanent => tr("Delete"),
     }
 }
 
@@ -298,6 +393,24 @@ mod tests {
     fn sizes_are_human_readable() {
         assert_eq!(format_size(1_536, EntryKind::File), "1.5 KiB");
         assert_eq!(format_size(10, EntryKind::Directory), "—");
+    }
+
+    #[test]
+    fn list_dates_show_the_time_until_the_year_matters() {
+        let at = |year, month, day, hour| {
+            glib::DateTime::from_local(year, month, day, hour, 5, 0.0).unwrap()
+        };
+        let now = at(2026, 1, 10, 9);
+        let shown = |date: &glib::DateTime| format_relative_to(date.to_unix(), &now);
+        assert_eq!(shown(&at(2026, 1, 10, 0)), "Today, 00:05");
+        // Later today, from a clock that runs ahead.
+        assert_eq!(shown(&at(2026, 1, 10, 23)), "Today, 23:05");
+        assert!(shown(&at(2026, 1, 9, 23)).ends_with(", 23:05"));
+        assert!(!shown(&at(2026, 1, 9, 23)).contains("Today"));
+        // Last year, but not long ago.
+        assert!(shown(&at(2025, 12, 24, 18)).ends_with(", 18:05"));
+        assert!(shown(&at(2025, 6, 1, 18)).ends_with(" 2025"));
+        assert!(shown(&at(2026, 1, 11, 1)).ends_with(" 2026"));
     }
 
     #[test]
@@ -341,12 +454,5 @@ mod tests {
         assert_eq!(permission_triplet(0o754, 6), "R  W  X");
         assert_eq!(permission_triplet(0o754, 3), "R  ·  X");
         assert_eq!(permission_triplet(0o754, 0), "R  ·  ·");
-    }
-
-    #[test]
-    fn inspector_log_labels_group_related_events() {
-        assert_eq!(operation_log_label("Copy job 2 finished"), "File operation");
-        assert_eq!(operation_log_label("Updated permissions"), "Permissions");
-        assert_eq!(operation_log_label("Created PDF output"), "PDF tools");
     }
 }

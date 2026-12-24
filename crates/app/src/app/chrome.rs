@@ -15,8 +15,8 @@ pub(super) fn close_button() -> gtk::Button {
     )));
     button.add_css_class("window-action");
     button.add_css_class("window-close");
-    button.set_tooltip_text(Some("Close"));
-    button.update_property(&[gtk::accessible::Property::Label("Close")]);
+    button.set_tooltip_text(Some(tr("Close")));
+    button.update_property(&[gtk::accessible::Property::Label(tr("Close"))]);
     button.set_size_request(28, 28);
     button.set_valign(gtk::Align::Center);
     button

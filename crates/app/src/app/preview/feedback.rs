@@ -32,8 +32,8 @@ impl Feedback {
         description.set_ellipsize(gtk::pango::EllipsizeMode::End);
         description.set_selectable(true);
         description.set_focusable(false);
-        let retry = gtk::Button::with_label("Try Again");
-        let open = gtk::Button::with_label("Open With…");
+        let retry = gtk::Button::with_label(tr("Try Again"));
+        let open = gtk::Button::with_label(tr("Open With…"));
         if let Some(generation) = generation {
             actions::connect(&retry, input, generation, Action::Retry);
             actions::connect(&open, input, generation, Action::OpenWith);
@@ -59,8 +59,9 @@ impl Feedback {
     pub fn error(&self, message: &str, can_retry: bool) {
         self.icon
             .set_icon_name(Some("commander-triangle-alert-symbolic"));
-        self.title.set_label("Couldn’t load preview");
-        self.description.set_label(message);
+        self.title.set_label(tr("Couldn’t load preview"));
+        self.description
+            .set_label(&problem::explain(message).text());
         self.description.set_tooltip_text(Some(message));
         self.retry.set_visible(can_retry);
         self.open.set_visible(false);
@@ -72,9 +73,9 @@ impl Feedback {
             preview.metadata.kind,
             preview.path.file_name().unwrap_or_default(),
         );
-        self.title.set_label("No preview available");
+        self.title.set_label(tr("No preview available"));
         self.description
-            .set_label("This file can’t be displayed here.");
+            .set_label(tr("This file can’t be displayed here."));
         self.description.set_tooltip_text(None);
         self.retry.set_visible(false);
         self.open.set_visible(can_open);
@@ -82,9 +83,9 @@ impl Feedback {
 
     pub fn empty(&self) {
         self.icon.set_icon_name(Some("commander-file-symbolic"));
-        self.title.set_label("No item is focused");
+        self.title.set_label(tr("No item is focused"));
         self.description
-            .set_label("Choose a file or folder to preview.");
+            .set_label(tr("Choose a file or folder to preview."));
         self.description.set_tooltip_text(None);
         self.retry.set_visible(false);
         self.open.set_visible(false);

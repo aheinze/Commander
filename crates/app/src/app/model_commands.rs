@@ -45,7 +45,8 @@ impl AppModel {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.preview_state.loading = false;
-                self.preview_state.error = Some(format!("Could not unlock PDF preview: {error}"));
+                self.preview_state.error =
+                    Some(tr!("Could not unlock PDF preview: {error}", error));
             }
         }
     }
@@ -92,12 +93,13 @@ impl AppModel {
             .spawn(move || {
                 let cancel = CancelToken::new();
                 let result = crate::features::list_tree::load_tree_children(
-                    vfs.as_ref(),
+                    &vfs,
                     &path,
                     show_hidden,
                     sort,
                     &cancel,
-                );
+                )
+                .map_err(|error| error.to_string());
                 let _ = input.send(AppMsg::FolderExpanded {
                     pane,
                     path,
@@ -107,7 +109,7 @@ impl AppModel {
             }) {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
-                self.pane_mut(pane).error = Some(format!("Could not expand folder: {error}"));
+                self.pane_mut(pane).error = Some(tr!("Could not expand folder: {error}", error));
             }
         }
     }
@@ -193,49 +195,55 @@ impl AppModel {
         symbolic: bool,
         sender: &ComponentSender<Self>,
     ) {
+        if symbolic {
+            self.create_symlink(pane, target, destination, name, Access::User, sender);
+            return;
+        }
         let vfs = Arc::clone(&self.vfs);
         let input = sender.input_sender().clone();
         match thread::Builder::new()
             .name("commander-create-link".to_owned())
             .spawn(move || {
-                let outcome = if symbolic {
-                    crate::features::links::create_symlink(
-                        vfs.as_ref(),
-                        &target,
-                        &destination,
-                        OsStr::new(name.trim()),
-                    )
-                } else {
-                    crate::features::links::create_hard_link(
-                        vfs.as_ref(),
-                        &target,
-                        &destination,
-                        OsStr::new(name.trim()),
-                    )
-                };
-                match outcome {
-                    Ok(path) => {
-                        let kind = if symbolic { "symbolic" } else { "hard" };
-                        let _ = input.send(AppMsg::LinkActionFinished {
-                            pane,
-                            reveal: Some(path),
-                            result: Ok(format!("Created {kind} link")),
-                        });
-                    }
-                    Err(error) => {
-                        let _ = input.send(AppMsg::LinkActionFinished {
-                            pane,
-                            reveal: None,
-                            result: Err(error),
-                        });
-                    }
-                }
+                let result = crate::features::links::create_hard_link(
+                    vfs.as_ref(),
+                    &target,
+                    &destination,
+                    OsStr::new(name.trim()),
+                );
+                let _ = input.send(link_created(pane, result, tr("Created hard link")));
             }) {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
-                self.pane_mut(pane).error = Some(format!("Could not create link: {error}"));
+                self.pane_mut(pane).error = Some(tr!("Could not create link: {error}", error));
             }
         }
+    }
+
+    pub(super) fn create_symlink(
+        &mut self,
+        pane: PaneId,
+        target: VPath,
+        folder: VPath,
+        name: String,
+        access: Access,
+        sender: &ComponentSender<Self>,
+    ) {
+        let action = AdminAction::Link {
+            pane,
+            target: target.clone(),
+            folder: folder.clone(),
+            name: name.clone(),
+        };
+        self.run_protected(
+            "commander-create-link",
+            (access, action),
+            sender,
+            move |vfs| {
+                let name = OsStr::new(name.trim());
+                crate::features::links::create_symlink(vfs, &target, &folder, name)
+            },
+            move |result| link_created(pane, result, tr("Created symbolic link")),
+        );
     }
 
     pub(super) fn on_retarget_symlink(
@@ -243,28 +251,26 @@ impl AppModel {
         pane: PaneId,
         link: VPath,
         new_target: VPath,
+        access: Access,
         sender: &ComponentSender<Self>,
     ) {
-        let vfs = Arc::clone(&self.vfs);
-        let input = sender.input_sender().clone();
-        match thread::Builder::new()
-            .name("commander-retarget-link".to_owned())
-            .spawn(move || {
-                let result =
-                    crate::features::links::retarget_symlink(vfs.as_ref(), &link, &new_target)
-                        .map(|()| "Updated symlink target".to_owned());
-                let _ = input.send(AppMsg::LinkActionFinished {
-                    pane,
-                    reveal: Some(link),
-                    result,
-                });
-            }) {
-            Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => {
-                self.pane_mut(pane).error =
-                    Some(format!("Could not update symlink target: {error}"));
-            }
-        }
+        let action = AdminAction::Retarget {
+            pane,
+            link: link.clone(),
+            new_target: new_target.clone(),
+        };
+        let reveal = link.clone();
+        self.run_protected(
+            "commander-retarget-link",
+            (access, action),
+            sender,
+            move |vfs| crate::features::links::retarget_symlink(vfs, &link, &new_target),
+            move |result| AppMsg::LinkActionFinished {
+                pane,
+                reveal: Some(reveal),
+                result: result.map(|()| tr("Updated symlink target").to_owned()),
+            },
+        );
     }
 
     pub(super) fn on_open_trash(&mut self, sender: &ComponentSender<Self>) {
@@ -277,7 +283,8 @@ impl AppModel {
     pub(super) fn on_restore_from_trash(&mut self, pane: PaneId, sender: &ComponentSender<Self>) {
         let items = self.operation_sources(pane);
         if items.is_empty() {
-            self.pane_mut(pane).error = Some("Select one or more trashed items to restore".into());
+            self.pane_mut(pane).error =
+                Some(tr("Select one or more trashed items to restore").into());
             return;
         }
         let vfs = Arc::clone(&self.vfs);
@@ -287,17 +294,18 @@ impl AppModel {
             .spawn(move || {
                 let result =
                     crate::features::trash::restore_from_trash(vfs.as_ref(), &items).map(|count| {
-                        if count == 1 {
-                            "Restored 1 item from Trash".to_owned()
-                        } else {
-                            format!("Restored {count} items from Trash")
-                        }
+                        tr_n!(
+                            count,
+                            "Restored {count} item from Trash",
+                            "Restored {count} items from Trash"
+                        )
                     });
                 let _ = input.send(AppMsg::TrashActionFinished(result));
             }) {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
-                self.pane_mut(pane).error = Some(format!("Could not start Trash restore: {error}"));
+                self.pane_mut(pane).error =
+                    Some(tr!("Could not start Trash restore: {error}", error));
             }
         }
     }
@@ -310,11 +318,13 @@ impl AppModel {
             .spawn(move || {
                 let result = crate::features::trash::empty_trash(vfs.as_ref()).map(|count| {
                     if count == 0 {
-                        "Trash is already empty".to_owned()
-                    } else if count == 1 {
-                        "Emptied 1 item from Trash".to_owned()
+                        tr("Trash is already empty").to_owned()
                     } else {
-                        format!("Emptied {count} items from Trash")
+                        tr_n!(
+                            count,
+                            "Emptied {count} item from Trash",
+                            "Emptied {count} items from Trash"
+                        )
                     }
                 });
                 let _ = input.send(AppMsg::TrashActionFinished(result));
@@ -322,7 +332,7 @@ impl AppModel {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not empty Trash: {error}"));
+                    Some(tr!("Could not empty Trash: {error}", error));
             }
         }
     }
@@ -334,24 +344,35 @@ impl AppModel {
         name: String,
         sender: &ComponentSender<Self>,
     ) {
-        let destination = self.pane(pane).current_directory().clone();
-        let input = sender.input_sender().clone();
-        match thread::Builder::new()
-            .name("commander-new-template".to_owned())
-            .spawn(move || {
-                let result = crate::features::templates::create_from_template(
-                    &template,
-                    &destination,
-                    OsStr::new(name.trim()),
-                );
-                let _ = input.send(AppMsg::TemplateCreated { pane, result });
-            }) {
-            Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => {
-                self.pane_mut(pane).error =
-                    Some(format!("Could not create from template: {error}"));
-            }
-        }
+        let folder = self.pane(pane).current_directory().clone();
+        self.create_from_template(pane, template, folder, name, Access::User, sender);
+    }
+
+    pub(super) fn create_from_template(
+        &mut self,
+        pane: PaneId,
+        template: VPath,
+        folder: VPath,
+        name: String,
+        access: Access,
+        sender: &ComponentSender<Self>,
+    ) {
+        let action = AdminAction::Template {
+            pane,
+            template: template.clone(),
+            folder: folder.clone(),
+            name: name.clone(),
+        };
+        self.run_protected(
+            "commander-new-template",
+            (access, action),
+            sender,
+            move |vfs| {
+                let name = OsStr::new(name.trim());
+                crate::features::templates::create_from_template(vfs, &template, &folder, name)
+            },
+            move |result| AppMsg::TemplateCreated { pane, result },
+        );
     }
 
     pub(super) fn on_new_window(&mut self) -> Option<AppMsg> {
@@ -373,7 +394,7 @@ impl AppModel {
             Ok(_) => {}
             Err(error) => {
                 self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not open a new window: {error}"));
+                    Some(tr!("Could not open a new window: {error}", error));
             }
         }
         None
@@ -462,6 +483,7 @@ impl AppModel {
             pane.tabs_revision = pane.tabs_revision.wrapping_add(1);
             pane.selection_revision = pane.selection_revision.wrapping_add(1);
             pane.scroll_restore_epoch = pane.scroll_restore_epoch.wrapping_add(1);
+            pane.scroll_hold = false;
             pane.tree_revision = pane.tree_revision.wrapping_add(1);
             pane.miller_revision = pane.miller_revision.wrapping_add(1);
         }
@@ -512,7 +534,7 @@ impl AppModel {
             show_rename_dialog(source.clone(), sender);
         } else {
             self.pane_mut(self.active_pane).error =
-                Some("Select exactly one item to rename".to_owned());
+                Some(tr("Select exactly one item to rename").to_owned());
         }
         None
     }
@@ -521,7 +543,7 @@ impl AppModel {
         let sources = self.operation_sources(self.active_pane);
         if sources.is_empty() {
             self.pane_mut(self.active_pane).error =
-                Some("Select one or more items to rename".to_owned());
+                Some(tr("Select one or more items to rename").to_owned());
         } else {
             batch_rename_view::show(sources, self.rename_presets.clone(), sender);
         }
@@ -608,10 +630,12 @@ impl AppModel {
                 Ok(()) => {
                     self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
                     self.clipboard_provider = Some(provider);
+                    self.cut_files = paths.iter().filter(|_| cut).cloned().collect();
+                    self.cut_revision = self.cut_revision.wrapping_add(1);
                 }
                 Err(error) => {
                     self.pane_mut(self.active_pane).error =
-                        Some(format!("Could not copy files to the clipboard: {error}"))
+                        Some(tr!("Could not copy files to the clipboard: {error}", error))
                 }
             }
         }
@@ -625,7 +649,7 @@ impl AppModel {
         }
         if sources.is_empty() {
             self.pane_mut(self.active_pane).error =
-                Some("No item is available to delete".to_owned());
+                Some(tr("No item is available to delete").to_owned());
         } else {
             show_permanent_delete_dialog(
                 self.active_pane,
@@ -641,24 +665,24 @@ impl AppModel {
         let (pane, path) = if let Some(target) = self.folder_action_target.clone() {
             (target.pane, target.path)
         } else if let Some(path) = self.focused_path(self.active_pane) {
-            // A loaded preview already knows the mode. Without one (the inspector
-            // may be hidden), read it rather than guessing.
-            if let Some(mode) = self
-                .preview_state
-                .content
-                .as_ref()
-                .filter(|preview| preview.path == path)
-                .and_then(|preview| preview.metadata.mode)
-            {
-                show_permissions_dialog(path, mode, sender);
-                return None;
-            }
             (self.active_pane, path)
         } else {
             self.pane_mut(self.active_pane).error =
-                Some("Focus an item before editing permissions".to_owned());
+                Some(tr("Focus an item before editing permissions").to_owned());
             return None;
         };
+        self.inspect_permissions(pane, path, sender);
+        None
+    }
+
+    /// Reads what the permissions dialog starts from. Account names can come
+    /// from a directory service, so this never runs on the window's thread.
+    pub(super) fn inspect_permissions(
+        &mut self,
+        pane: PaneId,
+        path: VPath,
+        sender: &ComponentSender<Self>,
+    ) {
         let vfs = Arc::clone(&self.vfs);
         let input = sender.input_sender().clone();
         match thread::Builder::new()
@@ -666,27 +690,22 @@ impl AppModel {
             .spawn(move || {
                 let result = vfs
                     .stat(&path, false)
-                    .map_err(|error| format!("Could not read permissions: {error}"))
-                    .and_then(|metadata| {
-                        metadata
-                            .mode
-                            .ok_or_else(|| "Permissions are unavailable".to_owned())
-                    });
+                    .map_err(|error| tr!("Could not read permissions: {error}", error))
+                    .and_then(|metadata| dialogs::CurrentPermissions::read(&path, &metadata));
                 let _ = input.send(AppMsg::PermissionsInspected { pane, path, result });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not inspect permissions: {error}"))
+                    Some(tr!("Could not inspect permissions: {error}", error))
             }
         }
-        None
     }
 
     pub(super) fn on_create_archive(&mut self, sender: &ComponentSender<Self>) -> Option<AppMsg> {
         if self.operation_sources(self.active_pane).is_empty() {
             self.pane_mut(self.active_pane).error =
-                Some("Select one or more items to archive".to_owned());
+                Some(tr("Select one or more items to archive").to_owned());
         } else {
             show_create_archive_dialog(self.folder_action_input(sender));
         }
@@ -701,7 +720,7 @@ impl AppModel {
             show_image_conversion_dialog(sender);
         } else {
             self.pane_mut(self.active_pane).error =
-                Some("Focus a supported image file to convert".to_owned());
+                Some(tr("Focus a supported image file to convert").to_owned());
         }
         None
     }
@@ -718,7 +737,8 @@ impl AppModel {
             })
             .collect::<Vec<_>>();
         if sources.is_empty() {
-            self.pane_mut(self.active_pane).error = Some("Select one or more PDF files".to_owned());
+            self.pane_mut(self.active_pane).error =
+                Some(tr("Select one or more PDF files").to_owned());
         } else {
             show_pdf_tools_dialog(sources.len(), sender);
         }
@@ -941,7 +961,7 @@ impl AppModel {
                         sender,
                     );
                 } else {
-                    self.pane_mut(pane).error = Some("Select an item to link".to_owned());
+                    self.pane_mut(pane).error = Some(tr("Select an item to link").to_owned());
                 }
                 None
             }
@@ -955,7 +975,7 @@ impl AppModel {
                     dialogs::show_edit_symlink_dialog(pane, link, current, sender);
                 } else {
                     self.pane_mut(pane).error =
-                        Some("Select a symbolic link to edit its target".to_owned());
+                        Some(tr("Select a symbolic link to edit its target").to_owned());
                 }
                 None
             }
@@ -965,11 +985,11 @@ impl AppModel {
                 None
             }
             CommandId::Undo => {
-                self.start_history(HistoryDirection::Undo, sender);
+                self.start_history(HistoryDirection::Undo, Access::User, sender);
                 None
             }
             CommandId::Redo => {
-                self.start_history(HistoryDirection::Redo, sender);
+                self.start_history(HistoryDirection::Redo, Access::User, sender);
                 None
             }
             CommandId::ViewFile | CommandId::EditFile => Some(AppMsg::OpenCursor),
@@ -979,7 +999,7 @@ impl AppModel {
                     editor_view::show(Arc::clone(&self.vfs), path, sender);
                 } else {
                     self.pane_mut(pane).error =
-                        Some("Select a regular file to open in Quick Edit".to_owned());
+                        Some(tr("Select a regular file to open in Quick Edit").to_owned());
                 }
                 None
             }
@@ -989,7 +1009,7 @@ impl AppModel {
                     dialogs::show_unlock_pdf_preview_dialog(path, sender);
                 } else {
                     self.pane_mut(pane).error =
-                        Some("Select a PDF file to unlock its preview".to_owned());
+                        Some(tr("Select a PDF file to unlock its preview").to_owned());
                 }
                 None
             }
@@ -1005,7 +1025,7 @@ impl AppModel {
                 let sources = self.operation_sources(pane);
                 if sources.is_empty() {
                     self.pane_mut(pane).error =
-                        Some("Select one or more items to generate SHA256SUMS".to_owned());
+                        Some(tr("Select one or more items to generate SHA256SUMS").to_owned());
                     return;
                 }
                 let vfs = Arc::clone(&self.vfs);
@@ -1032,12 +1052,14 @@ impl AppModel {
                                     &target,
                                     dualpane_core::SizeHint::Exact(content.len() as u64),
                                 )
-                                .map_err(|e| format!("Could not create manifest: {e}"))?;
+                                .map_err(|e| tr!("Could not create manifest: {e}", e))?;
                             std::io::Write::write_all(&mut writer, content.as_bytes())
-                                .map_err(|e| format!("Could not write manifest: {e}"))?;
-                            Ok(format!(
-                                "Wrote {} ({count} file(s))",
-                                target
+                                .map_err(|e| tr!("Could not write manifest: {e}", e))?;
+                            Ok(tr_n!(
+                                count,
+                                "Wrote {name} ({count} file)",
+                                "Wrote {name} ({count} files)",
+                                name = target
                                     .file_name()
                                     .map_or_else(|| target.to_string(), display_name)
                             ))
@@ -1053,7 +1075,7 @@ impl AppModel {
                 let pane = self.active_pane;
                 let Some((manifest, EntryKind::File)) = self.focused_item(pane) else {
                     self.pane_mut(pane).error =
-                        Some("Select a checksum manifest file (e.g. SHA256SUMS)".to_owned());
+                        Some(tr("Select a checksum manifest file (e.g. SHA256SUMS)").to_owned());
                     return;
                 };
                 let vfs = Arc::clone(&self.vfs);
@@ -1093,8 +1115,9 @@ impl AppModel {
                 {
                     self.start_archive_browse(self.active_pane, path, sender);
                 } else {
-                    self.pane_mut(self.active_pane).error =
-                        Some("Select a ZIP, 7Z, TAR, TAR.GZ or TGZ archive to browse".to_owned());
+                    self.pane_mut(self.active_pane).error = Some(
+                        tr("Select a ZIP, 7Z, TAR, TAR.GZ or TGZ archive to browse").to_owned(),
+                    );
                 }
                 None
             }
@@ -1179,7 +1202,7 @@ impl AppModel {
                     power_tools::compare(Arc::clone(&self.vfs), left, right);
                 } else {
                     self.pane_mut(self.active_pane).error =
-                        Some("Select two files, or focus one file in each panel".into());
+                        Some(tr("Select two files, or focus one file in each panel").into());
                 }
                 None
             }
@@ -1199,5 +1222,20 @@ impl AppModel {
             };
             let _ = sender.input_sender().send(message);
         }
+    }
+}
+
+fn link_created(pane: PaneId, result: Result<VPath, String>, message: &str) -> AppMsg {
+    match result {
+        Ok(path) => AppMsg::LinkActionFinished {
+            pane,
+            reveal: Some(path),
+            result: Ok(message.to_owned()),
+        },
+        Err(error) => AppMsg::LinkActionFinished {
+            pane,
+            reveal: None,
+            result: Err(error),
+        },
     }
 }

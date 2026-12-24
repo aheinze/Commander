@@ -6,20 +6,20 @@ impl PaneState {
     pub(super) fn selection_size_label(&self) -> String {
         let measure = &self.selection_size;
         if measure.loading {
-            "Calculating size…".to_owned()
+            tr("Calculating size…").to_owned()
         } else if let Some(result) = &measure.result {
             let size = format_size(result.bytes, EntryKind::File);
             if result.skipped == 0 {
                 size
             } else if result.bytes == 0 {
-                "Size unavailable".to_owned()
+                tr("Size unavailable").to_owned()
             } else {
-                format!("{size} (partial)")
+                tr!("{size} (partial)", size)
             }
         } else if measure.error.is_some() {
-            "Size unavailable".to_owned()
+            tr("Size unavailable").to_owned()
         } else {
-            "Calculating size…".to_owned()
+            tr("Calculating size…").to_owned()
         }
     }
 
@@ -156,7 +156,7 @@ fn measure_selected_entries_with_extra(
 ) -> Result<FolderMeasureResult, String> {
     cancel
         .check()
-        .map_err(|_| "Size calculation cancelled".to_owned())?;
+        .map_err(|_| tr("Size calculation cancelled").to_owned())?;
     let mut paths = BTreeSet::new();
     let mut found = BTreeSet::new();
     // Resolve selection keys in the worker, including selected Miller ancestors.
@@ -165,7 +165,7 @@ fn measure_selected_entries_with_extra(
         for entry in listing.rows() {
             cancel
                 .check()
-                .map_err(|_| "Size calculation cancelled".to_owned())?;
+                .map_err(|_| tr("Size calculation cancelled").to_owned())?;
             let key = SelectionKey::for_entry(listing.parent(), entry);
             if selection.contains(&key) {
                 found.insert(key);

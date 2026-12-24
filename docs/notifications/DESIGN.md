@@ -12,12 +12,12 @@ typography:
     fontFamily: 'Inter, Cantarell, sans-serif'
     fontSize: "13px"
 rounded:
-  toast: "8px"
-  toast-button: "4px"
+  toast: "10px"
+  toast-button: "6px"
 spacing:
   toast-margin: "12px"
   content-gap: "10px"
-  content-block-padding: "4px"
+  content-block-padding: "6px"
 components:
   toast:
     backgroundColor: "{colors.carelo-toolbar}"
@@ -33,10 +33,13 @@ components:
 
 This scope documents transient feedback in the native GTK4/libadwaita application.
 Compact toasts float above the working surface without adding inline error or
-information rows. They inherit Commander's Carelo palette and bundled Lucide icons.
+information rows. An error reads as two lines: what did not work, then why and what
+to try. They inherit Commander's Carelo palette and bundled Lucide icons.
 
 The implementation authority is [notifications.rs](../../crates/app/src/app/notifications.rs)
 and the notification rules in [style.css](../../crates/app/assets/style.css).
+[problem.rs](../../crates/app/src/app/problem.rs) turns technical failures into those
+two lines and keeps the original text for **Details**.
 This extends the existing appearance; it does not define a new application identity.
 
 ## Colors
@@ -44,7 +47,7 @@ This extends the existing appearance; it does not define a new application ident
 The Carelo values above record the built-in dark defaults. Runtime appearance and
 desktop palettes remain authoritative for the toolbar surface, foreground, muted
 information icon, and accent success icon. The error triangle uses the fixed error
-color. Icon shape and accessible severity labels distinguish all three kinds.
+color, darkened in light appearance. Icon shape and accessible severity labels distinguish all three kinds.
 The fine border follows the foreground through `carelo_separator` at 8% opacity.
 
 ## Typography
@@ -52,7 +55,8 @@ The fine border follows the foreground through `carelo_separator` at 8% opacity.
 Toast copy uses the application sans-serif body type. Render messages as plain text,
 including filenames containing markup characters. Wrap at words or characters for
 long paths and Unicode; show up to three lines with an ellipsis and a maximum width
-of 58 characters. The full message remains in the tooltip.
+of 58 characters. The full message remains in the tooltip. The first line of a
+two-line error is semibold; its reason uses the same size at 78% opacity.
 
 ## Layout
 
@@ -83,10 +87,21 @@ its color while retaining the same compact surface and message layout.
 - Suppress the same kind and message for two seconds on the same overlay. Model
   observation and dialog feedback state also prevent unchanged errors from
   replaying during redraws, resizing, progress ticks, or repeated validation.
-- Errors offer **Copy** unless they have an explicit action. Information and
-  success offer **Copy** for text longer than 160 characters or containing a
-  newline. Copy preserves the full trimmed message. Custom action removal offers
-  **Undo**; remote connection failures offer **Options** to open recovery choices.
+- **Details** appears only when the toast leaves something out: a technical message
+  was put into plain words, or the text is too long for three lines of a compact
+  sheet. It opens the original text in an alert sheet with **Copy Details**, which
+  confirms with “Copied” and keeps the sheet open. Short validation messages have no
+  button. Renaming and custom action removal offer **Undo**; remote connection
+  failures offer **Options** to open recovery choices. An Undo toast closes as soon
+  as a later change makes it act on something else.
+- Finished jobs do not raise a toast. The activity strip already shows them, with
+  Undo beside the status.
+- Desktop notifications are for a window nobody is looking at: failures, questions,
+  and jobs of five seconds or more. Title: what happened to which items. Body: where
+  to, or the reason in plain words. Never claim items a skipped conflict left out.
+- Name the item and not its path or temporary copy. Never show an error number or an
+  internal step as the message itself; add new steps to `describe` in `problem.rs`.
+- Job cards, folder errors, previews and dialog banners use the same two lines.
 - Field validation waits 650ms and only emits the latest message while the field
   remains mapped. Its tooltip and accessible Description retain the current
   diagnostic after dismissal and clear when the field becomes valid. Toast labels

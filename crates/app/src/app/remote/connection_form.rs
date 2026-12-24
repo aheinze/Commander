@@ -38,18 +38,18 @@ impl ConnectionForm {
 
         let conn_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
         conn_card.add_css_class("dialog-card");
-        let name = entry("Optional · shown in the sidebar");
-        name.set_tooltip_text(Some("Leave blank to use the server address"));
-        conn_card.append(&field_row("Name", &name).0);
+        let name = entry(tr("Optional · shown in the sidebar"));
+        name.set_tooltip_text(Some(tr("Leave blank to use the server address")));
+        conn_card.append(&field_row(tr("Name"), &name).0);
         let ssh_hosts = crate::features::ssh_config::discover_hosts();
         let ssh_picker = if !ssh_hosts.is_empty() {
-            let mut ssh_labels = vec!["Pick from ~/.ssh/config…".to_owned()];
+            let mut ssh_labels = vec![tr("Pick from ~/.ssh/config…").to_owned()];
             ssh_labels.extend(ssh_hosts.iter().map(|host| host.display_label()));
             let dropdown = gtk::DropDown::from_strings(
                 &ssh_labels.iter().map(String::as_str).collect::<Vec<_>>(),
             );
-            dropdown.set_tooltip_text(Some("Pre-fill SFTP fields from ~/.ssh/config"));
-            conn_card.append(&field_row("SSH config", &dropdown).0);
+            dropdown.set_tooltip_text(Some(tr("Pre-fill SFTP fields from ~/.ssh/config")));
+            conn_card.append(&field_row(tr("SSH config"), &dropdown).0);
             Some(dropdown)
         } else {
             None
@@ -60,59 +60,62 @@ impl ConnectionForm {
             .iter()
             .map(|protocol| {
                 if protocol.available() {
-                    protocol.label.to_owned()
+                    tr(protocol.label).to_owned()
                 } else {
-                    format!("{} · not installed", protocol.label)
+                    tr!("{name} · not installed", name = tr(protocol.label))
                 }
             })
             .collect();
         let protocol =
             gtk::DropDown::from_strings(&labels.iter().map(String::as_str).collect::<Vec<_>>());
-        conn_card.append(&field_row("Connection", &protocol).0);
-        let host = entry("Hostname or paste a server URL");
+        conn_card.append(&field_row(tr("Connection"), &protocol).0);
+        let host = entry(tr("Hostname or paste a server URL"));
         let port = entry("22");
         port.set_width_chars(5);
         port.set_max_width_chars(5);
         port.set_input_purpose(gtk::InputPurpose::Digits);
         port.set_hexpand(false);
-        port.update_property(&[gtk::accessible::Property::Label("Port")]);
-        port.set_tooltip_text(Some("Leave blank to use the default port"));
+        port.update_property(&[gtk::accessible::Property::Label(tr("Port"))]);
+        port.set_tooltip_text(Some(tr("Leave blank to use the default port")));
         let server = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         host.set_hexpand(true);
         server.append(&host);
-        let port_label = gtk::Label::new(Some("Port"));
+        let port_label = gtk::Label::new(Some(tr("Port")));
         port_label.add_css_class("remote-field-label");
         port_label.set_margin_start(4);
         port_label.set_mnemonic_widget(Some(&port));
         server.append(&port_label);
         server.append(&port);
-        conn_card.append(&field_row("Server", &server).0);
-        host.update_property(&[gtk::accessible::Property::Label("Server")]);
-        let folder = entry("/ · server root");
-        let (folder_row, folder_label) = field_row("Folder", &folder);
+        conn_card.append(&field_row(tr("Server"), &server).0);
+        host.update_property(&[gtk::accessible::Property::Label(tr("Server"))]);
+        let folder = entry(tr("/ · server root"));
+        let (folder_row, folder_label) = field_row(tr("Folder"), &folder);
         conn_card.append(&folder_row);
         root.append(&conn_card);
 
         let auth = gtk::Box::new(gtk::Orientation::Vertical, 8);
         auth.add_css_class("dialog-card");
         auth.add_css_class("remote-auth");
-        let anonymous = gtk::CheckButton::with_label("Anonymous login");
+        let anonymous = gtk::CheckButton::with_label(tr("Anonymous login"));
         let (anonymous_row, _) = field_row("", &anonymous);
         auth.append(&anonymous_row);
         let named = gtk::Box::new(gtk::Orientation::Vertical, 8);
-        let username = entry("Username");
-        named.append(&field_row("Username", &username).0);
+        let username = entry(tr("Username"));
+        named.append(&field_row(tr("Username"), &username).0);
         let password = gtk::PasswordEntry::new();
         password.set_show_peek_icon(true);
         password.set_activates_default(true);
-        password.set_placeholder_text(Some("Optional · ask when connecting"));
-        named.append(&field_row("Password", &password).0);
-        let domain = entry("Optional workgroup or domain");
-        let (domain_row, _) = field_row("Domain", &domain);
+        password.set_placeholder_text(Some(tr("Optional · ask when connecting")));
+        named.append(&field_row(tr("Password"), &password).0);
+        let domain = entry(tr("Optional workgroup or domain"));
+        let (domain_row, _) = field_row(tr("Domain"), &domain);
         named.append(&domain_row);
-        let remember =
-            gtk::DropDown::from_strings(&["Do not save", "Until logout", "Save in keyring"]);
-        named.append(&field_row("Password storage", &remember).0);
+        let remember = gtk::DropDown::from_strings(&[
+            tr("Do not save"),
+            tr("Until logout"),
+            tr("Save in keyring"),
+        ]);
+        named.append(&field_row(tr("Password storage"), &remember).0);
         auth.append(&named);
         root.append(&auth);
         let hint = caption();
@@ -220,9 +223,9 @@ impl ConnectionForm {
         {
             let has_password = !self.0.password.text().is_empty();
             save_btn.set_sensitive(ready && !has_password);
-            save_btn.set_tooltip_text(has_password.then_some(
+            save_btn.set_tooltip_text(has_password.then_some(tr(
                 "Choose Save and connect to use the password and its storage preference",
-            ));
+            )));
             if let Some(connect_btn) = &connect_btn {
                 if has_password {
                     save_btn.remove_css_class("suggested-action");
@@ -349,7 +352,7 @@ impl ConnectionForm {
             && !fields.anonymous
             && fields.username.trim().is_empty()
         {
-            return Err("Enter a username or choose Anonymous login.");
+            return Err(tr(connection::USERNAME));
         }
         Ok(connection)
     }
@@ -387,14 +390,17 @@ impl ConnectionForm {
         w.port
             .set_placeholder_text(Some(&protocol.port.to_string()));
         w.port
-            .set_tooltip_text(Some(&format!("Port · default {}", protocol.port)));
+            .set_tooltip_text(Some(&tr!("Port · default {port}", port = protocol.port)));
         let smb = protocol.scheme == "smb";
-        w.folder_label
-            .set_label(if smb { "Share / folder" } else { "Folder" });
+        w.folder_label.set_label(if smb {
+            tr("Share / folder")
+        } else {
+            tr("Folder")
+        });
         w.folder.set_placeholder_text(Some(if smb {
             "/share/optional/folder"
         } else {
-            "/ · server root"
+            tr("/ · server root")
         }));
         w.auth.set_visible(protocol.scheme != "nfs");
         w.domain_row.set_visible(smb);
@@ -403,19 +409,19 @@ impl ConnectionForm {
         w.anonymous_row.set_visible(guest_supported);
         w.anonymous
             .set_label(Some(if smb || protocol.scheme == "afp" {
-                "Connect as guest"
+                tr("Connect as guest")
             } else {
-                "Anonymous login"
+                tr("Anonymous login")
             }));
         w.named.set_sensitive(!w.anonymous.is_active());
         w.remember.set_sensitive(!w.password.text().is_empty());
         let available = protocol.available();
         let missing = (!available).then(|| protocol.missing_backend());
         w.hint.set_label(missing.as_deref().unwrap_or(match protocol.scheme {
-            "sftp" => "Leave the password blank to use an SSH key, a saved login, or a sign-in prompt.",
-            "ftp" => "FTP sends login details without encryption. Choose FTP · TLS or SFTP for encrypted access.",
-            "nfs" => "Access uses the server’s export permissions and your local user identity.",
-            _ => "Leave the password blank to use a saved login or sign in when connecting.",
+            "sftp" => tr("Leave the password blank to use an SSH key, a saved login, or a sign-in prompt."),
+            "ftp" => tr("FTP sends login details without encryption. Choose FTP · TLS or SFTP for encrypted access."),
+            "nfs" => tr("Access uses the server’s export permissions and your local user identity."),
+            _ => tr("Leave the password blank to use a saved login or sign in when connecting."),
         }));
         if available {
             w.hint.remove_css_class("error");
@@ -436,13 +442,14 @@ impl ConnectionForm {
                 w.host.remove_css_class("error");
                 w.port.remove_css_class("error");
                 w.username.remove_css_class("error");
-                let show_error = !w.host.text().is_empty()
-                    || error.contains("Port")
-                    || error.contains("port")
-                    || error.contains("username");
-                let target_entry = if error.contains("Port") || error.contains("port") {
+                let about_port = [connection::PORT_RANGE, connection::PORT_AFP]
+                    .iter()
+                    .any(|known| error == tr(known));
+                let about_username = error == tr(connection::USERNAME);
+                let show_error = !w.host.text().is_empty() || about_port || about_username;
+                let target_entry = if about_port {
                     &w.port
-                } else if error.contains("username") {
+                } else if about_username {
                     &w.username
                 } else {
                     &w.host

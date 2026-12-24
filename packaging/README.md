@@ -73,7 +73,9 @@ without `gvfs-fuse`. Debian and RPM packages recommend these together with
 network). nFPM cannot write Arch optional dependencies, so tell Arch users to install
 `gvfs` plus `gvfs-smb` or `gvfs-nfs` as needed; `libsecret` and `avahi` provide the
 helper tools. Without a backend, the connection form marks that protocol as not
-installed and names the package. The AppImage bundles its own GIO, which reaches
+installed and names the package. Working with protected files as administrator uses
+GVfs's `admin` backend, which is part of `gvfs` on Fedora and Arch and of
+`gvfs-backends` on Debian and Ubuntu. The AppImage bundles its own GIO, which reaches
 the host's GVfs daemons only through GVfs's GIO module; `release.py` refuses to build
 an AppImage without `libgvfsdbus.so`, so install `gvfs` on the build host. Native
 packages use system GTK libraries. AppImage bundles libraries, GTK resources,

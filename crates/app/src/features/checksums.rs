@@ -1,6 +1,7 @@
 //! GNU-compatible `SHA256SUMS` / `.sha256` / `.sha512` checksum manifest
 //! generation and verification in pure Rust.
 
+use dualpane_core::{tr, tr_n};
 use std::io::Read;
 use std::path::{Component, Path};
 
@@ -89,10 +90,19 @@ impl ManifestReport {
         let missing = self.missing();
         let errors = self.errors();
         if failed == 0 && missing == 0 && errors == 0 {
-            format!("All {passed} of {total} file(s) verified OK")
+            tr_n!(
+                total,
+                "{total} file verified OK",
+                "All {total} files verified OK"
+            )
         } else {
-            format!(
-                "{passed} OK · {failed} mismatch · {missing} missing · {errors} error(s) (of {total})"
+            tr!(
+                "{passed} OK · {failed} mismatch · {missing} missing · {errors} unreadable (of {total})",
+                passed,
+                failed,
+                missing,
+                errors,
+                total
             )
         }
     }
@@ -112,7 +122,7 @@ pub fn hash_file(
             loop {
                 cancel
                     .check()
-                    .map_err(|_| "Checksum cancelled".to_owned())?;
+                    .map_err(|_| tr("Checksum cancelled").to_owned())?;
                 let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
                 if n == 0 {
                     break;
@@ -126,7 +136,7 @@ pub fn hash_file(
             loop {
                 cancel
                     .check()
-                    .map_err(|_| "Checksum cancelled".to_owned())?;
+                    .map_err(|_| tr("Checksum cancelled").to_owned())?;
                 let n = reader.read(&mut buffer).map_err(|e| e.to_string())?;
                 if n == 0 {
                     break;
@@ -151,7 +161,7 @@ pub fn generate_manifest(
     while let Some(path) = stack.pop() {
         cancel
             .check()
-            .map_err(|_| "Checksum cancelled".to_owned())?;
+            .map_err(|_| tr("Checksum cancelled").to_owned())?;
         let meta = vfs.stat(&path, false).map_err(|e| e.to_string())?;
         match meta.kind {
             EntryKind::File => files.push(path),
@@ -172,7 +182,7 @@ pub fn generate_manifest(
     }
     files.sort();
     if files.is_empty() {
-        return Err("No regular files selected to hash".to_owned());
+        return Err(tr("No regular files selected to hash").to_owned());
     }
     let mut output = String::new();
     for file in &files {
@@ -195,22 +205,22 @@ pub fn verify_manifest(
 ) -> Result<ManifestReport, String> {
     cancel
         .check()
-        .map_err(|_| "Verification cancelled".to_owned())?;
+        .map_err(|_| tr("Verification cancelled").to_owned())?;
     let base_dir = manifest_path
         .parent()
-        .ok_or_else(|| "Manifest has no parent directory".to_owned())?;
+        .ok_or_else(|| tr("Manifest has no parent directory").to_owned())?;
     let mut raw = String::new();
     vfs.open_read(manifest_path)
-        .map_err(|e| format!("Could not open manifest: {e}"))?
+        .map_err(|e| tr!("Could not open manifest: {e}", e))?
         .take(4 * 1_024 * 1_024)
         .read_to_string(&mut raw)
-        .map_err(|e| format!("Could not read manifest: {e}"))?;
+        .map_err(|e| tr!("Could not read manifest: {e}", e))?;
 
     let mut report = ManifestReport::default();
     for line in raw.lines() {
         cancel
             .check()
-            .map_err(|_| "Verification cancelled".to_owned())?;
+            .map_err(|_| tr("Verification cancelled").to_owned())?;
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
             continue;
@@ -221,7 +231,7 @@ pub fn verify_manifest(
         let Some(algorithm) = ChecksumAlgorithm::from_hex_len(expected_hex.len()) else {
             report.entries.push(VerifiedEntry {
                 relative_path: rel_path.to_owned(),
-                status: EntryStatus::Error("Unsupported hash length".to_owned()),
+                status: EntryStatus::Error(tr("Unsupported hash length").to_owned()),
             });
             continue;
         };
@@ -237,7 +247,7 @@ pub fn verify_manifest(
             report.entries.push(VerifiedEntry {
                 relative_path: rel_path.to_owned(),
                 status: EntryStatus::Error(
-                    "Refused unsafe path outside manifest directory".to_owned(),
+                    tr("Refused unsafe path outside manifest directory").to_owned(),
                 ),
             });
             continue;
@@ -282,7 +292,7 @@ pub fn verify_manifest(
         }
     }
     if report.entries.is_empty() {
-        return Err("No valid checksum entries found in manifest".to_owned());
+        return Err(tr("No valid checksum entries found in manifest").to_owned());
     }
     Ok(report)
 }

@@ -231,7 +231,7 @@ impl AppModel {
             Err(error) => {
                 self.preview_state.loading = false;
                 self.preview_state.cancel = None;
-                self.preview_state.error = Some(format!("Could not start preview: {error}"));
+                self.preview_state.error = Some(tr!("Could not start preview: {error}", error));
             }
         }
     }
@@ -257,7 +257,7 @@ impl AppModel {
             Err(error) => {
                 self.folder_measure.loading = false;
                 self.folder_measure.cancel = None;
-                self.folder_measure.error = Some(format!("Could not measure folder: {error}"));
+                self.folder_measure.error = Some(tr!("Could not measure folder: {error}", error));
             }
         }
     }
@@ -291,8 +291,15 @@ impl AppModel {
     ) {
         self.tool_cancel = None;
         match result {
-            Ok(outputs) => self
-                .push_operation_log(format!("PDF operation created {} output(s)", outputs.len())),
+            Ok(outputs) => self.push_operation_log(
+                OperationLogTopic::Pdf,
+                OperationLogStatus::Success,
+                tr_n!(
+                    count = outputs.len(),
+                    "PDF operation created {count} file",
+                    "PDF operation created {count} files"
+                ),
+            ),
             Err(error) => self.pane_mut(self.active_pane).error = Some(error),
         }
         self.start_listing(PaneId::Left, sender);

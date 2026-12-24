@@ -650,7 +650,7 @@ impl TerminalWidgets {
         let surface = gtk::DrawingArea::new();
         let tabs = TerminalTabs::new(sender.input_sender(), &surface);
         panel.append(&tabs.root);
-        surface.update_property(&[gtk::accessible::Property::Label("Interactive terminal")]);
+        surface.update_property(&[gtk::accessible::Property::Label(tr("Interactive terminal"))]);
         surface.add_css_class("terminal-surface");
         surface.set_focusable(true);
         surface.set_focus_on_click(true);
@@ -826,15 +826,20 @@ impl TerminalWidgets {
         let (context_menu, context_actions) = context_menu::context_action_menu();
         context_menu.add_css_class("compact-context-menu");
         context_menu.set_parent(&surface);
-        let copy =
-            context_menu_item_button("Copy", "commander-copy-symbolic", Some("Ctrl+Shift+C"));
-        let paste = context_menu_item_button(
-            "Paste",
-            "commander-clipboard-symbolic",
-            Some("Ctrl+Shift+V"),
+        let copy = context_menu_item_button(
+            tr("Copy"),
+            "commander-copy-symbolic",
+            Some(tr("Ctrl+Shift+C")),
         );
-        let select_all = context_menu_item_button("Select All", "commander-list-symbolic", None);
-        let clear = context_menu_item_button("Clear Terminal", "commander-circle-x-symbolic", None);
+        let paste = context_menu_item_button(
+            tr("Paste"),
+            "commander-clipboard-symbolic",
+            Some(tr("Ctrl+Shift+V")),
+        );
+        let select_all =
+            context_menu_item_button(tr("Select All"), "commander-list-symbolic", None);
+        let clear =
+            context_menu_item_button(tr("Clear Terminal"), "commander-circle-x-symbolic", None);
         for button in [&copy, &paste, &select_all] {
             context_actions.append(button);
         }
@@ -968,9 +973,9 @@ impl TerminalWidgets {
                     .is_some_and(|screen| screen.borrow().selection.is_some());
                 copy.set_sensitive(has_selection);
                 copy.set_tooltip_text(Some(if has_selection {
-                    "Copy · Ctrl+Shift+C"
+                    tr("Copy · Ctrl+Shift+C")
                 } else {
-                    "Select terminal text to copy"
+                    tr("Select terminal text to copy")
                 }));
                 context_menu.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
                 context_menu.popup();

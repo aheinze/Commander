@@ -28,9 +28,9 @@ impl Presentation {
         applied.set_xalign(0.0);
         applied.set_ellipsize(gtk::pango::EllipsizeMode::End);
         applied.set_single_line_mode(true);
-        let previous = gtk::Label::new(Some(
+        let previous = gtk::Label::new(Some(tr(
             "Previous results · Press Enter in the search field to update",
-        ));
+        )));
         previous.add_css_class("search-previous");
         previous.set_xalign(0.0);
         previous.set_wrap(true);
@@ -78,7 +78,11 @@ impl Presentation {
                 .as_ref()
                 .is_some_and(|options| !same_criteria(options, &draft));
         self.previous.set_visible(stale);
-        let label = if stale { "Update results" } else { "Search" };
+        let label = if stale {
+            tr("Update results")
+        } else {
+            tr("Search")
+        };
         if self.run.label().as_deref() != Some(label) {
             self.run.set_label(label);
         }
@@ -98,9 +102,9 @@ impl Presentation {
         let summary = if let Some(session) = session {
             format!("{} · {}", description(&session.options), session.root)
         } else if let Some(tag) = &model.search_tag {
-            format!("Tag {tag} · All locations")
+            tr!("Tag {tag} · All locations", tag = tag_name(tag))
         } else {
-            format!("In {folder}")
+            tr!("In {folder}", folder)
         };
         if self.applied.text().as_str() != summary {
             self.applied.set_text(&summary);
@@ -109,42 +113,55 @@ impl Presentation {
         self.refresh.set_visible(session.is_some());
         self.refresh.set_sensitive(!model.search_loading);
         self.run
-            .set_tooltip_text(Some(&format!("Search in {folder}")));
+            .set_tooltip_text(Some(&tr!("Search in {folder}", folder)));
         let report = &model.search_results;
         self.empty.set_visible(report.hits.is_empty());
         if !report.hits.is_empty() {
             return;
         }
+        let failure = model
+            .search_error
+            .as_ref()
+            .or(report.first_error.as_ref())
+            .map(|error| problem::explain(error).text());
         let (heading, hint) = if model.search_loading {
-            ("Searching…", "Results will appear as files are found.")
+            (
+                tr("Searching…"),
+                tr("Results will appear as files are found."),
+            )
         } else if let Some(error) = &model.search_error {
-            if error == "Search stopped" {
-                ("Search stopped", "Run the search again to start over.")
+            if error == tr("Search stopped") {
+                (
+                    tr("Search stopped"),
+                    tr("Run the search again to start over."),
+                )
             } else {
-                ("Couldn’t complete the search", error.as_str())
+                (
+                    tr("Couldn’t complete the search"),
+                    failure.as_deref().unwrap_or(error),
+                )
             }
         } else if report.skipped_entries > 0 || report.first_error.is_some() {
             (
-                "No matches in the items searched",
-                report
-                    .first_error
+                tr("No matches in the items searched"),
+                failure
                     .as_deref()
-                    .unwrap_or("Some items could not be searched."),
+                    .unwrap_or(tr("Some items could not be searched.")),
             )
         } else if session.is_some() {
             (
-                "No matches found",
-                "Try a shorter query or remove a filter.",
+                tr("No matches found"),
+                tr("Try a shorter query or remove a filter."),
             )
         } else if model.search_tag.is_some() {
             (
-                "No files with this tag",
-                "Choose another tag or search the current folder.",
+                tr("No files with this tag"),
+                tr("Choose another tag or search the current folder."),
             )
         } else {
             (
-                "Search this folder and its subfolders",
-                "Enter a name or path. Turn on Contents to search inside files.",
+                tr("Search this folder and its subfolders"),
+                tr("Enter a name or path. Turn on Contents to search inside files."),
             )
         };
         self.icon
@@ -179,16 +196,16 @@ fn same_criteria(a: &SearchOptions, b: &SearchOptions) -> bool {
 pub(super) fn description(o: &SearchOptions) -> String {
     let mut parts = Vec::new();
     if !o.query.is_empty() {
-        parts.push(format!("“{}”", o.query));
+        parts.push(tr!("“{name}”", name = o.query));
     }
     for (enabled, label) in [
-        (o.search_content, "Contents"),
-        (o.regex, "Regex"),
-        (o.wildcards, "Wildcards"),
-        (o.case_sensitive, "Match case"),
-        (o.include_hidden, "Hidden"),
-        (o.include_ignored, "Ignored"),
-        (!o.include_symlinks, "Skip links"),
+        (o.search_content, tr("Contents")),
+        (o.regex, tr("Regex")),
+        (o.wildcards, tr("Wildcards")),
+        (o.case_sensitive, tr("Match case")),
+        (o.include_hidden, tr("Hidden")),
+        (o.include_ignored, tr("Ignored")),
+        (!o.include_symlinks, tr("Skip links")),
     ] {
         if enabled {
             parts.push(label.to_owned());
@@ -203,9 +220,9 @@ pub(super) fn advanced_filters(o: &SearchOptions) -> Vec<String> {
     if let Some(kind) = o.kind {
         parts.push(
             match kind {
-                EntryKind::Directory => "Folders",
-                EntryKind::Symlink => "Links",
-                _ => "Files",
+                EntryKind::Directory => tr("Folders"),
+                EntryKind::Symlink => tr("Links"),
+                _ => tr("Files"),
             }
             .into(),
         );
@@ -215,13 +232,13 @@ pub(super) fn advanced_filters(o: &SearchOptions) -> Vec<String> {
     }
     if let Some(days) = o.modified_days {
         parts.push(if days == 1 {
-            "Today".into()
+            tr("Today").into()
         } else {
-            format!("Last {days} days")
+            tr_n!(days, "Last {days} day", "Last {days} days")
         });
     }
     if let Some(tag) = &o.tag {
-        parts.push(format!("Tag {tag}"));
+        parts.push(tr!("Tag {tag}", tag = tag_name(tag)));
     }
     if let Some(min) = o.min_size {
         parts.push(format!("≥ {}", format_size(min, EntryKind::File)));
@@ -230,12 +247,12 @@ pub(super) fn advanced_filters(o: &SearchOptions) -> Vec<String> {
         parts.push(format!("≤ {}", format_size(max, EntryKind::File)));
     }
     if let Some(depth) = o.max_depth {
-        parts.push(format!("Depth {depth}"));
+        parts.push(tr!("Depth {depth}", depth));
     }
     if o.search_content && o.max_content_bytes != SearchOptions::default().max_content_bytes {
-        parts.push(format!(
-            "Contents ≤ {}",
-            format_size(o.max_content_bytes, EntryKind::File)
+        parts.push(tr!(
+            "Contents ≤ {size}",
+            size = format_size(o.max_content_bytes, EntryKind::File)
         ));
     }
     parts

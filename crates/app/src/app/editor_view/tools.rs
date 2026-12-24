@@ -97,7 +97,7 @@ fn pattern(query: &str) -> Result<regex::Regex, &'static str> {
     regex::RegexBuilder::new(&regex::escape(query))
         .case_insensitive(true)
         .build()
-        .map_err(|_| "Find text is too long.")
+        .map_err(|_| tr("Find text is too long."))
 }
 
 pub(super) fn find(
@@ -138,7 +138,7 @@ pub(super) fn find(
         .map(|(start, end, index)| (start, end, index, count)))
 }
 
-const LIMIT: &str = "Replacement would exceed the 4 MiB limit. No changes made.";
+const LIMIT: &str = mark("Replacement would exceed the 4 MiB limit. No changes made.");
 
 pub(super) fn replace(
     buffer: &gtk::TextBuffer,
@@ -218,24 +218,24 @@ pub(super) fn confirm_discard(
 ) {
     let alert = AlertSheet::new(
         Some(if closing {
-            "Save changes before closing?"
+            tr("Save changes before closing?")
         } else {
-            "Reload from disk?"
+            tr("Reload from disk?")
         }),
-        Some("Discarding changes will lose your unsaved edits."),
+        Some(tr("Discarding changes will lose your unsaved edits.")),
     );
-    alert.add_response("cancel", "Cancel");
+    alert.add_response("cancel", tr("Cancel"));
     alert.add_response(
         "discard",
         if closing {
-            "Discard"
+            tr("Discard")
         } else {
-            "Discard and reload"
+            tr("Discard and reload")
         },
     );
     alert.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
     if closing {
-        alert.add_response("save", "Save");
+        alert.add_response("save", tr("Save"));
         alert.set_response_appearance("save", adw::ResponseAppearance::Suggested);
     }
     alert.set_default_response(Some("cancel"));
@@ -280,9 +280,23 @@ pub(super) fn watch(
                 continue;
             }
             let (fs, file) = (vfs.clone(), path.clone());
-            let actual = gio::spawn_blocking(move || version(fs.as_ref(), &file)).await;
-            if !saving.get() && version_state.get() == Some(expected) {
-                banner.set_visible(!matches!(actual,Ok(Ok(value)) if value==expected));
+            let changed = gio::spawn_blocking(move || match version(fs.as_ref(), &file) {
+                Ok(actual) => Some(actual != expected),
+                // Not being allowed to look says nothing about the file.
+                Err(_) => {
+                    let refused = fs
+                        .stat(&file, false)
+                        .is_err_and(|error| crate::admin_fs::refused(&error));
+                    (!refused).then_some(true)
+                }
+            })
+            .await
+            .unwrap_or(Some(true));
+            if let Some(changed) = changed
+                && !saving.get()
+                && version_state.get() == Some(expected)
+            {
+                banner.set_visible(changed);
             }
         }
     });

@@ -879,16 +879,16 @@ progressbar.sidebar-capacity.low-space > trough > progress { background: #db893a
   color: @carelo_text;
   background: @carelo_toolbar;
   border: 1px solid @carelo_separator;
-  border-radius: 8px;
+  border-radius: 10px;
   box-shadow: 0 4px 14px alpha(black, 0.22);
   margin: 12px;
 }
-.notification-content { padding: 4px 0; }
-.notification-content label { font-size: 13px; }
+.notification-content { padding: 6px 0; }
+.notification-content label { font-size: 13px; line-height: 1.4; }
 .notification-error > image { color: #da5b62; }
 .notification-success > image { color: @carelo_accent; }
 .notification-info > image { color: @carelo_muted; }
-.commander-notifications toast button { border-radius: 4px; box-shadow: none; }
+.commander-notifications toast button { border-radius: 6px; box-shadow: none; }
 
 .favorite-group-heading {
   min-height: 27px;
@@ -1016,6 +1016,12 @@ progressbar.sidebar-capacity.low-space > trough > progress { background: #db893a
   font-weight: 500;
 }
 
+.pane-empty-reason {
+  margin-bottom: 4px;
+  color: @carelo_muted;
+  font-size: 12.5px;
+}
+
 .pane-empty-action {
   min-height: 30px;
   margin-top: 4px;
@@ -1090,8 +1096,22 @@ progressbar.sidebar-capacity.low-space > trough > progress { background: #db893a
   background: alpha(@carelo_accent, 0.18);
 }
 
+/* Dragged files rest on a folder that is about to open. */
+.file-drop-opening {
+  animation: file-drop-opening 400ms ease-in-out 400ms;
+}
+
+@keyframes file-drop-opening {
+  50% { background: alpha(@carelo_accent, 0.45); }
+}
+
 .file-drag-source {
   opacity: 0.62;
+}
+
+/* Waiting on the clipboard to be moved. */
+.cut-file {
+  opacity: 0.45;
 }
 
 .file-drag-badge {
@@ -2098,6 +2118,8 @@ menubutton.job-activity-menu image { -gtk-icon-size: 14px; }
 
 .operation-clear,
 .operation-retry,
+.operation-action.operation-undo,
+.job-activity-action.operation-undo,
 .job-attention .operation-action.text-button,
 .job-attention .job-activity-action.text-button {
   color: @carelo_text;
@@ -2163,7 +2185,16 @@ menubutton.job-activity-menu > button:checked {
 }
 
 .operation-message {
-  margin-top: 2px;
+  margin-top: 4px;
+  color: @carelo_text;
+  line-height: 1.4;
+}
+
+.operation-details {
+  min-height: 26px;
+  padding: 0 8px;
+  color: @carelo_muted;
+  font-size: 12px;
 }
 
 .operation-state {
@@ -2184,7 +2215,6 @@ menubutton.job-activity-menu > button:checked {
 .job-attention .operation-state { color: mix(@carelo_text, @warning_color, 0.75); }
 .job-failed .operation-icon,
 .job-failed .operation-state,
-.job-failed .operation-message,
 .job-failed .job-activity-metrics { color: mix(@carelo_text, @error_color, 0.8); }
 
 .inspector-log-list {
@@ -2612,24 +2642,6 @@ dialog.command-palette-dialog sheet {
   font-size: 11.5px;
 }
 
-.remote-error-callout {
-  padding: 10px 14px;
-  border: 0;
-  border-radius: 8px;
-  background: alpha(#e5484d, 0.10);
-  box-shadow: inset 3px 0 0 #e5484d;
-}
-
-.remote-error-icon {
-  margin-top: 1px;
-  color: #e5484d;
-}
-
-.remote-error-message {
-  font-size: 12.5px;
-  line-height: 1.4;
-}
-
 /* --- Open With --------------------------------------------------------- */
 
 .open-with-intro {
@@ -2755,10 +2767,8 @@ dialog.command-palette-dialog sheet {
 
 .search-filters-heading {
   color: @carelo_muted;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
 }
 
 .search-filters-summary {
@@ -3089,8 +3099,12 @@ dialog scrolledwindow scrollbar {
 
 /* --- Alert sheets --------------------------------------------------------- */
 
+.alert-sheet-header {
+  padding: 22px 22px 0;
+}
+
 .alert-sheet-content {
-  padding: 22px 22px 6px;
+  padding: 6px 22px 6px;
   font-size: 13px;
 }
 
@@ -3116,7 +3130,7 @@ dialog scrolledwindow scrollbar {
 }
 
 .alert-extra {
-  margin-top: 10px;
+  margin-top: 12px;
 }
 
 .alert-extra-compact {
@@ -3258,11 +3272,9 @@ dialog .dialog-hint {
 }
 
 .permissions-heading {
-  color: color-mix(in srgb, currentColor 55%, transparent);
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  color: @carelo_muted;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 /* --- Utility dialogs: Settings, Context Menu Tools, Shortcuts ----------- */
@@ -3293,10 +3305,8 @@ dialog .dialog-hint {
 .dialog-eyebrow {
   margin-top: 10px;
   color: @carelo_muted;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .dialog-actions {
@@ -3310,6 +3320,25 @@ dialog .dialog-hint {
 
 .dialog-actions-stacked {
   padding-top: 10px;
+}
+
+/* Rare choices of a question, kept out of the row of usual answers. */
+.dialog-actions menubutton.alert-more > button {
+  color: @carelo_muted;
+  background: transparent;
+  box-shadow: none;
+  font-weight: 500;
+  padding: 0 10px;
+}
+
+.dialog-actions menubutton.alert-more > button:hover,
+.dialog-actions menubutton.alert-more > button:checked {
+  color: @carelo_text;
+  background: alpha(@carelo_text, 0.08);
+}
+
+.alert-menu contents {
+  padding: 5px;
 }
 
 .dialog-actions-stacked button {
@@ -3421,15 +3450,63 @@ button.suggested-action:hover:not(:disabled),
   padding: 10px 14px;
   border: 0;
   border-radius: 8px;
-  background: alpha(@carelo_text, 0.045);
-  box-shadow: inset 3px 0 0 alpha(@carelo_text, 0.25);
-  font-size: 12px;
+  background: alpha(@carelo_text, 0.06);
+  font-size: 12.5px;
   line-height: 1.4;
 }
 
+/* A result that needs no attention of its own, such as a finished check. */
+.dialog-status {
+  color: @carelo_muted;
+  font-size: 12.5px;
+}
+
+/* --- The original text of an error ---------------------------------------- */
+
+.problem-details-text {
+  border-radius: 8px;
+  background: alpha(@carelo_text, 0.06);
+}
+
+.problem-details-text label {
+  padding: 10px 12px;
+  color: @carelo_text;
+  font-family: monospace;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+
+.problem-copy {
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 6px;
+  color: @carelo_muted;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.problem-copy:hover {
+  color: @carelo_text;
+}
+
+.problem-expander > box > title {
+  min-height: 26px;
+  border-radius: 6px;
+  color: @carelo_muted;
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.problem-expander > box > title:hover {
+  color: @carelo_text;
+}
+
+.problem-expander > box > box {
+  margin-top: 6px;
+}
+
 .dialog-banner-error {
-  background: alpha(#e5484d, 0.11);
-  box-shadow: inset 3px 0 0 #e5484d;
+  background: alpha(#e5484d, 0.14);
   color: @carelo_text;
 }
 
@@ -3438,8 +3515,7 @@ button.suggested-action:hover:not(:disabled),
 }
 
 .dialog-banner-warning {
-  background: alpha(#ff9f43, 0.11);
-  box-shadow: inset 3px 0 0 #e6922e;
+  background: alpha(#ff9f43, 0.14);
   color: @carelo_text;
 }
 
@@ -3448,8 +3524,7 @@ button.suggested-action:hover:not(:disabled),
 }
 
 .dialog-banner-info {
-  background: alpha(@carelo_accent, 0.10);
-  box-shadow: inset 3px 0 0 @carelo_accent;
+  background: alpha(@carelo_accent, 0.12);
   color: @carelo_text;
 }
 
@@ -3785,10 +3860,8 @@ image.commander-file-icon.icon-muted { color: @carelo_icon; }
 .settings-section {
   margin: 18px 0 6px 2px;
   color: @carelo_muted;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
 }
 
 .settings-page-header + .settings-section {
@@ -3997,26 +4070,22 @@ image.commander-file-icon.icon-muted { color: @carelo_icon; }
   padding: 9px 13px;
   border: 0;
   border-radius: 8px;
-  background: alpha(@carelo_text, 0.045);
-  box-shadow: inset 3px 0 0 alpha(@carelo_text, 0.22);
+  background: alpha(@carelo_text, 0.06);
 }
 
 .shortcut-status-ready {
   color: @carelo_text;
-  background: alpha(@carelo_accent, 0.11);
-  box-shadow: inset 3px 0 0 @carelo_accent;
+  background: alpha(@carelo_accent, 0.14);
 }
 
 .shortcut-status-warning {
   color: @carelo_text;
-  background: alpha(#ff9f43, 0.12);
-  box-shadow: inset 3px 0 0 #e6922e;
+  background: alpha(#ff9f43, 0.14);
 }
 
 .shortcut-status-error {
   color: @carelo_text;
-  background: alpha(#e5484d, 0.12);
-  box-shadow: inset 3px 0 0 #e5484d;
+  background: alpha(#e5484d, 0.14);
 }
 
 /* Keep accent text legible in both appearances and across custom palettes. */
@@ -4134,10 +4203,8 @@ image.commander-file-icon.icon-muted { color: @carelo_icon; }
 
 .compare-endpoint-eyebrow {
   color: @carelo_muted;
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
 }
 
 .compare-endpoint-path {

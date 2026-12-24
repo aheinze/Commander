@@ -1,5 +1,6 @@
 //! Undo state uses the session worker's ordered I/O queue and durable atomic snapshots.
 use crate::app::{HistoryDirection, HistoryEntry};
+use dualpane_core::tr;
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::Write;
@@ -44,22 +45,30 @@ pub(crate) fn load(path: &Path) -> (HistoryState, Option<String>) {
                     .as_nanos()
             ));
             let reason = result.err().map_or_else(
-                || "An undo or redo was interrupted".to_owned(),
-                |error| format!("Undo history could not be read: {error}"),
+                || tr("An undo or redo was interrupted").to_owned(),
+                |error| tr!("Undo history could not be read: {error}", error),
             );
             let preserved = write_atomic(&archive, &bytes).map_or_else(
                 |error| {
-                    format!(
-                        "Could not archive it: {error}; original is at {}",
-                        path.display()
+                    tr!(
+                        "Could not archive it: {error}; original is at {path}",
+                        error,
+                        path = path.display()
                     )
                 },
-                |()| format!("Its recovery record is at {}", archive.display()),
+                |()| {
+                    tr!(
+                        "Its recovery record is at {archive}",
+                        archive = archive.display()
+                    )
+                },
             );
             (
                 HistoryState::default(),
-                Some(format!(
-                    "{reason}. {preserved}. Check the affected files before making further changes."
+                Some(tr!(
+                    "{reason}. {preserved}. Check the affected files before making further changes.",
+                    reason,
+                    preserved
                 )),
             )
         }

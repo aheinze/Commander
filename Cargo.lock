@@ -4362,6 +4362,7 @@ dependencies = [
  "dualpane-engine",
  "dualpane-index",
  "dualpane-vfs",
+ "proc-macro2",
  "tempfile",
 ]
 

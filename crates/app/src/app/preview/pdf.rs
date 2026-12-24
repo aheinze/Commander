@@ -121,8 +121,11 @@ impl PdfView {
         let navigation = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         navigation.set_halign(gtk::Align::Center);
         navigation.set_hexpand(true);
-        let previous = button("commander-chevron-left-symbolic", "Previous page (Alt+↑)");
-        let next = button("commander-chevron-right-symbolic", "Next page (Alt+↓)");
+        let previous = button(
+            "commander-chevron-left-symbolic",
+            tr("Previous page (Alt+↑)"),
+        );
+        let next = button("commander-chevron-right-symbolic", tr("Next page (Alt+↓)"));
         let page = gtk::Entry::new();
         page.add_css_class("pdf-page-entry");
         page.set_width_chars(3);
@@ -130,15 +133,15 @@ impl PdfView {
         page.set_max_length(5);
         page.set_input_purpose(gtk::InputPurpose::Digits);
         gtk::prelude::EntryExt::set_alignment(&page, 0.5);
-        page.set_tooltip_text(Some("Go to page (Ctrl+L)"));
-        page.update_property(&[gtk::accessible::Property::Label("PDF page number")]);
+        page.set_tooltip_text(Some(tr("Go to page (Ctrl+L)")));
+        page.update_property(&[gtk::accessible::Property::Label(tr("PDF page number"))]);
         let count = gtk::Label::new(None);
         count.add_css_class("pdf-preview-page");
         let bookmarks = gtk::MenuButton::new();
         bookmarks.set_icon_name("commander-list-symbolic");
         bookmarks.add_css_class("pdf-preview-button");
-        bookmarks.set_tooltip_text(Some("Document bookmarks"));
-        bookmarks.update_property(&[gtk::accessible::Property::Label("Document bookmarks")]);
+        bookmarks.set_tooltip_text(Some(tr("Document bookmarks")));
+        bookmarks.update_property(&[gtk::accessible::Property::Label(tr("Document bookmarks"))]);
         let outline = gtk::Box::new(gtk::Orientation::Vertical, 2);
         outline.add_css_class("pdf-bookmarks");
         let outline_scroll = gtk::ScrolledWindow::builder()
@@ -151,13 +154,13 @@ impl PdfView {
         let popover = gtk::Popover::new();
         popover.set_child(Some(&outline_scroll));
         bookmarks.set_popover(Some(&popover));
-        let zoom_out = button("commander-zoom-out-symbolic", "Zoom out (Ctrl+−)");
-        let zoom_in = button("commander-zoom-in-symbolic", "Zoom in (Ctrl++)");
+        let zoom_out = button("commander-zoom-out-symbolic", tr("Zoom out (Ctrl+−)"));
+        let zoom_in = button("commander-zoom-in-symbolic", tr("Zoom in (Ctrl++)"));
         let fit = gtk::ToggleButton::new();
         fit.set_icon_name("commander-scan-symbolic");
         fit.add_css_class("pdf-preview-button");
-        fit.set_tooltip_text(Some("Fit width (Ctrl+0)"));
-        fit.update_property(&[gtk::accessible::Property::Label("Fit PDF to width")]);
+        fit.set_tooltip_text(Some(tr("Fit width (Ctrl+0)")));
+        fit.update_property(&[gtk::accessible::Property::Label(tr("Fit PDF to width"))]);
         let zoom = gtk::Label::new(None);
         zoom.add_css_class("pdf-preview-page");
         for widget in [
@@ -171,9 +174,9 @@ impl PdfView {
         }
         let zoom_bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         zoom_bar.set_halign(gtk::Align::Center);
-        let copy_text = button("commander-copy-symbolic", "Copy current page text");
+        let copy_text = button("commander-copy-symbolic", tr("Copy current page text"));
         let search_entry = gtk::SearchEntry::new();
-        search_entry.set_placeholder_text(Some("Find in PDF…"));
+        search_entry.set_placeholder_text(Some(tr("Find in PDF…")));
         search_entry.set_width_chars(6);
         search_entry.set_max_width_chars(14);
         search_entry.set_hexpand(true);
@@ -205,9 +208,9 @@ impl PdfView {
             .build();
         scroll.add_css_class("pdf-preview-scroll");
         scroll.set_focusable(true);
-        scroll.update_property(&[gtk::accessible::Property::Label(
+        scroll.update_property(&[gtk::accessible::Property::Label(tr(
             "PDF document. Scroll to read pages; Control L to go to a page.",
-        )]);
+        ))]);
         root.append(&scroll);
         root.append(&toolbar);
         let inner = Rc::new(View {
@@ -266,11 +269,11 @@ impl PdfView {
                 if text.trim().is_empty() {
                     notifications::show(
                         notifications::Kind::Info,
-                        "No extractable text on this page",
+                        tr("No extractable text on this page"),
                     );
                 } else if let Some(display) = gdk::Display::default() {
                     display.clipboard().set_text(&text);
-                    notifications::show(notifications::Kind::Success, "Copied PDF page text");
+                    notifications::show(notifications::Kind::Success, tr("Copied PDF page text"));
                 }
             });
         }
@@ -298,7 +301,7 @@ impl PdfView {
                         return;
                     }
                     if pages.is_empty() {
-                        status_label.set_label("0 matches");
+                        status_label.set_label(tr("0 matches"));
                         match_index.set(0);
                         return;
                     }
@@ -415,9 +418,9 @@ impl PdfView {
         self.inner
             .bookmarks
             .set_tooltip_text(Some(if source.bookmarks.is_empty() {
-                "This PDF has no bookmarks"
+                tr("This PDF has no bookmarks")
             } else {
-                "Document bookmarks"
+                tr("Document bookmarks")
             }));
         for bookmark in source.bookmarks.iter() {
             let button = gtk::Button::new();
@@ -430,8 +433,14 @@ impl PdfView {
             button.set_child(Some(&title));
             button.set_sensitive(bookmark.page.is_some());
             button.set_tooltip_text(Some(&bookmark.page.map_or_else(
-                || format!("{} · destination unavailable", bookmark.title),
-                |page| format!("{} · Page {}", bookmark.title, page + 1),
+                || tr!("{title} · destination unavailable", title = bookmark.title),
+                |page| {
+                    tr!(
+                        "{title} · Page {number}",
+                        title = bookmark.title,
+                        number = page + 1
+                    )
+                },
             )));
             let weak = Rc::downgrade(&self.inner);
             let page = bookmark.page;
@@ -638,13 +647,13 @@ impl View {
                 let root = gtk::Overlay::new();
                 root.add_css_class("pdf-page");
                 root.set_child(Some(&picture));
-                let label = gtk::Label::new(Some(&format!("Page {}", index + 1)));
+                let label = gtk::Label::new(Some(&tr!("Page {number}", number = index + 1)));
                 label.add_css_class("pdf-page-placeholder");
                 label.set_valign(gtk::Align::Center);
                 root.add_overlay(&label);
-                root.update_property(&[gtk::accessible::Property::Label(&format!(
-                    "PDF page {}",
-                    index + 1
+                root.update_property(&[gtk::accessible::Property::Label(&tr!(
+                    "PDF page {number}",
+                    number = index + 1
                 ))]);
                 self.canvas.put(&root, 0.0, 0.0);
                 Slot {
@@ -668,7 +677,7 @@ impl View {
                 slot.label.set_visible(false);
                 slot.ready = true;
             } else if document.failed.contains(&index) {
-                slot.label.set_label("Page unavailable");
+                slot.label.set_label(tr("Page unavailable"));
             }
         }
         if let Some(receiver) = document.results.as_ref() {
@@ -678,9 +687,9 @@ impl View {
                     Err(error) => {
                         if error.is_disconnected() && !document.pending.is_empty() {
                             document.failed.extend(document.pending.drain());
-                            notifications::error(
+                            notifications::error(tr(
                                 "PDF renderer stopped. Select the file again to retry.",
-                            );
+                            ));
                         }
                         break;
                     }
@@ -711,7 +720,7 @@ impl View {
                     }
                     Err(error) => {
                         if document.failed.is_empty() {
-                            notifications::error(&format!("Could not render PDF page: {error}"));
+                            notifications::error(&tr!("Could not render PDF page: {error}", error));
                         }
                         document.failed.insert(message.index);
                     }
@@ -766,9 +775,9 @@ impl View {
                 Err(RequestError::Busy) => {}
                 Err(RequestError::Stopped) => {
                     if document.failed.is_empty() {
-                        notifications::error(
+                        notifications::error(tr(
                             "PDF renderer stopped. Select the file again to retry.",
-                        );
+                        ));
                     }
                     document.failed.extend(missing.drain(..));
                 }

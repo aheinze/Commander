@@ -565,6 +565,11 @@ fn gtk_file_pane_recovery_and_filtered_empty_states() {
                 .unwrap()
                 .is_mapped()
         );
+        // The message replaces a shorter one and needs its own width.
+        let title = by_class(&placeholder, "pane-empty-title")
+            .downcast::<gtk::Label>()
+            .unwrap();
+        ux_tests::wait(|| title.layout().line_count() == 1);
         snapshot(&app, &format!("pane-error-{mode:?}"));
         assert!(!notifications::test_messages().contains(&error));
         std::fs::create_dir(&path).unwrap();

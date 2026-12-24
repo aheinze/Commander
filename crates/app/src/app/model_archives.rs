@@ -23,7 +23,7 @@ impl AppModel {
         };
         if self.history_busy {
             self.pane_mut(pane).error =
-                Some("Wait for undo or redo to finish before changing files".to_owned());
+                Some(tr("Wait for undo or redo to finish before changing files").to_owned());
             return;
         }
         if sources.is_empty() {
@@ -31,7 +31,7 @@ impl AppModel {
         }
         if self.is_archive_browse_path(&destination) {
             self.pane_mut(pane).error =
-                Some("Create or extract this archive in a regular folder, then copy the result into the archive.".to_owned());
+                Some(tr("Create or extract this archive in a regular folder, then copy the result into the archive.").to_owned());
             return;
         }
         let kind = if format.is_some() {
@@ -85,14 +85,14 @@ impl AppModel {
                     task.flush();
                     result
                 }))
-                .unwrap_or_else(|_| Err("The archive worker stopped unexpectedly".to_owned()));
+                .unwrap_or_else(|_| Err(tr("The archive worker stopped unexpectedly").to_owned()));
                 let _ = input.send(AppMsg::ArchiveReady { id, pane, result });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => self.on_archive_ready(
                 id,
                 pane,
-                Err(format!("Could not start archive operation: {error}")),
+                Err(tr!("Could not start archive operation: {error}", error)),
                 sender,
             ),
         }
@@ -132,7 +132,16 @@ impl AppModel {
             Ok(count) => {
                 operation.state = JobState::Done;
                 operation.progress.items_done = count as u64;
-                self.push_operation_log(format!("{label} completed for {count} item(s)"));
+                self.push_operation_log(
+                    OperationLogTopic::Archive,
+                    OperationLogStatus::Success,
+                    tr_n!(
+                        count,
+                        "{label} completed for {count} item",
+                        "{label} completed for {count} items",
+                        label
+                    ),
+                );
             }
             Err(_)
                 if operation.control.cancel_token().is_cancelled()
@@ -140,7 +149,11 @@ impl AppModel {
                     && operation.progress.bytes_done == 0 =>
             {
                 operation.state = JobState::Cancelled;
-                self.push_operation_log(format!("{label} cancelled"));
+                self.push_operation_log(
+                    OperationLogTopic::Archive,
+                    OperationLogStatus::Warning,
+                    tr!("{label} cancelled", label),
+                );
             }
             Err(error) => {
                 operation.state = if operation.control.cancel_token().is_cancelled() {
@@ -151,13 +164,20 @@ impl AppModel {
                 let error = if operation.kind == OperationKind::ExtractArchive
                     && (operation.progress.items_done > 0 || operation.progress.bytes_done > 0)
                 {
-                    format!("{error}. Files already extracted remain in the destination.")
+                    tr!(
+                        "{error}. Files already extracted remain in the destination.",
+                        error
+                    )
                 } else {
                     error
                 };
                 operation.error = Some(error.clone());
                 self.pane_mut(pane).error = Some(error.clone());
-                self.push_operation_log(format!("{label}: {error}"));
+                self.push_operation_log(
+                    OperationLogTopic::Archive,
+                    OperationLogStatus::Error,
+                    format!("{label}: {error}"),
+                );
             }
         }
         self.active_operations = self.active_operations.saturating_sub(1);

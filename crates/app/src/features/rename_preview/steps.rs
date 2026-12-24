@@ -1,5 +1,6 @@
 //! Saved rules contain no source paths. Only the order passed to plan() determines numbering.
 use super::{Snapshot, VPath};
+use dualpane_core::tr;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
@@ -127,7 +128,7 @@ enum Compiled<'a> {
 // Bound intermediate names too. Repeating {name} or a capture across steps
 // would otherwise let a short preset expand exponentially on every keystroke.
 const MAX_INTERMEDIATE: usize = 4096;
-const TOO_LONG: &str = "This step produces a name longer than 4096 bytes";
+const TOO_LONG: &str = dualpane_core::mark("This step produces a name longer than 4096 bytes");
 
 impl<'a> Compiled<'a> {
     fn new(step: &'a Step) -> Result<Self, String> {
@@ -150,7 +151,7 @@ impl<'a> Compiled<'a> {
                         RegexBuilder::new(&expression)
                             .case_insensitive(!match_case)
                             .build()
-                            .map_err(|err| format!("Invalid regular expression: {err}"))?,
+                            .map_err(|err| tr!("Invalid regular expression: {err}", err))?,
                     )
                 };
                 Self::Replace {
@@ -166,7 +167,7 @@ impl<'a> Compiled<'a> {
                 padding,
             } => {
                 if !(1..=8).contains(padding) || *start > 999_999 {
-                    return Err("Check the start number and digits.".into());
+                    return Err(tr("Check the start number and digits.").into());
                 }
                 Self::Number(parse(template)?, *start, usize::from(*padding))
             }
@@ -193,7 +194,7 @@ impl<'a> Compiled<'a> {
                         out.push_str(replacement);
                     }
                     if out.len() > MAX_INTERMEDIATE {
-                        return Err(TOO_LONG);
+                        return Err(tr(TOO_LONG));
                     }
                     end = matched.end();
                 }
@@ -221,7 +222,7 @@ impl<'a> Compiled<'a> {
                                 .parent()
                                 .and_then(|path| path.file_name())
                                 .and_then(OsStr::to_str)
-                                .ok_or("Parent folder name is unavailable")?;
+                                .ok_or(tr("Parent folder name is unavailable"))?;
                             out.push_str(parent);
                         }
                         Part::Size => {
@@ -229,7 +230,7 @@ impl<'a> Compiled<'a> {
                                 .snapshot
                                 .metadata
                                 .get(item.source)
-                                .ok_or("Size is unavailable")?;
+                                .ok_or(tr("Size is unavailable"))?;
                             out.push_str(&info.size.to_string());
                         }
                         Part::Date | Part::Time => {
@@ -239,7 +240,7 @@ impl<'a> Compiled<'a> {
                                 .get(item.source)
                                 .and_then(|info| info.modified.as_deref())
                                 .and_then(|value| value.split_once(' '))
-                                .ok_or("Modification time is unavailable")?;
+                                .ok_or(tr("Modification time is unavailable"))?;
                             out.push_str(if matches!(part, Part::Date) {
                                 date
                             } else {
@@ -248,7 +249,7 @@ impl<'a> Compiled<'a> {
                         }
                     }
                     if out.len() > MAX_INTERMEDIATE {
-                        return Err(TOO_LONG);
+                        return Err(tr(TOO_LONG));
                     }
                 }
                 out
@@ -258,7 +259,7 @@ impl<'a> Compiled<'a> {
             Self::Case(CaseMode::Title) => title_case(current),
         };
         if value.len() > MAX_INTERMEDIATE {
-            Err(TOO_LONG)
+            Err(tr(TOO_LONG))
         } else {
             Ok(value)
         }
@@ -290,7 +291,7 @@ fn parse(mut text: &str) -> Result<Vec<Part<'_>>, String> {
             continue;
         }
         let Some((field, rest)) = text.strip_prefix('{').and_then(|s| s.split_once('}')) else {
-            return Err("Unmatched brace. Use {{ or }} for a literal brace.".into());
+            return Err(tr("Unmatched brace. Use {{ or }} for a literal brace.").into());
         };
         parts.push(match field {
             "name" => Part::Name,
@@ -303,8 +304,9 @@ fn parse(mut text: &str) -> Result<Vec<Part<'_>>, String> {
             "date" => Part::Date,
             "time" => Part::Time,
             _ => {
-                return Err(format!(
-                    "Unknown field {{{field}}}. Choose a field from Insert field."
+                return Err(tr!(
+                    "Unknown field {{{field}}}. Choose a field from Insert field.",
+                    field
                 ));
             }
         });

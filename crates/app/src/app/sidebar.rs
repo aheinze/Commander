@@ -52,14 +52,14 @@ pub(super) fn build_sidebar(
 
     let mut places = Vec::new();
     let mut groups = Vec::new();
-    let place_group = sidebar_section("places", "Places", None, collapsed, sender);
+    let place_group = sidebar_section("places", tr("Places"), None, collapsed, sender);
     place_group.append_to(&body);
-    let home = sidebar_button("Home", "commander-house-symbolic");
+    let home = sidebar_button(tr("Home"), "commander-house-symbolic");
     let home_destination = home_path();
     home.set_tooltip_text(Some(&home_destination.to_string()));
     menus::location(
         &home,
-        "Home",
+        tr("Home"),
         &home_destination,
         true,
         sender.input_sender(),
@@ -73,39 +73,43 @@ pub(super) fn build_sidebar(
             let _ = input.send(AppMsg::NavigateActive(destination.clone()));
         });
     }
-    install_file_drop_target(&home, sender, Rc::clone(&file_drag_ui), move |_| {
-        Some(home_destination.clone())
-    });
+    install_file_drop_target(
+        &home,
+        sender,
+        Rc::clone(&file_drag_ui),
+        move |_| Some(home_destination.clone()),
+        |path| Some(AppMsg::NavigateActive(path)),
+    );
     place_group.content.append(&home);
 
     for (label, icon, directory) in [
         (
-            "Desktop",
+            tr("Desktop"),
             "commander-monitor-symbolic",
             glib::UserDirectory::Desktop,
         ),
         (
-            "Documents",
+            tr("Documents"),
             "commander-files-symbolic",
             glib::UserDirectory::Documents,
         ),
         (
-            "Downloads",
+            tr("Downloads"),
             "commander-download-symbolic",
             glib::UserDirectory::Downloads,
         ),
         (
-            "Music",
+            tr("Music"),
             "commander-music-2-symbolic",
             glib::UserDirectory::Music,
         ),
         (
-            "Pictures",
+            tr("Pictures"),
             "commander-images-symbolic",
             glib::UserDirectory::Pictures,
         ),
         (
-            "Videos",
+            tr("Videos"),
             "commander-film-symbolic",
             glib::UserDirectory::Videos,
         ),
@@ -128,9 +132,13 @@ pub(super) fn build_sidebar(
                 let _ = input.send(AppMsg::NavigateActive(destination.clone()));
             });
         }
-        install_file_drop_target(&button, sender, Rc::clone(&file_drag_ui), move |_| {
-            Some(destination.clone())
-        });
+        install_file_drop_target(
+            &button,
+            sender,
+            Rc::clone(&file_drag_ui),
+            move |_| Some(destination.clone()),
+            |path| Some(AppMsg::NavigateActive(path)),
+        );
         place_group.content.append(&button);
     }
 
@@ -138,10 +146,10 @@ pub(super) fn build_sidebar(
     groups.push(place_group);
     let favorite_group = sidebar_section(
         "favorites",
-        "Favorites",
+        tr("Favorites"),
         Some((
             "commander-plus-symbolic",
-            "Add the current location to favorites",
+            tr("Add the current location to favorites"),
             CommandId::Bookmark,
         )),
         collapsed,
@@ -153,17 +161,17 @@ pub(super) fn build_sidebar(
 
     // Permanent locations rank above history: drives and servers, then Recent and Workspaces.
     let devices = devices::DeviceSidebar::new(sender);
-    let device_group = sidebar_section("devices", "Devices", None, collapsed, sender);
+    let device_group = sidebar_section("devices", tr("Devices"), None, collapsed, sender);
     device_group.content.append(&devices.devices);
     device_group.append_to(&body);
     groups.push(device_group);
 
     let remote_group = sidebar_section(
         "remotes",
-        "Remote Storage",
+        tr("Remote Storage"),
         Some((
             "commander-plus-symbolic",
-            "Connect to a server",
+            tr("Connect to a server"),
             CommandId::ConnectRemote,
         )),
         collapsed,
@@ -177,10 +185,10 @@ pub(super) fn build_sidebar(
 
     let workspace_group = sidebar_section(
         "workspaces",
-        "Workspaces",
+        tr("Workspaces"),
         Some((
             "commander-plus-symbolic",
-            "Save the current setup as a workspace",
+            tr("Save the current setup as a workspace"),
             CommandId::SaveWorkspace,
         )),
         collapsed,
@@ -190,14 +198,14 @@ pub(super) fn build_sidebar(
     workspace_group.append_to(&body);
     groups.push(workspace_group);
 
-    let tags_group = sidebar_section("tags", "Tags", None, collapsed, sender);
+    let tags_group = sidebar_section("tags", tr("Tags"), None, collapsed, sender);
     for (color, label) in [
-        ("red", "Red"),
-        ("orange", "Orange"),
-        ("yellow", "Yellow"),
-        ("green", "Green"),
-        ("blue", "Blue"),
-        ("purple", "Purple"),
+        ("red", tr("Red")),
+        ("orange", tr("Orange")),
+        ("yellow", tr("Yellow")),
+        ("green", tr("Green")),
+        ("blue", tr("Blue")),
+        ("purple", tr("Purple")),
     ] {
         let button = gtk::Button::new();
         button.add_css_class("flat");
@@ -222,7 +230,7 @@ pub(super) fn build_sidebar(
         row.append(&text);
         button.set_child(Some(&row));
         button.update_property(&[gtk::accessible::Property::Label(label)]);
-        button.set_tooltip_text(Some(&format!("Show all {label}-tagged items")));
+        button.set_tooltip_text(Some(&tr!("Show all {label}-tagged items", label)));
         {
             let input = sender.input_sender().clone();
             let color_click = color.to_owned();
@@ -236,7 +244,7 @@ pub(super) fn build_sidebar(
             menus::message(
                 &menu,
                 &actions,
-                &format!("Show {label}-tagged items"),
+                &tr!("Show {label}-tagged items", label),
                 "commander-search-symbolic",
                 sender.input_sender(),
                 move || AppMsg::BrowseTag(color_menu.clone()),
@@ -248,7 +256,7 @@ pub(super) fn build_sidebar(
     tags_group.append_to(&body);
     groups.push(tags_group);
 
-    let recent_group = sidebar_section("recent", "Recent", None, collapsed, sender);
+    let recent_group = sidebar_section("recent", tr("Recent"), None, collapsed, sender);
     let recent = recent_group.content.clone();
     recent_group.append_to(&body);
     groups.push(recent_group);
@@ -267,10 +275,10 @@ pub(super) fn build_sidebar(
     // need scrolling to reach.
     let pinned = gtk::Box::new(gtk::Orientation::Vertical, 0);
     pinned.add_css_class("sidebar-pinned");
-    let trash = sidebar_button("Trash", "commander-trash-symbolic");
-    trash.set_tooltip_text(Some("Browse, restore, or empty trashed files"));
+    let trash = sidebar_button(tr("Trash"), "commander-trash-symbolic");
+    trash.set_tooltip_text(Some(tr("Browse, restore, or empty trashed files")));
     let input = sender.input_sender();
-    let (menu, actions) = menus::new(&trash, "Trash");
+    let (menu, actions) = menus::new(&trash, tr("Trash"));
     if let Some(path) = crate::features::trash::trash_files_dir() {
         menus::location_actions(&menu, &actions, &path, false, input);
         places.push((path, trash.clone()));
@@ -278,7 +286,7 @@ pub(super) fn build_sidebar(
         menus::message(
             &menu,
             &actions,
-            "Open Trash",
+            tr("Open Trash"),
             "commander-trash-symbolic",
             input,
             || AppMsg::OpenTrash,
@@ -288,7 +296,7 @@ pub(super) fn build_sidebar(
     let empty = menus::message(
         &menu,
         &actions,
-        "Empty Trash…",
+        tr("Empty Trash…"),
         "commander-x-symbolic",
         input,
         || AppMsg::ConfirmEmptyTrash,

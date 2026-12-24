@@ -77,7 +77,7 @@ impl SearchWidgets {
         let rendered_open = Rc::new(Cell::new(false));
         let closing_from_model = Rc::new(Cell::new(false));
         let dialog = adw::Dialog::builder()
-            .title("Search")
+            .title(tr("Search"))
             .content_width(760)
             .content_height(600)
             .presentation_mode(adw::DialogPresentationMode::Floating)
@@ -91,16 +91,16 @@ impl SearchWidgets {
         query_row.add_css_class("dialog-search-bar");
         let query = gtk::SearchEntry::new();
         query.set_hexpand(true);
-        query.set_placeholder_text(Some("Search names, paths, and file contents…"));
+        query.set_placeholder_text(Some(tr("Search names, paths, and file contents…")));
         query.add_css_class("dialog-search");
-        let search = gtk::Button::with_label("Search");
+        let search = gtk::Button::with_label(tr("Search"));
         search.add_css_class("suggested-action");
         search.add_css_class("dialog-button");
         search.set_valign(gtk::Align::Center);
         query_row.append(&query);
         query_row.append(&search);
-        let stop = gtk::Button::with_label("Stop");
-        stop.set_tooltip_text(Some("Stop the current search"));
+        let stop = gtk::Button::with_label(tr("Stop"));
+        stop.set_tooltip_text(Some(tr("Stop the current search")));
         stop.add_css_class("dialog-button");
         stop.set_valign(gtk::Align::Center);
         stop.set_visible(false);
@@ -117,13 +117,13 @@ impl SearchWidgets {
         facets_bar.add_css_class("search-facets");
         let facets = facet_flow();
         facets.set_hexpand(true);
-        let content = facet_chip("Contents", "Also search inside file contents");
-        let hidden = facet_chip("Hidden", "Include hidden files and folders");
-        let case_sensitive = facet_chip("Match case", "Case-sensitive matching");
-        let regex = facet_chip("Regex", "Treat the query as a regular expression");
+        let content = facet_chip(tr("Contents"), tr("Also search inside file contents"));
+        let hidden = facet_chip(tr("Hidden"), tr("Include hidden files and folders"));
+        let case_sensitive = facet_chip(tr("Match case"), tr("Case-sensitive matching"));
+        let regex = facet_chip(tr("Regex"), tr("Treat the query as a regular expression"));
         let wildcards = facet_chip(
-            "Wildcards",
-            "Match names or paths with * and ? (for example, *.rs)",
+            tr("Wildcards"),
+            tr("Match names or paths with * and ? (for example, *.rs)"),
         );
         for other in [&regex, &content] {
             for (toggle, opposite) in [(other, &wildcards), (&wildcards, other)] {
@@ -138,11 +138,11 @@ impl SearchWidgets {
             }
         }
         let symlinks = facet_chip(
-            "Symlinks",
-            "Include symbolic link entries without following linked folders",
+            tr("Symlinks"),
+            tr("Include symbolic link entries without following linked folders"),
         );
         symlinks.set_active(true);
-        let ignored = facet_chip("Ignored", "Include ignored and build folders");
+        let ignored = facet_chip(tr("Ignored"), tr("Include ignored and build folders"));
         for chip in [
             &content,
             &hidden,
@@ -157,17 +157,19 @@ impl SearchWidgets {
         facets_bar.append(&facets);
 
         let filters = gtk::ToggleButton::new();
-        filters.update_property(&[gtk::accessible::Property::Label("Filters")]);
+        filters.update_property(&[gtk::accessible::Property::Label(tr("Filters"))]);
         filters.add_css_class("search-chip");
         filters.add_css_class("search-chip-filters");
         filters.set_valign(gtk::Align::Start);
-        filters.set_tooltip_text(Some("Type, extension, date, tag, size, and depth filters"));
+        filters.set_tooltip_text(Some(tr(
+            "Type, extension, date, tag, size, and depth filters",
+        )));
         let filters_content = gtk::Box::new(gtk::Orientation::Horizontal, 5);
         filters_content.set_halign(gtk::Align::Center);
         filters_content.set_valign(gtk::Align::Center);
         let filters_icon = gtk::Image::from_icon_name("commander-settings-2-symbolic");
         filters_icon.set_pixel_size(13);
-        let filters_label = gtk::Label::new(Some("Filters"));
+        let filters_label = gtk::Label::new(Some(tr("Filters")));
         let filters_badge = gtk::Label::new(None);
         filters_badge.add_css_class("search-filters-badge");
         filters_badge.set_visible(false);
@@ -189,18 +191,18 @@ impl SearchWidgets {
 
         let filters_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         filters_header.add_css_class("search-filters-header");
-        let filters_heading = gtk::Label::new(Some("Filters"));
+        let filters_heading = gtk::Label::new(Some(tr("Filters")));
         filters_heading.add_css_class("search-filters-heading");
         filters_heading.set_xalign(0.0);
-        let filters_summary = gtk::Label::new(Some("0 means any size or depth"));
+        let filters_summary = gtk::Label::new(Some(tr("0 means any size or depth")));
         filters_summary.add_css_class("search-filters-summary");
         filters_summary.set_xalign(0.0);
         filters_summary.set_hexpand(true);
         filters_summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        let reset_filters = gtk::Button::with_label("Reset");
+        let reset_filters = gtk::Button::with_label(tr("Reset"));
         reset_filters.add_css_class("flat");
         reset_filters.add_css_class("search-filters-reset");
-        reset_filters.set_tooltip_text(Some("Reset all filters to defaults"));
+        reset_filters.set_tooltip_text(Some(tr("Reset all filters to defaults")));
         reset_filters.set_sensitive(false);
         filters_header.append(&filters_heading);
         filters_header.append(&filters_summary);
@@ -213,44 +215,53 @@ impl SearchWidgets {
         grid.set_column_spacing(12);
         grid.set_row_spacing(10);
 
-        let kind = gtk::DropDown::from_strings(&["Any type", "Files", "Folders", "Links"]);
-        kind.set_tooltip_text(Some("Limit results by item type"));
+        let kind =
+            gtk::DropDown::from_strings(&[tr("Any type"), tr("Files"), tr("Folders"), tr("Links")]);
+        kind.set_tooltip_text(Some(tr("Limit results by item type")));
         let extension = gtk::Entry::new();
-        extension.set_placeholder_text(Some("e.g. rs"));
+        extension.set_placeholder_text(Some(tr("e.g. rs")));
         extension.set_width_chars(6);
-        extension.set_tooltip_text(Some("Match file extension without leading dot"));
+        extension.set_tooltip_text(Some(tr("Match file extension without leading dot")));
         let modified = gtk::DropDown::from_strings(&[
-            "Any date",
-            "Today",
-            "Last 7 days",
-            "Last 30 days",
-            "Last year",
+            tr("Any date"),
+            tr("Today"),
+            tr("Last 7 days"),
+            tr("Last 30 days"),
+            tr("Last year"),
         ]);
-        modified.set_tooltip_text(Some("Limit results by last modified time"));
+        modified.set_tooltip_text(Some(tr("Limit results by last modified time")));
         let tag_filter = gtk::DropDown::from_strings(&[
-            "Any tag", "Red", "Orange", "Yellow", "Green", "Blue", "Purple",
+            tr("Any tag"),
+            tr("Red"),
+            tr("Orange"),
+            tr("Yellow"),
+            tr("Green"),
+            tr("Blue"),
+            tr("Purple"),
         ]);
-        tag_filter.set_tooltip_text(Some("Limit results by color tag"));
+        tag_filter.set_tooltip_text(Some(tr("Limit results by color tag")));
 
         let min_size = gtk::SpinButton::with_range(0.0, 1_000_000.0, 1.0);
         min_size.set_width_chars(3);
-        min_size.set_tooltip_text(Some("Minimum file size in MiB · 0 means any"));
+        min_size.set_tooltip_text(Some(tr("Minimum file size in MiB · 0 means any")));
         let max_size = gtk::SpinButton::with_range(0.0, 1_000_000.0, 1.0);
         max_size.set_width_chars(3);
-        max_size.set_tooltip_text(Some("Maximum file size in MiB · 0 means any"));
+        max_size.set_tooltip_text(Some(tr("Maximum file size in MiB · 0 means any")));
         let depth = gtk::SpinButton::with_range(0.0, 100.0, 1.0);
         depth.set_width_chars(3);
         depth.set_value(0.0);
-        depth.set_tooltip_text(Some("Maximum folder depth · 0 searches every subfolder"));
+        depth.set_tooltip_text(Some(tr(
+            "Maximum folder depth · 0 searches every subfolder",
+        )));
         let content_limit =
             gtk::SpinButton::with_range(1.0, (MAX_CONTENT_BYTES / 1_048_576) as f64, 1.0);
         content_limit.set_width_chars(3);
         content_limit.set_value(8.0);
-        content_limit.set_tooltip_text(Some(
+        content_limit.set_tooltip_text(Some(tr(
             "Maximum file size read during content search (enable Contents)",
-        ));
+        )));
 
-        let content_limit_field = stacked_filter_field("Content limit (MiB)", &content_limit);
+        let content_limit_field = stacked_filter_field(tr("Content limit (MiB)"), &content_limit);
         content_limit_field.set_sensitive(content.is_active());
         {
             let content_limit_field = content_limit_field.clone();
@@ -259,26 +270,32 @@ impl SearchWidgets {
             });
         }
 
-        grid.attach(&stacked_filter_field("Type", &kind), 0, 0, 1, 1);
-        grid.attach(&stacked_filter_field("Extension", &extension), 1, 0, 1, 1);
-        grid.attach(&stacked_filter_field("Modified", &modified), 2, 0, 1, 1);
-        grid.attach(&stacked_filter_field("Tag", &tag_filter), 3, 0, 1, 1);
+        grid.attach(&stacked_filter_field(tr("Type"), &kind), 0, 0, 1, 1);
+        grid.attach(
+            &stacked_filter_field(tr("Extension"), &extension),
+            1,
+            0,
+            1,
+            1,
+        );
+        grid.attach(&stacked_filter_field(tr("Modified"), &modified), 2, 0, 1, 1);
+        grid.attach(&stacked_filter_field(tr("Tag"), &tag_filter), 3, 0, 1, 1);
 
         grid.attach(
-            &stacked_filter_field("Min size (MiB)", &min_size),
+            &stacked_filter_field(tr("Min size (MiB)"), &min_size),
             0,
             1,
             1,
             1,
         );
         grid.attach(
-            &stacked_filter_field("Max size (MiB)", &max_size),
+            &stacked_filter_field(tr("Max size (MiB)"), &max_size),
             1,
             1,
             1,
             1,
         );
-        grid.attach(&stacked_filter_field("Max depth", &depth), 2, 1, 1, 1);
+        grid.attach(&stacked_filter_field(tr("Max depth"), &depth), 2, 1, 1, 1);
         grid.attach(&content_limit_field, 3, 1, 1, 1);
 
         advanced.append(&grid);
@@ -346,10 +363,10 @@ impl SearchWidgets {
         };
         let refresh = gtk::Button::from_icon_name("commander-refresh-cw-symbolic");
         refresh.add_css_class("flat");
-        refresh.set_tooltip_text(Some("Refresh the last submitted search"));
-        refresh.update_property(&[gtk::accessible::Property::Label(
+        refresh.set_tooltip_text(Some(tr("Refresh the last submitted search")));
+        refresh.update_property(&[gtk::accessible::Property::Label(tr(
             "Refresh the last submitted search",
-        )]);
+        ))]);
         connect_button(&refresh, sender, || AppMsg::RefreshSearch);
         let presentation = Rc::new(presentation::Presentation::new(
             &search,
@@ -371,7 +388,7 @@ impl SearchWidgets {
                 if active.is_empty() {
                     filters.remove_css_class("has-active-filters");
                     filters_badge.set_visible(false);
-                    filters_summary.set_text("0 means any size or depth");
+                    filters_summary.set_text(tr("0 means any size or depth"));
                 } else {
                     filters.add_css_class("has-active-filters");
                     filters_badge.set_text(&active.len().to_string());
@@ -447,7 +464,7 @@ impl SearchWidgets {
             filters.connect_toggled(move |chip| revealer.set_reveal_child(chip.is_active()));
         }
 
-        let status = gtk::Label::new(Some("0 results"));
+        let status = gtk::Label::new(Some(tr("0 results")));
         status.add_css_class("search-status");
         status.set_xalign(0.0);
         let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -468,8 +485,8 @@ impl SearchWidgets {
         results.set_single_click_activate(false);
         results.add_css_class("search-results");
         results.add_css_class("navigation-sidebar");
-        results.update_property(&[gtk::accessible::Property::Label("Search results"),
-            gtk::accessible::Property::Description("Select results with Control or Shift. Double-click or press Enter to open. Alt+Enter shows the containing folder. Shift+F10 opens file actions.")]);
+        results.update_property(&[gtk::accessible::Property::Label(tr("Search results")),
+            gtk::accessible::Property::Description(tr("Select results with Control or Shift. Double-click or press Enter to open. Alt+Enter shows the containing folder. Shift+F10 opens file actions."))]);
         actions.install_keys(&results);
         {
             let actions = Rc::clone(&actions);
@@ -648,15 +665,21 @@ impl SearchWidgets {
                     && model.search_error.is_none()
                     && (model.search_session.is_some() || model.search_tag.is_some())),
         );
-        let prefix = if model.search_loading {
-            "Searching… "
+        self.status.set_label(&if model.search_loading {
+            tr_n!(
+                count,
+                "Searching… {count} result",
+                "Searching… {count} results"
+            )
         } else if model.search_error.is_some() {
-            "Stopped · "
+            tr_n!(
+                count,
+                "Stopped · {count} result",
+                "Stopped · {count} results"
+            )
         } else {
-            ""
-        };
-        self.status
-            .set_label(&format!("{prefix}{count} result{}", plural(count)));
+            tr_n!(count, "{count} result", "{count} results")
+        });
         let feedback = if model.search_loading
             || (model.search_error.is_none()
                 && report.first_error.is_none()
@@ -801,8 +824,16 @@ fn result_factory(actions: Rc<actions::Controls>) -> gtk::SignalListItemFactory 
             if let Some(found) = &hit.content_match {
                 snippet.set_markup(&highlight(&found.before, &found.text, &found.after));
                 snippet.set_visible(true);
-                detail.set_text(&format!("Ln {} · Col {}", found.line + 1, found.column + 1));
-                row.set_tooltip_text(Some(&format!("{full}\nOpen at line {}", found.line + 1)));
+                detail.set_text(&tr!(
+                    "Ln {number} · Col {column}",
+                    number = found.line + 1,
+                    column = found.column + 1
+                ));
+                row.set_tooltip_text(Some(&tr!(
+                    "{full}\nOpen at line {number}",
+                    full,
+                    number = found.line + 1
+                )));
             }
         });
     });

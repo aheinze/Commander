@@ -1,3 +1,4 @@
+use dualpane_core::tr;
 use dualpane_core::{CancelToken, EntryKind, Metadata, VPath};
 use dualpane_engine::{
     ConflictAction, ConflictDecision, ConflictPolicy, JobEvent, JobHandle, JobState,
@@ -30,7 +31,7 @@ impl Exclusions {
             .dot_matches_new_line(true)
             .build()
             .map(|set| Self(Some(set)))
-            .map_err(|e| format!("Invalid exclusion pattern. {e}"))
+            .map_err(|e| tr!("Invalid exclusion pattern. {e}", e))
     }
 
     fn matches(&self, path: &Path) -> bool {
@@ -118,8 +119,9 @@ pub fn compare_filtered(
                         let digest = super::sha256(vfs, path, cancel)?;
                         let current = vfs.stat(path, false).map_err(|error| error.to_string())?;
                         if !same_metadata(metadata.as_ref(), Some(&current)) {
-                            return Err(format!(
-                                "{path} changed during comparison. Compare again."
+                            return Err(tr!(
+                                "{path} changed during comparison. Compare again.",
+                                path
                             ));
                         }
                         Ok((Some(digest), None))
@@ -195,17 +197,20 @@ fn collect_tree_checked(
     let mut result = BTreeMap::new();
     let mut pending = vec![(root.clone(), PathBuf::new())];
     while let Some((directory, relative)) = pending.pop() {
-        cancel.check().map_err(|_| "Compare cancelled".to_owned())?;
+        cancel
+            .check()
+            .map_err(|_| tr("Compare cancelled").to_owned())?;
         let entries = vfs
             .read_dir(&directory, cancel)
-            .map_err(|error| format!("Could not compare {directory}: {error}"))?;
+            .map_err(|error| tr!("Could not compare {directory}: {error}", directory, error))?;
         for entry in entries {
             check_cancelled(cancel)?;
             let entry = entry.map_err(|error| error.to_string())?;
             if is_recovery_artifact(entry.name()) {
                 if scan.is_none() {
-                    return Err(format!(
-                        "{root} contains recovery files. Restore or remove them before mirroring this folder."
+                    return Err(tr!(
+                        "{root} contains recovery files. Restore or remove them before mirroring this folder.",
+                        root
                     ));
                 }
                 continue;
@@ -248,7 +253,7 @@ fn is_recovery_artifact(name: &std::ffi::OsStr) -> bool {
 fn check_cancelled(cancel: &CancelToken) -> Result<(), String> {
     cancel
         .check()
-        .map_err(|_| "Folder operation cancelled".to_owned())
+        .map_err(|_| tr("Folder operation cancelled").to_owned())
 }
 
 fn same_metadata(left: Option<&Metadata>, right: Option<&Metadata>) -> bool {
@@ -281,13 +286,13 @@ pub enum SyncActionKind {
 }
 
 impl SyncActionKind {
-    pub const fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Copy => "Copy new",
-            Self::Replace => "Replace",
-            Self::CreateDirectory => "Create folder",
-            Self::Trash => "Move to Trash",
-            Self::Blocked => "Resolve type conflict",
+            Self::Copy => tr("Copy new"),
+            Self::Replace => tr("Replace"),
+            Self::CreateDirectory => tr("Create folder"),
+            Self::Trash => tr("Move to Trash"),
+            Self::Blocked => tr("Resolve type conflict"),
         }
     }
 }
@@ -363,12 +368,13 @@ pub fn execute_sync_plan(
                 .components()
                 .any(|part| !matches!(part, Component::Normal(_)))
     }) {
-        return Err("Sync plan contains an invalid relative path".into());
+        return Err(tr("Sync plan contains an invalid relative path").into());
     }
     if plan.blocked() {
-        return Err(
-            "Resolve file/folder type conflicts and unsupported entries before syncing".into(),
-        );
+        return Err(tr(
+            "Resolve file/folder type conflicts and unsupported entries before syncing",
+        )
+        .into());
     }
     let (source_root, destination_root) = plan.roots();
     let source_real = vfs
@@ -384,12 +390,15 @@ pub fn execute_sync_plan(
             .as_path()
             .starts_with(source_real.as_path())
     {
-        return Err(
-            "Sync requires separate folders; identical or nested folders cannot be synchronized"
-                .into(),
-        );
+        return Err(tr(
+            "Sync requires separate folders; identical or nested folders cannot be synchronized",
+        )
+        .into());
     }
-    progress(0, "Checking that the reviewed folders have not changed…");
+    progress(
+        0,
+        tr("Checking that the reviewed folders have not changed…"),
+    );
     let current = compare_filtered(
         vfs,
         &plan.left,
@@ -410,7 +419,7 @@ pub fn execute_sync_plan(
                 && now.right_link == old.right_link
         })
     {
-        return Err("The folders changed after comparison. Compare again before syncing; no changes were applied.".into());
+        return Err(tr("The folders changed after comparison. Compare again before syncing; no changes were applied.").into());
     }
     let mut completed = 0;
     let entries: BTreeMap<_, _> = plan
@@ -436,13 +445,13 @@ pub fn execute_sync_plan(
                 (destination_root, &destination_real),
             ] {
                 if vfs.canonicalize(root).map_err(|error| error.to_string())? != *expected {
-                    return Err(format!("{root} changed since review. Compare again."));
+                    return Err(tr!("{root} changed since review. Compare again.", root));
                 }
             }
             check_parents(vfs, destination_root, &action.relative_path)?;
             let entry = entries
                 .get(action.relative_path.as_path())
-                .ok_or("Sync action was not part of the comparison")?;
+                .ok_or(tr("Sync action was not part of the comparison"))?;
             let (source_digest, destination_digest, source_link, destination_link) =
                 match plan.direction {
                     SyncDirection::LeftToRight => (
@@ -484,7 +493,9 @@ pub fn execute_sync_plan(
                 SyncActionKind::Copy | SyncActionKind::Replace => {
                     let job = engine.spawn_copy(
                         vec![source],
-                        destination.parent().ok_or("Destination has no parent")?,
+                        destination
+                            .parent()
+                            .ok_or(tr("Destination has no parent"))?,
                         ScanOptions::default(),
                         TransferOptions {
                             conflict_policy: ConflictPolicy::Ask,
@@ -512,8 +523,9 @@ pub fn execute_sync_plan(
                         .is_some_and(|meta| meta.kind == EntryKind::Directory)
                     {
                         if entry.protected {
-                            return Err(format!(
-                                "{destination} contains excluded items. Compare again."
+                            return Err(tr!(
+                                "{destination} contains excluded items. Compare again.",
+                                destination
                             ));
                         }
                         let descendants = collect_tree_checked(vfs, &destination, cancel, None)?;
@@ -526,8 +538,9 @@ pub fn execute_sync_plan(
                             })
                             .collect();
                         if descendants.len() != expected.len() {
-                            return Err(format!(
-                                "{destination} changed since review. Compare again."
+                            return Err(tr!(
+                                "{destination} changed since review. Compare again.",
+                                destination
                             ));
                         }
                         for entry in expected {
@@ -544,8 +557,9 @@ pub fn execute_sync_plan(
                                 }
                             };
                             if !same_metadata(descendants.get(relative), metadata.as_ref()) {
-                                return Err(format!(
-                                    "{destination} changed since review. Compare again."
+                                return Err(tr!(
+                                    "{destination} changed since review. Compare again.",
+                                    destination
                                 ));
                             }
                             require_reviewed(
@@ -582,9 +596,11 @@ pub fn execute_sync_plan(
             }
         })();
         result.map_err(|error| {
-            format!(
-                "Stopped after {completed} of {} changes: {error}",
-                plan.actions.len()
+            tr!(
+                "Stopped after {completed} of {count} changes: {error}",
+                completed,
+                count = plan.actions.len(),
+                error
             )
         })?;
         completed += 1;
@@ -618,8 +634,9 @@ fn require_reviewed(
             .is_some_and(|expected| super::sha256(vfs, path, cancel).as_deref() != Ok(expected))
         || link.is_some_and(|expected| !vfs.read_link(path).is_ok_and(|link| link == expected))
     {
-        return Err(format!(
-            "{path} changed or became unreadable since review. Compare again."
+        return Err(tr!(
+            "{path} changed or became unreadable since review. Compare again.",
+            path
         ));
     }
     Ok(())
@@ -636,9 +653,9 @@ fn check_parents(vfs: &dyn Vfs, root: &VPath, relative: &Path) -> Result<(), Str
                 .kind
                 != EntryKind::Directory
             {
-                return Err(format!(
-                    "{} is no longer a directory. Compare again.",
-                    path.display()
+                return Err(tr!(
+                    "{path} is no longer a directory. Compare again.",
+                    path = path.display()
                 ));
             }
         }
@@ -664,10 +681,12 @@ fn await_sync_job(
                 if let Some(issue) = job.control().space_issue() {
                     let available = issue
                         .available_bytes
-                        .map_or_else(|| "unknown".to_owned(), |bytes| bytes.to_string());
-                    space_error = Some(format!(
-                        "Insufficient space on {}. Need {} bytes, {} available.",
-                        issue.destination, issue.required_bytes, available
+                        .map_or_else(|| tr("unknown").to_owned(), |bytes| bytes.to_string());
+                    space_error = Some(tr!(
+                        "Insufficient space on {destination}. Need {required} bytes, {available} available.",
+                        destination = issue.destination,
+                        required = issue.required_bytes,
+                        available
                     ));
                     job.cancel();
                 }
@@ -708,7 +727,7 @@ fn await_sync_job(
     }
     if summary.state != JobState::Done || !summary.outcome.errors.is_empty() {
         return Err(summary.outcome.errors.first().map_or_else(
-            || format!("Transfer ended in {:?}", summary.state),
+            || tr("The transfer did not finish.").to_owned(),
             |error| error.message.clone(),
         ));
     }

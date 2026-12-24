@@ -98,7 +98,7 @@ impl<'a> ArchiveTask<'a> {
 
     pub(super) fn finishing(&mut self) -> Result<(), String> {
         self.check()
-            .map_err(|_| "Archive operation cancelled".to_owned())?;
+            .map_err(|_| tr("Archive operation cancelled").to_owned())?;
         self.progress.finishing = true;
         self.flush();
         Ok(())

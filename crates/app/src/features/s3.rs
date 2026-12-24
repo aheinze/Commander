@@ -3,6 +3,7 @@
 //! Works with AWS S3 as well as MinIO, Cloudflare R2, Backblaze B2, Wasabi, and
 //! other S3-compatible endpoints without external tools or extra crates.
 
+use dualpane_core::tr;
 use std::fs;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -73,10 +74,10 @@ impl S3Config {
         let after_scheme = endpoint
             .strip_prefix("https://")
             .or_else(|| endpoint.strip_prefix("http://"))
-            .ok_or_else(|| "Endpoint URL must start with https:// or http://".to_owned())?;
+            .ok_or_else(|| tr("Endpoint URL must start with https:// or http://").to_owned())?;
         let host = after_scheme.split('/').next().unwrap_or("");
         if host.is_empty() {
-            return Err("Endpoint URL has an empty host".to_owned());
+            return Err(tr("Endpoint URL has an empty host").to_owned());
         }
         Ok(host.to_owned())
     }
@@ -167,7 +168,7 @@ pub fn sign_request(
     amz_date: &str,
 ) -> Result<String, String> {
     if amz_date.len() < 8 {
-        return Err("Invalid timestamp for SigV4 signing".to_owned());
+        return Err(tr("Invalid timestamp for SigV4 signing").to_owned());
     }
     let date_stamp = &amz_date[..8];
     let host = config.host_header()?;
@@ -213,10 +214,10 @@ pub fn sign_request(
 
 fn current_amz_date() -> Result<String, String> {
     let now = relm4::gtk::glib::DateTime::now_utc()
-        .map_err(|error| format!("Could not read UTC clock: {error}"))?;
+        .map_err(|error| tr!("Could not read UTC clock: {error}", error))?;
     now.format("%Y%m%dT%H%M%SZ")
         .map(|s| s.to_string())
-        .map_err(|error| format!("Could not format UTC clock: {error}"))
+        .map_err(|error| tr!("Could not format UTC clock: {error}", error))
 }
 
 fn canonical_bucket_uri(bucket: &str, key: &str) -> String {
@@ -237,7 +238,7 @@ pub fn list_objects(
 ) -> Result<Vec<S3Entry>, String> {
     cancel.check().map_err(|_| "Cancelled".to_owned())?;
     if config.bucket.trim().is_empty() {
-        return Err("Enter an S3 bucket name".to_owned());
+        return Err(tr("Enter an S3 bucket name").to_owned());
     }
     let amz_date = current_amz_date()?;
     let payload_hash = sha256_hex(&[]);
@@ -274,11 +275,11 @@ pub fn list_objects(
     }
     let mut response = request
         .call()
-        .map_err(|error| format!("S3 list failed: {error}"))?;
+        .map_err(|error| tr!("S3 list failed: {error}", error))?;
     let xml = response
         .body_mut()
         .read_to_string()
-        .map_err(|error| format!("Could not read S3 response: {error}"))?;
+        .map_err(|error| tr!("Could not read S3 response: {error}", error))?;
     Ok(parse_list_objects_xml(&xml, prefix))
 }
 
@@ -304,11 +305,11 @@ pub fn download_object(
     }
     let mut response = request
         .call()
-        .map_err(|error| format!("S3 download failed: {error}"))?;
+        .map_err(|error| tr!("S3 download failed: {error}", error))?;
     let mut reader = response.body_mut().as_reader();
     let parent = destination
         .parent()
-        .ok_or_else(|| "Destination has no parent directory".to_owned())?;
+        .ok_or_else(|| tr("Destination has no parent directory").to_owned())?;
     fs::create_dir_all(parent.as_path()).map_err(|error| error.to_string())?;
     let tmp = parent.join_name(std::ffi::OsStr::new(".commander-s3-download.tmp"));
     let mut file = fs::File::create(tmp.as_path()).map_err(|error| error.to_string())?;
@@ -317,7 +318,7 @@ pub fn download_object(
     loop {
         if cancel.is_cancelled() {
             let _ = fs::remove_file(tmp.as_path());
-            return Err("Cancelled".to_owned());
+            return Err(tr("Cancelled").to_owned());
         }
         let n = reader.read(&mut buf).map_err(|error| error.to_string())?;
         if n == 0 {
@@ -343,7 +344,7 @@ pub fn upload_object(
 ) -> Result<u64, String> {
     cancel.check().map_err(|_| "Cancelled".to_owned())?;
     let data =
-        fs::read(source).map_err(|error| format!("Could not read upload source: {error}"))?;
+        fs::read(source).map_err(|error| tr!("Could not read upload source: {error}", error))?;
     let size = data.len() as u64;
     let amz_date = current_amz_date()?;
     let payload_hash = sha256_hex(&data);
@@ -359,7 +360,7 @@ pub fn upload_object(
     }
     request
         .send(&data[..])
-        .map_err(|error| format!("S3 upload failed: {error}"))?;
+        .map_err(|error| tr!("S3 upload failed: {error}", error))?;
     Ok(size)
 }
 
@@ -387,7 +388,7 @@ pub fn delete_object(config: &S3Config, key: &str, cancel: &CancelToken) -> Resu
     }
     request
         .call()
-        .map_err(|error| format!("S3 delete failed: {error}"))?;
+        .map_err(|error| tr!("S3 delete failed: {error}", error))?;
     Ok(())
 }
 

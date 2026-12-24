@@ -10,6 +10,7 @@
 //! `pub(super)`.
 
 mod action_policy;
+mod administrator;
 mod alert;
 mod archive_actions;
 mod archive_browser;
@@ -23,14 +24,22 @@ mod compare_view;
 mod component;
 mod context_menu;
 mod devices;
+#[cfg(test)]
+mod dialog_tests;
 mod dialogs;
 mod disk_usage_view;
 mod editor_view;
 #[cfg(test)]
+mod everyday_tests;
+#[cfg(test)]
 mod favorites_tests;
 pub(crate) mod fileops;
 #[cfg(test)]
+mod german_tests;
+#[cfg(test)]
 mod history_tests;
+mod job_history;
+mod job_notices;
 mod job_view;
 mod layout;
 #[cfg(test)]
@@ -57,6 +66,7 @@ mod pane_git;
 mod pane_view;
 mod power_tools;
 mod preview;
+mod problem;
 mod recovery;
 mod remote;
 mod s3_view;
@@ -93,6 +103,7 @@ use dualpane_core::{
     CancelToken, EntryKind, Filter, Selection, SelectionKey, SizeHint, SortDirection, SortKey,
     SortSpec, VPath,
 };
+use dualpane_core::{i18n, mark, tr, tr_c, tr_n};
 use dualpane_engine::{
     Conflict, ConflictAction, ConflictDecision, ConflictId, ConflictPolicy, JobControl, JobEvent,
     JobHandle, JobId, JobKind, JobPhase, JobProgress, JobState, OperationEngine, ScanOptions,
@@ -139,6 +150,7 @@ use crate::session::{
 };
 use crate::terminal::{TerminalEvent, TerminalSession};
 
+use self::administrator::{Access, AdminAction};
 use self::alert::AlertSheet;
 use self::context_menu::{
     column_view_toggle_button, context_menu_item_button, icon_button, install_file_context_menu,
@@ -146,14 +158,13 @@ use self::context_menu::{
 };
 use self::dialogs::{
     reveal_in_file_manager, show_checksum_comparison, show_checksum_result, show_conflict_dialog,
-    show_create_archive_dialog, show_delete_workspace_dialog, show_elevated_permissions_dialog,
-    show_image_conversion_dialog, show_new_directory_dialog, show_new_favorite_group_dialog,
-    show_new_file_dialog, show_open_with_dialog, show_pdf_tools_dialog,
-    show_permanent_delete_dialog, show_permissions_dialog, show_rename_dialog,
-    show_rename_workspace_dialog, show_save_workspace_dialog, show_shortcut_reference,
-    show_update_workspace_dialog,
+    show_create_archive_dialog, show_delete_workspace_dialog, show_image_conversion_dialog,
+    show_new_directory_dialog, show_new_favorite_group_dialog, show_new_file_dialog,
+    show_open_with_dialog, show_pdf_tools_dialog, show_permanent_delete_dialog,
+    show_permissions_dialog, show_rename_dialog, show_rename_workspace_dialog,
+    show_save_workspace_dialog, show_shortcut_reference, show_update_workspace_dialog,
 };
-use self::fileops::{apply_history, batch_rename, common_parent, set_mode_tree};
+use self::fileops::{apply_history, batch_rename, change_permissions, common_parent};
 use self::palette::{matching_commands, palette_match_score, palette_query_matches};
 use self::pane_view::{PaneWidgets, ScrollMetrics, install_file_drop_target};
 use self::preview::{PreviewWidgets, QuickLookWidgets, git_info_for_path, measure_folder_paths};
@@ -173,10 +184,10 @@ use self::theme::{
 };
 
 use self::util::{
-    display_name, estimated_grid_columns, format_mode, format_size, format_timestamp, home_path,
-    is_archive_path, job_kind_label, launch_custom_tool, miller_scroll_target, operation_log_label,
-    overridden_session, permission_triplet, plural, preview_type_label, relative_log_time,
-    valid_file_name, wildcard_matches,
+    display_name, estimated_grid_columns, format_listed, format_mode, format_moment, format_size,
+    home_path, is_archive_path, item_count, job_kind_label, launch_custom_tool, local_day,
+    miller_scroll_target, overridden_session, permission_triplet, preview_type_label,
+    relative_log_time, selection_summary, tag_name, valid_file_name, wildcard_matches,
 };
 
 const METADATA_LOOKBEHIND: u32 = 64;
@@ -214,6 +225,7 @@ struct FileDragUiState {
     internal_active: Cell<bool>,
     history_busy: Cell<bool>,
     archive_roots: RefCell<Vec<(std::path::PathBuf, bool)>>,
+    hover: pane_view::HoverOpen,
 }
 
 struct PaneDragState {
@@ -221,7 +233,15 @@ struct PaneDragState {
     archive_access: Option<bool>,
     actions: action_policy::Context,
     selected: Vec<VPath>,
-    bound: HashMap<usize, (VPath, EntryKind)>,
+    bound: HashMap<usize, BoundFile>,
+    /// Files waiting on the clipboard to be moved. Their rows are faded.
+    cut: HashSet<VPath>,
+}
+
+struct BoundFile {
+    path: VPath,
+    kind: EntryKind,
+    widget: glib::WeakRef<gtk::Widget>,
 }
 
 type FileDropDestination = dyn Fn(&gtk::Widget) -> Option<VPath>;
@@ -234,20 +254,40 @@ impl PaneDragState {
             actions: action_policy::Context::default(),
             selected: Vec::new(),
             bound: HashMap::new(),
+            cut: HashSet::new(),
         }
     }
 
     fn bind(&mut self, widget: &impl IsA<gtk::Widget>, path: VPath, kind: EntryKind) {
-        self.bound
-            .insert(widget.as_ref().as_ptr() as usize, (path, kind));
+        let widget = widget.as_ref();
+        show_cut(widget, self.cut.contains(&path));
+        self.bound.insert(
+            widget.as_ptr() as usize,
+            BoundFile {
+                path,
+                kind,
+                widget: widget.downgrade(),
+            },
+        );
     }
 
     fn unbind(&mut self, widget: &impl IsA<gtk::Widget>) {
+        show_cut(widget.as_ref(), false);
         self.bound.remove(&(widget.as_ref().as_ptr() as usize));
     }
 
+    fn set_cut(&mut self, cut: &HashSet<VPath>) {
+        self.cut.clone_from(cut);
+        for file in self.bound.values() {
+            if let Some(widget) = file.widget.upgrade() {
+                show_cut(&widget, cut.contains(&file.path));
+            }
+        }
+    }
+
     fn drag_paths(&self, widget: &gtk::Widget) -> Vec<VPath> {
-        let Some((dragged, _)) = self.bound.get(&(widget.as_ptr() as usize)) else {
+        let Some(BoundFile { path: dragged, .. }) = self.bound.get(&(widget.as_ptr() as usize))
+        else {
             return Vec::new();
         };
         if self.selected.contains(dragged) {
@@ -260,8 +300,16 @@ impl PaneDragState {
     fn folder_for_widget(&self, widget: &gtk::Widget) -> Option<VPath> {
         self.bound
             .get(&(widget.as_ptr() as usize))
-            .filter(|(_, kind)| kind.is_directory())
-            .map(|(path, _)| path.clone())
+            .filter(|file| file.kind.is_directory())
+            .map(|file| file.path.clone())
+    }
+}
+
+fn show_cut(widget: &gtk::Widget, cut: bool) {
+    if cut {
+        widget.add_css_class("cut-file");
+    } else {
+        widget.remove_css_class("cut-file");
     }
 }
 
@@ -282,11 +330,11 @@ impl InspectorPage {
         }
     }
 
-    const fn title(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
-            Self::Info => "Information",
-            Self::Work => "Current Work",
-            Self::Log => "Activity Log",
+            Self::Info => tr("Information"),
+            Self::Work => tr("Current Work"),
+            Self::Log => tr("Activity Log"),
         }
     }
 }
@@ -306,6 +354,19 @@ struct RetryState {
     records: Vec<TransferRecord>,
     ready: bool,
     retried: bool,
+    /// The job ran with administrator access the user approved.
+    elevated: bool,
+    /// The system refused it, and an administrator could finish it.
+    denied: bool,
+    /// Items that did reach the trash before the job failed.
+    trashed: Vec<VPath>,
+    /// An answer to a name conflict could leave the existing item in place.
+    kept_existing: bool,
+    /// It ended without transferring anything.
+    nothing_done: bool,
+    /// Where the job's entry is in the undo history, oldest first.
+    history: Option<usize>,
+    undo: job_history::UndoMark,
 }
 
 struct OperationStatus {
@@ -334,10 +395,10 @@ impl OperationKind {
     fn label(self) -> &'static str {
         match self {
             Self::Files(kind) => job_kind_label(kind),
-            Self::SecureDelete => "Secure delete",
-            Self::CreateArchive => "Create archive",
-            Self::ExtractArchive => "Extract archive",
-            Self::UpdateArchive => "Update archive",
+            Self::SecureDelete => tr("Secure delete"),
+            Self::CreateArchive => tr("Create archive"),
+            Self::ExtractArchive => tr("Extract archive"),
+            Self::UpdateArchive => tr("Update archive"),
         }
     }
 
@@ -579,12 +640,37 @@ enum OperationLogStatus {
     Error,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum OperationLogTopic {
+    Files,
+    Permissions,
+    Archive,
+    Pdf,
+    Image,
+    Remote,
+    Activity,
+}
+
+impl OperationLogTopic {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Files => tr("File operation"),
+            Self::Permissions => tr("Permissions"),
+            Self::Archive => tr("Archive"),
+            Self::Pdf => tr("PDF tools"),
+            Self::Image => tr("Image tools"),
+            Self::Remote => tr("Remote storage"),
+            Self::Activity => tr("Activity"),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct OperationLogEntry {
     id: u64,
     created_at: SystemTime,
     status: OperationLogStatus,
-    label: String,
+    topic: OperationLogTopic,
     detail: String,
 }
 
@@ -647,7 +733,8 @@ struct ThumbnailTarget {
 
 struct ThumbnailUiState {
     active_generations: [u64; 2],
-    requested: HashSet<GridThumbnailKey>,
+    /// What each requested thumbnail was asked to show, so a changed file asks again.
+    requested: HashMap<GridThumbnailKey, Option<ThumbnailFingerprint>>,
     current: HashMap<usize, GridThumbnailKey>,
     waiting: HashMap<VPath, Vec<ThumbnailTarget>>,
     cache: HashMap<VPath, CachedThumbnail>,
@@ -659,7 +746,7 @@ impl ThumbnailUiState {
     fn new() -> Self {
         Self {
             active_generations: [u64::MAX; 2],
-            requested: HashSet::new(),
+            requested: HashMap::new(),
             current: HashMap::new(),
             waiting: HashMap::new(),
             cache: HashMap::new(),
@@ -681,7 +768,7 @@ impl ThumbnailUiState {
             .collect();
         self.active_generations[pane] = generation;
         self.requested
-            .retain(|key| key.pane != pane || key.generation == generation);
+            .retain(|key, _| key.pane != pane || key.generation == generation);
         self.current
             .retain(|_, key| key.pane != pane || key.generation == generation);
         self.waiting.retain(|_, targets| {
@@ -714,7 +801,7 @@ impl ThumbnailUiState {
             && self
                 .cache
                 .get(path)
-                .is_some_and(|cached| cached.fingerprint != fingerprint)
+                .is_some_and(|cached| !cached.fingerprint.matches(&fingerprint))
         {
             self.remove_cached(path);
         }
@@ -722,7 +809,7 @@ impl ThumbnailUiState {
         let exact_cache_hit = fingerprint.is_some_and(|fingerprint| {
             self.cache
                 .get(path)
-                .is_some_and(|cached| cached.fingerprint == fingerprint)
+                .is_some_and(|cached| cached.fingerprint.matches(&fingerprint))
         });
         if let Some(texture) = self.cached_texture(path) {
             picture.set_paintable(Some(&texture));
@@ -741,7 +828,13 @@ impl ThumbnailUiState {
             stack: stack.downgrade(),
             picture: picture.downgrade(),
         });
-        self.requested.insert(key)
+        self.requested
+            .insert(key, fingerprint)
+            .is_none_or(|requested| match (requested, fingerprint) {
+                (Some(requested), Some(fingerprint)) => !requested.matches(&fingerprint),
+                (None, Some(_)) => true,
+                (_, None) => false,
+            })
     }
 
     fn unbind(&mut self, stack: &gtk::Stack, picture: &gtk::Picture) {
@@ -855,10 +948,18 @@ impl PaneId {
         }
     }
 
-    const fn label(self) -> &'static str {
+    /// Logs stay in English.
+    const fn log_name(self) -> &'static str {
         match self {
             Self::Left => "Left",
             Self::Right => "Right",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Left => tr("Left"),
+            Self::Right => tr("Right"),
         }
     }
 }
@@ -953,6 +1054,9 @@ struct PaneState {
     scroll_y: u32,
     miller_scroll_x: u32,
     scroll_restore_epoch: u64,
+    /// The last epoch replaced rows under the current scroll position, which is
+    /// newer than the saved one.
+    scroll_hold: bool,
     tabs: Vec<TabState>,
     active_tab: usize,
     view_mode: PaneViewMode,
@@ -1035,6 +1139,7 @@ impl PaneState {
             scroll_y: 0,
             miller_scroll_x: 0,
             scroll_restore_epoch: 0,
+            scroll_hold: false,
             tabs,
             active_tab,
             view_mode: session.view_mode,
@@ -1470,6 +1575,7 @@ pub struct AppModel {
     remote_serial: u64,
     appearance: AppearanceMode,
     color_theme: ColorTheme,
+    language: Option<String>,
     parallel_transfers: bool,
     workflow: WorkflowPreferences,
     custom_tools: Vec<CustomToolSession>,
@@ -1501,12 +1607,18 @@ pub struct AppModel {
     undo_stack: Vec<HistoryEntry>,
     redo_stack: Vec<HistoryEntry>,
     history_busy: bool,
+    undo_notice: Option<adw::Toast>,
+    job_notices: job_notices::Notices,
     recovery_records: Vec<dualpane_engine::journal::RecoveryRecord>,
     recovery_errors: Vec<String>,
     recovery_retry: recovery::retry::State,
     clipboard_cut_jobs: BTreeMap<JobId, u64>,
     clipboard_provider: Option<gdk::ContentProvider>,
     clipboard_generation: u64,
+    cut_files: HashSet<VPath>,
+    cut_revision: u64,
+    /// The local day that "Today" in the file lists refers to.
+    today: i32,
     searches: crate::session::Searches,
     sync_profiles: BTreeMap<String, crate::session::SyncProfile>,
     rename_presets: BTreeMap<String, crate::features::rename_preview::Preset>,
@@ -1521,6 +1633,8 @@ pub struct AppModel {
     search_session: Option<search_actions::Session>,
     search_tag: Option<String>,
     tool_cancel: Option<CancelToken>,
+    /// Waiting for the user to answer the system's authorization prompt.
+    administrator_request: Option<CancelToken>,
     archive_mounts: archive_browser::ArchiveLocations,
     terminal_visible: bool,
     terminal_tabs: Vec<TerminalTabState>,
@@ -1578,6 +1692,7 @@ struct PaletteItem {
     action: PaletteAction,
     label: String,
     binding: String,
+    recent: bool,
 }
 
 /// Everything the UI needs once an engine job reaches a terminal state.
@@ -1710,28 +1825,24 @@ pub enum AppMsg {
         right: VPath,
         result: Result<(String, String), String>,
     },
-    ApplyPermissions {
-        path: VPath,
-        mode: u32,
-        recursive: bool,
-    },
+    ApplyPermissions(fileops::PermissionChange),
     PermissionsInspected {
         pane: PaneId,
         path: VPath,
-        result: Result<u32, String>,
+        result: Result<dialogs::CurrentPermissions, String>,
     },
-    PermissionsReady {
-        path: VPath,
-        mode: u32,
-        recursive: bool,
-        result: Result<usize, String>,
+    PermissionsReady(Result<usize, String>),
+    /// The system refused an action that an administrator could repeat.
+    OfferAdministrator {
+        action: Box<administrator::AdminAction>,
+        error: String,
     },
-    ApplyElevatedPermissions {
-        path: VPath,
-        mode: u32,
-        recursive: bool,
+    OfferJobAdministrator(JobId),
+    RunAsAdministrator(Box<administrator::AdminAction>),
+    AdministratorReady {
+        action: Box<administrator::AdminAction>,
+        result: Result<(), String>,
     },
-    ElevatedPermissionsReady(Result<(), String>),
     CreateArchive {
         name: String,
         format: ArchiveFormat,
@@ -2039,6 +2150,7 @@ pub enum AppMsg {
     MetadataReady {
         pane: PaneId,
         generation: u64,
+        requested: Arc<Listing>,
         result: Result<MetadataResult, IndexError>,
     },
     FilterReady {
@@ -2085,11 +2197,18 @@ pub enum AppMsg {
     TogglePauseFirstOperation,
     CancelOperation(JobId),
     TogglePauseOperation(JobId),
+    UndoOperation(JobId),
+    PresentWindow,
+    ClipboardChanged,
+    DayChanged(i32),
+    /// Dragged files rested on this folder.
+    OpenForDrop(PaneId, VPath),
     RecheckOperationSpace(JobId),
     HistoryFinished {
         entry: HistoryEntry,
         direction: HistoryDirection,
         result: Result<fileops::Reversal, String>,
+        denied: bool,
     },
     ExternalRequest(crate::file_manager_dbus::ExternalRequest),
     OpenTrash,
@@ -2202,6 +2321,8 @@ pub struct AppWidgets {
     rendered_focus_filter_epoch: u64,
     rendered_focus_location_epoch: u64,
     rendered_present_window_epoch: u64,
+    rendered_cut_revision: u64,
+    rendered_today: i32,
     jobs: job_view::JobActivityWidgets,
     preview: PreviewWidgets,
     quick_look: QuickLookWidgets,
@@ -2310,7 +2431,7 @@ impl AppModel {
             if !action.visible {
                 continue;
             }
-            let label = action.label(definition.label);
+            let label = action.label(definition.label());
             let Some(mut score) =
                 palette_match_score(query, &[label, definition.label, definition.id.as_str()])
             else {
@@ -2334,6 +2455,7 @@ impl AppModel {
                     action: PaletteAction::Command(definition.id),
                     label: label.to_owned(),
                     binding: self.keymap.binding_label(definition.id),
+                    recent: false,
                 },
             ));
             seq += 1;
@@ -2343,8 +2465,8 @@ impl AppModel {
                 .bookmark_labels
                 .get(&path.to_storage_string())
                 .map_or_else(
-                    || format!("Open favorite · {path}"),
-                    |name| format!("Open favorite · {name} · {path}"),
+                    || tr!("Open favorite · {path}", path),
+                    |name| tr!("Open favorite · {name} · {path}", name, path),
                 );
             if let Some(score) = palette_match_score(query, &[&label, "favorite bookmark open"]) {
                 scored.push((
@@ -2354,6 +2476,7 @@ impl AppModel {
                         action: PaletteAction::Navigate(path.clone()),
                         label,
                         binding: String::new(),
+                        recent: false,
                     },
                 ));
                 seq += 1;
@@ -2363,8 +2486,21 @@ impl AppModel {
             for path in &group.paths {
                 let display = VPath::from_storage_string(path);
                 let label = group.labels.get(path).map_or_else(
-                    || format!("Open {} favorite · {display}", group.name),
-                    |name| format!("Open {} favorite · {name} · {display}", group.name),
+                    || {
+                        tr!(
+                            "Open {group} favorite · {display}",
+                            group = group.name,
+                            display
+                        )
+                    },
+                    |name| {
+                        tr!(
+                            "Open {group} favorite · {name} · {display}",
+                            group = group.name,
+                            name,
+                            display
+                        )
+                    },
                 );
                 if let Some(score) =
                     palette_match_score(query, &[&label, "favorite group bookmark open"])
@@ -2376,6 +2512,7 @@ impl AppModel {
                             action: PaletteAction::Navigate(VPath::from_storage_string(path)),
                             label,
                             binding: String::new(),
+                            recent: false,
                         },
                     ));
                     seq += 1;
@@ -2383,7 +2520,7 @@ impl AppModel {
             }
         }
         for path in &self.recent {
-            let label = format!("Open recent · {path}");
+            let label = tr!("Open recent · {path}", path);
             if let Some(score) = palette_match_score(query, &[&label, "history recent open"]) {
                 scored.push((
                     score,
@@ -2392,13 +2529,14 @@ impl AppModel {
                         action: PaletteAction::Navigate(path.clone()),
                         label,
                         binding: String::new(),
+                        recent: true,
                     },
                 ));
                 seq += 1;
             }
         }
         for (index, workspace) in self.workspaces.iter().enumerate() {
-            let label = format!("Open workspace · {}", workspace.name);
+            let label = tr!("Open workspace · {name}", name = workspace.name);
             if let Some(score) = palette_match_score(query, &[&label, "workspace open"]) {
                 scored.push((
                     score,
@@ -2407,6 +2545,7 @@ impl AppModel {
                         action: PaletteAction::Workspace(index),
                         label,
                         binding: String::new(),
+                        recent: false,
                     },
                 ));
                 seq += 1;
@@ -2414,7 +2553,7 @@ impl AppModel {
         }
         for uri in &self.remote_uris {
             let name = self.remote_names.get(uri).unwrap_or(uri);
-            let label = format!("Connect remote · {name}");
+            let label = tr!("Connect remote · {name}", name);
             if let Some(score) = palette_match_score(query, &[&label, uri, "server remote connect"])
             {
                 scored.push((
@@ -2424,6 +2563,7 @@ impl AppModel {
                         action: PaletteAction::Remote(uri.clone()),
                         label,
                         binding: String::new(),
+                        recent: false,
                     },
                 ));
                 seq += 1;
@@ -2434,7 +2574,7 @@ impl AppModel {
             if self.remote_uris.contains(&uri) {
                 continue;
             }
-            let label = format!("SSH config · {}", host.display_label());
+            let label = tr!("SSH config · {name}", name = host.display_label());
             if let Some(score) =
                 palette_match_score(query, &[&label, &uri, "ssh sftp remote connect"])
             {
@@ -2445,13 +2585,14 @@ impl AppModel {
                         action: PaletteAction::Remote(uri),
                         label,
                         binding: String::new(),
+                        recent: false,
                     },
                 ));
                 seq += 1;
             }
         }
         for (index, tool) in self.custom_tools.iter().enumerate() {
-            let label = format!("Run custom tool · {}", tool.name);
+            let label = tr!("Run custom tool · {name}", name = tool.name);
             if tool.enabled
                 && context.custom_tool_reason().is_none()
                 && let Some(score) = palette_match_score(query, &[&label, "custom tool run"])
@@ -2463,6 +2604,7 @@ impl AppModel {
                         action: PaletteAction::CustomTool(index),
                         label,
                         binding: String::new(),
+                        recent: false,
                     },
                 ));
                 seq += 1;
@@ -2514,7 +2656,7 @@ impl AppModel {
         let paths = self.operation_sources(self.active_pane);
         if paths.is_empty() {
             self.pane_mut(self.active_pane).error =
-                Some("Select one or more items before tagging them".to_owned());
+                Some(tr("Select one or more items before tagging them").to_owned());
             return;
         }
         for path in paths {

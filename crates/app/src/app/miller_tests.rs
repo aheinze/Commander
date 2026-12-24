@@ -689,7 +689,6 @@ fn gtk_miller_navigation_selection_resize_and_focus() {
         ux_tests::button(&dialog, "Copy Details")
             .unwrap()
             .emit_clicked();
-        wait_until(|| app.widget().visible_dialog().is_none());
         let copied = glib::MainContext::default()
             .block_on(
                 gdk::Display::default()
@@ -699,6 +698,8 @@ fn gtk_miller_navigation_selection_resize_and_focus() {
             )
             .unwrap();
         assert_eq!(copied.as_deref(), Some(error.as_str()));
+        ux_tests::button(&dialog, "Close").unwrap().emit_clicked();
+        wait_until(|| app.widget().visible_dialog().is_none());
         assert!(has_label(
             placeholder.upcast_ref(),
             "Couldn’t open this folder"

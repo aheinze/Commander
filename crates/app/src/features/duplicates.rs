@@ -1,4 +1,5 @@
 //! Size-first duplicate discovery. Symlinks and repeated hard links are excluded.
+use dualpane_core::tr;
 use dualpane_core::{CancelToken, EntryKind, Metadata, VPath};
 use dualpane_vfs::Vfs;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -73,7 +74,7 @@ impl DuplicateResults {
     /// for the confirmation and the worker, never trust the UI alone.
     pub fn affected(&self, selected: &BTreeSet<usize>) -> Result<Vec<AffectedGroup<'_>>, String> {
         if selected.is_empty() {
-            return Err("Select files to move to Trash.".into());
+            return Err(tr("Select files to move to Trash.").into());
         }
         let mut base = 0;
         let mut groups = Vec::new();
@@ -82,8 +83,9 @@ impl DuplicateResults {
             let end = base + group.files.len();
             let count = selected.range(base..end).count();
             if count == group.files.len() {
-                return Err(format!(
-                    "Keep at least one copy in group #{number}. Deselect a file to keep it."
+                return Err(tr!(
+                    "Keep at least one copy in group #{number}. Deselect a file to keep it.",
+                    number
                 ));
             }
             if count > 0 {
@@ -97,7 +99,7 @@ impl DuplicateResults {
             base = end;
         }
         if selected.last().is_some_and(|i| *i >= base) {
-            return Err("Selection changed. Scan again.".into());
+            return Err(tr("Selection changed. Scan again.").into());
         }
         Ok(groups)
     }
@@ -112,16 +114,16 @@ impl DuplicateResults {
         let check = |file: &DuplicateFile, size: u64| -> Result<(), String> {
             cancel
                 .check()
-                .map_err(|_| "Verification cancelled".to_owned())?;
+                .map_err(|_| tr("Verification cancelled").to_owned())?;
             let actual = vfs
                 .stat(&file.path, false)
-                .map_err(|e| format!("{}. Scan again.", e))?;
+                .map_err(|e| tr!("{value}. Scan again.", value = e))?;
             if actual.kind != EntryKind::File
                 || actual.size != size
                 || actual.identity != file.identity
                 || actual.modified != file.modified
             {
-                return Err(format!("{} changed. Scan again.", file.path));
+                return Err(tr!("{path} changed. Scan again.", path = file.path));
             }
             Ok(())
         };
@@ -131,7 +133,10 @@ impl DuplicateResults {
             for file in &group.files {
                 check(file, group.size)?;
                 if super::sha256(vfs, &file.path, cancel)? != group.digest {
-                    return Err(format!("{} no longer matches. Scan again.", file.path));
+                    return Err(tr!(
+                        "{path} no longer matches. Scan again.",
+                        path = file.path
+                    ));
                 }
             }
         }
@@ -181,7 +186,7 @@ pub fn find(
     while let Some(directory) = pending.pop() {
         cancel
             .check()
-            .map_err(|_| "Duplicate scan cancelled".to_owned())?;
+            .map_err(|_| tr("Duplicate scan cancelled").to_owned())?;
         if !directories.insert(vfs.canonicalize(&directory).map_err(|e| e.to_string())?) {
             continue;
         }
@@ -195,7 +200,7 @@ pub fn find(
         for entry in entries {
             cancel
                 .check()
-                .map_err(|_| "Duplicate scan cancelled".to_owned())?;
+                .map_err(|_| tr("Duplicate scan cancelled").to_owned())?;
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
@@ -222,7 +227,9 @@ pub fn find(
                     }
                     result.scanned += 1;
                     if result.scanned > 500_000 {
-                        return Err("Scan exceeds 500,000 files. Choose a smaller folder.".into());
+                        return Err(
+                            tr("Scan exceeds 500,000 files. Choose a smaller folder.").into()
+                        );
                     }
                     sizes
                         .entry(metadata.size)
@@ -238,7 +245,7 @@ pub fn find(
         for (path, before) in candidates {
             cancel
                 .check()
-                .map_err(|_| "Duplicate scan cancelled".to_owned())?;
+                .map_err(|_| tr("Duplicate scan cancelled").to_owned())?;
             match super::sha256(vfs, &path, cancel).and_then(|hash| {
                 let after = vfs.stat(&path, false).map_err(|e| e.to_string())?;
                 if after.kind != before.kind
@@ -246,7 +253,7 @@ pub fn find(
                     || after.size != before.size
                     || after.modified != before.modified
                 {
-                    return Err("File changed during scan".into());
+                    return Err(tr("File changed during scan").into());
                 }
                 Ok(hash)
             }) {
@@ -258,7 +265,7 @@ pub fn find(
                 Err(error) => {
                     cancel
                         .check()
-                        .map_err(|_| "Duplicate scan cancelled".to_owned())?;
+                        .map_err(|_| tr("Duplicate scan cancelled").to_owned())?;
                     result.warning(format!("{path}: {error}"));
                 }
             }

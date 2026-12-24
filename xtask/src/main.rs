@@ -2,6 +2,7 @@
 
 mod budgets;
 mod fixtures;
+mod i18n;
 mod m4;
 
 use std::env;
@@ -35,6 +36,11 @@ fn run() -> Result<(), Box<dyn Error>> {
         "check-m1-budgets" => run_check_m1_budgets(arguments.collect()),
         "check-m4-budgets" => run_check_m4_budgets(arguments.collect()),
         "gen-fixtures" => run_gen_fixtures(arguments.collect()),
+        "i18n" => {
+            // Paths in the files are relative to the repository.
+            let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            Ok(i18n::update(root.parent().unwrap_or(&root))?)
+        }
         "help" | "--help" | "-h" => {
             print_help();
             Ok(())
@@ -187,7 +193,7 @@ where
 
 fn print_help() {
     println!(
-        "Commander repository tasks\n\nUSAGE:\n    cargo xtask <COMMAND>\n\nCOMMANDS:\n    gen-fixtures        Generate a deterministic large-directory fixture\n    check-m1-budgets    Enforce headless 100k-entry latency budgets\n    check-m4-budgets    Compare copy performance with cp\n    help                Show this help"
+        "Commander repository tasks\n\nUSAGE:\n    cargo xtask <COMMAND>\n\nCOMMANDS:\n    gen-fixtures        Generate a deterministic large-directory fixture\n    check-m1-budgets    Enforce headless 100k-entry latency budgets\n    check-m4-budgets    Compare copy performance with cp\n    i18n                Collect the texts for translation in po\n    help                Show this help"
     );
 }
 

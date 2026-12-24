@@ -75,6 +75,7 @@ fn blocked_task(opening: bool, timeout: Duration) -> (ListingTask, Sender<()>, R
             exited,
         }),
         ListingRequest::new(VPath::from("stalled-remote")),
+        Scope::default(),
         timeout,
     )
     .unwrap();
@@ -119,6 +120,7 @@ fn abandoned_workers_mark_their_folder_blocked_until_io_returns() {
             exited,
         }),
         ListingRequest::new(folder.clone()),
+        Scope::default(),
         Duration::from_millis(50),
     )
     .unwrap();
@@ -174,6 +176,7 @@ fn progress_resets_the_inactivity_timeout() {
     let task = ListingTask::spawn_with_timeout(
         Arc::new(super::tests::SlowVfs),
         ListingRequest::new(VPath::from("slow-but-responsive")),
+        Scope::default(),
         timeout,
     )
     .unwrap();

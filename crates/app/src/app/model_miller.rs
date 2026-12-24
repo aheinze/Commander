@@ -14,15 +14,7 @@ pub(super) fn load_column(
     sort: SortSpec,
     cancel: &CancelToken,
 ) -> Result<Arc<Listing>, IndexError> {
-    let task = ListingTask::spawn(vfs, ListingRequest { path, sort })?;
-    loop {
-        match task.next_event_cancellable(cancel)? {
-            ListingEvent::Complete { listing, .. } => return Ok(listing),
-            ListingEvent::Failed(error) => return Err(error),
-            ListingEvent::Cancelled => return Err(IndexError::Cancelled),
-            ListingEvent::Snapshot { .. } => {}
-        }
-    }
+    ListingTask::spawn(vfs, ListingRequest { path, sort })?.wait_complete_cancellable(cancel)
 }
 
 pub(super) fn visible_column(
@@ -143,7 +135,7 @@ impl AppModel {
                 for column in &mut state.miller_columns {
                     column.loading = false;
                 }
-                state.error = Some(format!("Could not refresh columns: {error}"));
+                state.error = Some(tr!("Could not refresh columns: {error}", error));
             }
         }
     }

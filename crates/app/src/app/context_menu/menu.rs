@@ -26,17 +26,17 @@ pub(super) fn sections(
                 false,
                 vec![
                     action(
-                        "New folder…",
+                        tr("New folder…"),
                         "commander-folder-plus-symbolic",
                         CommandId::NewDirectory,
                     ),
                     action(
-                        "New file…",
+                        tr("New file…"),
                         "commander-file-plus-symbolic",
                         CommandId::NewFile,
                     ),
                     action(
-                        "New from template…",
+                        tr("New from template…"),
                         "commander-files-symbolic",
                         CommandId::NewFromTemplate,
                     ),
@@ -45,7 +45,7 @@ pub(super) fn sections(
             (
                 false,
                 vec![action(
-                    "Paste",
+                    tr("Paste"),
                     "commander-clipboard-symbolic",
                     CommandId::Paste,
                 )],
@@ -54,22 +54,22 @@ pub(super) fn sections(
                 false,
                 vec![
                     action(
-                        "Open in new tab",
+                        tr("Open in new tab"),
                         "commander-square-plus-symbolic",
                         CommandId::NewTab,
                     ),
                     action(
-                        "Copy folder path",
+                        tr("Copy folder path"),
                         "commander-copy-symbolic",
                         CommandId::CopyDirectoryPath,
                     ),
                     action(
-                        "Open in terminal",
+                        tr("Open in terminal"),
                         "commander-terminal-symbolic",
                         CommandId::ToggleTerminal,
                     ),
                     action(
-                        "Refresh folder",
+                        tr("Refresh folder"),
                         "commander-refresh-cw-symbolic",
                         CommandId::Refresh,
                     ),
@@ -79,12 +79,12 @@ pub(super) fn sections(
                 false,
                 vec![
                     action(
-                        "Select all",
+                        tr("Select all"),
                         "commander-check-symbolic",
                         CommandId::SelectAll,
                     ),
                     action(
-                        "Toggle hidden files",
+                        tr("Toggle hidden files"),
                         "commander-eye-symbolic",
                         CommandId::ToggleHidden,
                     ),
@@ -97,12 +97,12 @@ pub(super) fn sections(
             false,
             vec![
                 action(
-                    "Restore from Trash",
+                    tr("Restore from Trash"),
                     "commander-undo-2-symbolic",
                     CommandId::RestoreFromTrash,
                 ),
                 action(
-                    "Empty Trash…",
+                    tr("Empty Trash…"),
                     "commander-trash-symbolic",
                     CommandId::EmptyTrash,
                 ),
@@ -112,7 +112,11 @@ pub(super) fn sections(
     if selected == 1 {
         let archive = !kind.is_directory() && is_archive_path(path);
         let mut open = vec![action(
-            if archive { "Browse archive" } else { "Open" },
+            if archive {
+                tr("Browse archive")
+            } else {
+                tr("Open")
+            },
             if archive {
                 "commander-archive-symbolic"
             } else if kind.is_directory() {
@@ -128,45 +132,49 @@ pub(super) fn sections(
         )];
         if kind.is_directory() || archive {
             open.push(action(
-                "Open in new tab",
+                tr("Open in new tab"),
                 "commander-square-plus-symbolic",
                 CommandId::OpenInNewTab,
             ));
         }
         if !kind.is_directory() {
             open.push(action(
-                "Quick Look",
+                tr("Quick Look"),
                 "commander-eye-symbolic",
                 CommandId::QuickLook,
             ));
         }
         open.push(action(
-            "Open with…",
+            tr("Open with…"),
             "commander-app-window-symbolic",
             CommandId::OpenWith,
         ));
         groups.push((false, open));
     }
     let mut edit = vec![
-        action("Cut", "commander-scissors-symbolic", CommandId::Cut),
-        action("Copy", "commander-copy-symbolic", CommandId::CopyClipboard),
+        action(tr("Cut"), "commander-scissors-symbolic", CommandId::Cut),
+        action(
+            tr("Copy"),
+            "commander-copy-symbolic",
+            CommandId::CopyClipboard,
+        ),
     ];
     if selected == 1 && kind.is_directory() {
         edit.push(action(
-            "Paste into folder",
+            tr("Paste into folder"),
             "commander-clipboard-symbolic",
             CommandId::Paste,
         ));
     }
     edit.push(if selected > 1 {
         action(
-            "Rename selected items…",
+            tr("Rename selected items…"),
             "commander-file-pen-line-symbolic",
             CommandId::BatchRename,
         )
     } else {
         action(
-            "Rename…",
+            tr("Rename…"),
             "commander-file-pen-line-symbolic",
             CommandId::Rename,
         )
@@ -176,12 +184,12 @@ pub(super) fn sections(
         false,
         vec![
             action(
-                "Copy to other pane",
+                tr("Copy to other pane"),
                 "commander-copy-symbolic",
                 CommandId::Copy,
             ),
             action(
-                "Move to other pane",
+                tr("Move to other pane"),
                 "commander-corner-up-right-symbolic",
                 CommandId::Move,
             ),
@@ -190,7 +198,7 @@ pub(super) fn sections(
     groups.push((
         false,
         vec![action(
-            "Move to Trash",
+            tr("Move to Trash"),
             "commander-trash-symbolic",
             CommandId::Trash,
         )],
@@ -198,30 +206,30 @@ pub(super) fn sections(
 
     let mut contextual = vec![action(
         if selected > 1 {
-            "Copy paths"
+            tr("Copy paths")
         } else {
-            "Copy path"
+            tr("Copy path")
         },
         "commander-copy-symbolic",
         CommandId::CopyPath,
     )];
     if selected == 1 && *kind == EntryKind::File && is_archive_path(path) {
         contextual.push(action(
-            "Extract archive",
+            tr("Extract archive"),
             "commander-archive-symbolic",
             CommandId::ExtractArchive,
         ));
     }
     if selected == 1 && *kind == EntryKind::Symlink {
         contextual.push(action(
-            "Edit symlink target…",
+            tr("Edit symlink target…"),
             "commander-file-pen-line-symbolic",
             CommandId::EditSymlinkTarget,
         ));
     }
     if selected == 1 && kind.is_directory() {
         contextual.push(action(
-            "Open in terminal",
+            tr("Open in terminal"),
             "commander-terminal-symbolic",
             CommandId::ToggleTerminal,
         ));
@@ -231,24 +239,24 @@ pub(super) fn sections(
     let mut location = Vec::new();
     if selected == 1 {
         location.push(action(
-            "Open in other pane",
+            tr("Open in other pane"),
             "commander-panel-right-symbolic",
             CommandId::OpenOtherPane,
         ));
         location.push(action(
-            "Reveal in file manager",
+            tr("Reveal in file manager"),
             "commander-folder-symbolic",
             CommandId::Reveal,
         ));
         if kind.is_directory() {
             location.push(action(
-                "Quick Look",
+                tr("Quick Look"),
                 "commander-eye-symbolic",
                 CommandId::QuickLook,
             ));
         }
         location.push(action(
-            "Inspector",
+            tr("Inspector"),
             "commander-info-symbolic",
             CommandId::TogglePreview,
         ));
@@ -258,17 +266,17 @@ pub(super) fn sections(
     if selected == 1 {
         if *kind == EntryKind::File {
             tools.push(action(
-                "Edit file",
+                tr("Edit file"),
                 "commander-file-pen-line-symbolic",
                 CommandId::EditFile,
             ));
             tools.push(action(
-                "Quick edit…",
+                tr("Quick edit…"),
                 "commander-pencil-symbolic",
                 CommandId::QuickEdit,
             ));
             tools.push(action(
-                "Verify checksum…",
+                tr("Verify checksum…"),
                 "commander-file-key-symbolic",
                 CommandId::Checksum,
             ));
@@ -279,76 +287,76 @@ pub(super) fn sections(
                 .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"))
             {
                 tools.push(action(
-                    "PDF tools…",
+                    tr("PDF tools…"),
                     "commander-file-text-symbolic",
                     CommandId::PdfTools,
                 ));
             }
             if supports_image_conversion(path, *kind) {
                 tools.push(action(
-                    "Convert image…",
+                    tr("Convert image…"),
                     "commander-file-image-symbolic",
                     CommandId::ConvertImage,
                 ));
             }
         }
         tools.push(action(
-            "Create symbolic link…",
+            tr("Create symbolic link…"),
             "commander-file-symlink-symbolic",
             CommandId::CreateSymlink,
         ));
         if *kind == EntryKind::File {
             tools.push(action(
-                "Create hard link…",
+                tr("Create hard link…"),
                 "commander-file-symlink-symbolic",
                 CommandId::CreateHardlink,
             ));
         }
         if kind.is_directory() {
             tools.push(action(
-                "Analyze disk usage…",
+                tr("Analyze disk usage…"),
                 "commander-file-chart-pie-symbolic",
                 CommandId::AnalyzeDiskUsage,
             ));
         }
         tools.push(action(
-            "Permissions…",
+            tr("Permissions…"),
             "commander-key-round-symbolic",
             CommandId::Permissions,
         ));
         tools.push(action(
-            "Batch rename…",
+            tr("Batch rename…"),
             "commander-file-pen-line-symbolic",
             CommandId::BatchRename,
         ));
     }
     tools.push(action(
-        "Find duplicate files…",
+        tr("Find duplicate files…"),
         "commander-search-symbolic",
         CommandId::FindDuplicates,
     ));
     if *kind == EntryKind::File {
         tools.push(action(
-            "Compare files…",
+            tr("Compare files…"),
             "commander-file-symbolic",
             CommandId::CompareFiles,
         ));
     }
     groups.push((true, tools));
     let archives = vec![action(
-        "Create archive…",
+        tr("Create archive…"),
         "commander-archive-symbolic",
         CommandId::CreateArchive,
     )];
     groups.push((true, archives));
     let mut destructive = vec![action(
-        "Delete permanently…",
+        tr("Delete permanently…"),
         "commander-trash-symbolic",
         CommandId::DeletePermanent,
     )];
     if *kind == EntryKind::File && path.as_path().is_absolute() {
         destructive.push(action(
-            "Secure delete…",
+            tr("Secure delete…"),
             "commander-trash-symbolic",
             CommandId::SecureDelete,
         ));
@@ -410,11 +418,11 @@ fn is_quick_strip_command(command: CommandId) -> bool {
 
 fn quick_short_label(command: CommandId) -> &'static str {
     match command {
-        CommandId::Cut => "Cut",
-        CommandId::CopyClipboard => "Copy",
-        CommandId::Paste => "Paste",
-        CommandId::Rename | CommandId::BatchRename => "Rename",
-        CommandId::Trash => "Trash",
+        CommandId::Cut => tr("Cut"),
+        CommandId::CopyClipboard => tr("Copy"),
+        CommandId::Paste => tr("Paste"),
+        CommandId::Rename | CommandId::BatchRename => tr("Rename"),
+        CommandId::Trash => tr("Trash"),
         _ => "",
     }
 }
@@ -425,10 +433,10 @@ fn secondary_heading_for(actions: &[Action]) -> Option<&'static str> {
         CommandId::OpenOtherPane
         | CommandId::Reveal
         | CommandId::QuickLook
-        | CommandId::TogglePreview => Some("Location"),
-        CommandId::CreateArchive | CommandId::ExtractArchive => Some("Archives"),
-        CommandId::DeletePermanent | CommandId::SecureDelete => Some("Danger"),
-        _ => Some("Tools"),
+        | CommandId::TogglePreview => Some(tr("Location")),
+        CommandId::CreateArchive | CommandId::ExtractArchive => Some(tr("Archives")),
+        CommandId::DeletePermanent | CommandId::SecureDelete => Some(tr("Danger")),
+        _ => Some(tr("Tools")),
     }
 }
 
@@ -464,10 +472,10 @@ pub(super) fn build_menu(
     }
     title.append(&header_icon);
     let text = if selected > 1 {
-        format!("{selected} items selected")
+        tr!("{selected} items selected", selected)
     } else {
         target.and_then(|(path, _)| path.file_name()).map_or_else(
-            || "Current folder".to_owned(),
+            || tr("Current folder").to_owned(),
             |name| name.to_string_lossy().into_owned(),
         )
     };
@@ -479,38 +487,38 @@ pub(super) fn build_menu(
     title_label.set_tooltip_text(Some(&text));
     title.append(&title_label);
     let badge_text = if selected > 1 {
-        format!("{selected} items")
+        tr!("{selected} items", selected)
     } else if let Some((path, kind)) = target {
         match *kind {
-            EntryKind::Directory => "Folder".to_owned(),
-            EntryKind::Symlink => "Symlink".to_owned(),
-            EntryKind::File if is_archive_path(path) => "Archive".to_owned(),
+            EntryKind::Directory => tr("Folder").to_owned(),
+            EntryKind::Symlink => tr("Symlink").to_owned(),
+            EntryKind::File if is_archive_path(path) => tr("Archive").to_owned(),
             EntryKind::File => path
                 .as_path()
                 .extension()
                 .and_then(OsStr::to_str)
                 .filter(|ext| !ext.is_empty() && ext.len() <= 6)
-                .map_or_else(|| "File".to_owned(), str::to_uppercase),
-            _ => "Item".to_owned(),
+                .map_or_else(|| tr("File").to_owned(), str::to_uppercase),
+            _ => tr("Item").to_owned(),
         }
     } else {
-        "Folder".to_owned()
+        tr("Folder").to_owned()
     };
     let kind = gtk::Label::new(Some(&badge_text));
     kind.add_css_class("context-menu-badge");
     title.append(&kind);
     shell.append(&title);
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search actions…"));
-    search.update_property(&[gtk::accessible::Property::Label(
+    search.set_placeholder_text(Some(tr("Search actions…")));
+    search.update_property(&[gtk::accessible::Property::Label(tr(
         "Search all context menu actions",
-    )]);
+    ))]);
     search.add_css_class("context-menu-search");
     search.set_width_chars(16);
     search.set_max_width_chars(28);
     shell.append(&search);
 
-    let back = context_menu_item_button("Back", "commander-chevron-left-symbolic", None);
+    let back = context_menu_item_button(tr("Back"), "commander-chevron-left-symbolic", None);
     back.add_css_class("context-menu-back");
     shell.append(&back);
     let actions = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -649,7 +657,7 @@ pub(super) fn build_menu(
             .map(|(index, tool)| context_menu_tool_row(&tool.name, index, input, &popover))
             .collect();
         if !rows.is_empty() {
-            append_context_menu_group(&actions, &mut groups, Some("Custom tools"), rows);
+            append_context_menu_group(&actions, &mut groups, Some(tr("Custom tools")), rows);
             secondary.push(true);
         }
     }
@@ -657,12 +665,13 @@ pub(super) fn build_menu(
     if let Some(tags) = &tags {
         actions.append(tags);
     }
-    let empty = gtk::Label::new(Some("No actions found. Try a different word."));
+    let empty = gtk::Label::new(Some(tr("No actions found. Try a different word.")));
     empty.add_css_class("context-menu-empty");
     empty.set_wrap(true);
     empty.set_max_width_chars(30);
     actions.append(&empty);
-    let more_button = context_menu_item_button("More actions", "commander-ellipsis-symbolic", None);
+    let more_button =
+        context_menu_item_button(tr("More actions"), "commander-ellipsis-symbolic", None);
     more_button.add_css_class("context-menu-more");
     if let Some(content) = more_button.child().and_downcast::<gtk::Box>() {
         content.append(&gtk::Image::from_icon_name(
@@ -779,9 +788,9 @@ fn sync_paste(clipboard: &gdk::Clipboard, buttons: &[gtk::Button]) {
     for button in buttons {
         button.set_sensitive(available);
         if !available {
-            button.set_tooltip_text(Some("Copy or cut files to enable Paste"));
+            button.set_tooltip_text(Some(tr("Copy or cut files to enable Paste")));
         } else {
-            button.set_tooltip_text(Some("Paste files from the clipboard"));
+            button.set_tooltip_text(Some(tr("Paste files from the clipboard")));
         }
     }
 }

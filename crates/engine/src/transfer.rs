@@ -1059,7 +1059,7 @@ fn copy_directory(
         match vfs.stat(target, false) {
             Ok(metadata) if metadata.kind == EntryKind::Directory => {}
             Ok(metadata) if state.overwrite => {
-                if let Some(journal) = control.journal() {
+                if let Some(journal) = backup_journal(vfs, control) {
                     let backup = backup_path(target);
                     journal.backup(crate::journal::BackupRecord {
                         original: target.clone(),
@@ -1583,7 +1583,7 @@ fn publish_target(
     let prepared = vfs.stat(working, false).map_err(|error| {
         JobError::from_vfs(working.clone(), "inspect prepared replacement", &error)
     })?;
-    if let Some(journal) = control.journal() {
+    if let Some(journal) = backup_journal(vfs, control) {
         let directory_fingerprint = if old.kind == EntryKind::Directory {
             crate::scan_sources(
                 vfs,
@@ -1890,6 +1890,14 @@ fn io_job_error(path: VPath, operation: &'static str, error: std::io::Error) -> 
         },
         message: error.to_string(),
     }
+}
+
+/// The journal that records a retained original, where one may be left behind.
+fn backup_journal<'a>(
+    vfs: &dyn Vfs,
+    control: &'a JobControl,
+) -> Option<&'a std::sync::Arc<crate::journal::JobJournal>> {
+    control.journal().filter(|_| vfs.keeps_undo_copies())
 }
 
 fn backup_path(target: &VPath) -> VPath {

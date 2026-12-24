@@ -3,7 +3,8 @@ use super::*;
 #[cfg(test)]
 mod tests;
 
-pub(super) fn text_table(store: &gio::ListStore, titles: &[&str]) -> gtk::ColumnView {
+/// The columns are chosen by their English titles and shown translated.
+pub(super) fn text_table(store: &gio::ListStore, titles: &[&'static str]) -> gtk::ColumnView {
     let table = gtk::ColumnView::new(Some(gtk::NoSelection::new(Some(store.clone()))));
     table.add_css_class("power-tools-table");
     table.set_show_column_separators(false);
@@ -62,11 +63,14 @@ pub(super) fn text_table(store: &gio::ListStore, titles: &[&str]) -> gtk::Column
             }
             let last = values.last().map(String::as_str).unwrap_or("");
             if is_diff_table {
-                match last {
-                    "Added" => label.add_css_class("diff-cell-added"),
-                    "Removed" => label.add_css_class("diff-cell-removed"),
-                    "Changed" => label.add_css_class("diff-cell-changed"),
-                    _ => {}
+                for (state, class) in [
+                    (tr("Added"), "diff-cell-added"),
+                    (tr("Removed"), "diff-cell-removed"),
+                    (tr("Changed"), "diff-cell-changed"),
+                ] {
+                    if last == state {
+                        label.add_css_class(class);
+                    }
                 }
             } else if is_group_table {
                 if let Some(group_num) = values
@@ -77,13 +81,9 @@ pub(super) fn text_table(store: &gio::ListStore, titles: &[&str]) -> gtk::Column
                     label.add_css_class("dup-group-alt");
                 }
             } else {
-                let changed = matches!(last, "Changed" | "Removed" | "Added" | "Ready");
-                let conflict = title_is_status
-                    && !last.is_empty()
-                    && !matches!(
-                        last,
-                        "Ready" | "Unchanged" | "Changed" | "Removed" | "Added"
-                    );
+                let changed = last == tr("Ready");
+                let conflict =
+                    title_is_status && !last.is_empty() && !changed && last != tr("Unchanged");
                 if conflict {
                     label.add_css_class("power-tools-conflict");
                 } else if changed {
@@ -91,7 +91,7 @@ pub(super) fn text_table(store: &gio::ListStore, titles: &[&str]) -> gtk::Column
                 }
             }
         });
-        let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
+        let column = gtk::ColumnViewColumn::new(Some(tr(title)), Some(factory));
         column.set_resizable(true);
         let width = match *title {
             "Group" => Some(60),
@@ -105,7 +105,9 @@ pub(super) fn text_table(store: &gio::ListStore, titles: &[&str]) -> gtk::Column
         };
         column.set_expand(width.is_none());
         if let Some(width) = width {
-            column.set_fixed_width(width);
+            // Longer titles in other languages widen their column.
+            let title = table.create_pango_layout(Some(tr(title))).pixel_size().0;
+            column.set_fixed_width(width.max(title + 24));
         }
         table.append_column(&column);
     }
@@ -146,7 +148,7 @@ pub(super) fn button(label: &str) -> gtk::Button {
 }
 
 pub(super) fn cancel_button(dialog: &adw::Dialog) -> gtk::Button {
-    let button = button("Cancel");
+    let button = button(tr("Cancel"));
     let dialog = dialog.downgrade();
     button.connect_clicked(move |_| {
         if let Some(dialog) = dialog.upgrade() {
@@ -189,11 +191,11 @@ pub(super) fn background<T: Send + 'static>(
         .name("commander-power-tool".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Err("The worker stopped unexpectedly. Try again.".into()));
+                .unwrap_or_else(|_| Err(tr("The worker stopped unexpectedly. Try again.").into()));
             let _ = tx.send(result);
         });
     if let Err(error) = worker {
-        done(Err(format!("Could not start worker: {error}")));
+        done(Err(tr!("Could not start worker: {error}", error)));
         return;
     }
     glib::timeout_add_local(Duration::from_millis(40), move || match rx.try_recv() {
@@ -208,7 +210,7 @@ pub(super) fn background<T: Send + 'static>(
             glib::ControlFlow::Continue
         }
         Err(_) => {
-            done(Err("The worker stopped unexpectedly".into()));
+            done(Err(tr("The worker stopped unexpectedly").into()));
             glib::ControlFlow::Break
         }
     });
@@ -221,7 +223,8 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
     let Some(parent) = relm4::main_application().active_window() else {
         return;
     };
-    let (dialog, view) = dialogs::utility_dialog("Compare Files", 1040, 680, "file-compare-dialog");
+    let (dialog, view) =
+        dialogs::utility_dialog(tr("Compare Files"), 1040, 680, "file-compare-dialog");
     let (root, actions) = layout(&view);
     let feedback = notifications::Feedback::default();
 
@@ -233,33 +236,33 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
     paths_col.set_hexpand(true);
     let left_path = gtk::Entry::new();
     left_path.set_text(&left.to_string());
-    paths_col.append(&field("Left file", &left_path));
+    paths_col.append(&field(tr("Left file"), &left_path));
     let right_path = gtk::Entry::new();
     right_path.set_text(&right.to_string());
     // Folder review passes native paths. A lossy name displayed by GTK can
     // also be the literal name of a different file on the same filesystem.
     let originals = Rc::new(RefCell::new([left, right]));
-    paths_col.append(&field("Right file", &right_path));
+    paths_col.append(&field(tr("Right file"), &right_path));
 
     let swap = gtk::Button::with_label("⇄");
     swap.add_css_class("compare-swap-button");
     swap.set_valign(gtk::Align::Center);
-    swap.set_tooltip_text(Some("Swap left and right files"));
+    swap.set_tooltip_text(Some(tr("Swap left and right files")));
     paths_row.append(&paths_col);
     paths_row.append(&swap);
     header_card.append(&paths_row);
 
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let case = gtk::CheckButton::with_label("Ignore case");
-    let space = gtk::CheckButton::with_label("Ignore whitespace");
+    let case = gtk::CheckButton::with_label(tr("Ignore case"));
+    let space = gtk::CheckButton::with_label(tr("Ignore whitespace"));
     let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     spacer.set_hexpand(true);
     let spinner = gtk::Spinner::new();
     spinner.set_visible(false);
-    let run = button("Compare");
+    let run = button(tr("Compare"));
     run.add_css_class("suggested-action");
     dialog.set_default_widget(Some(&run));
-    let stop = button("Stop");
+    let stop = button(tr("Stop"));
     stop.set_sensitive(false);
     stop.set_visible(false);
     for child in [
@@ -279,22 +282,22 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
     let table = text_table(
         &store,
         &[
-            "Left line",
-            "Left contents",
-            "Right line",
-            "Right contents",
-            "Difference",
+            mark("Left line"),
+            mark("Left contents"),
+            mark("Right line"),
+            mark("Right contents"),
+            mark("Difference"),
         ],
     );
     table.add_css_class("file-compare-table");
     let selection = gtk::SingleSelection::new(Some(store.clone()));
     selection.set_autoselect(false);
     table.set_model(Some(&selection));
-    root.append(&table_scroll(&table, "File results"));
+    root.append(&table_scroll(&table, tr("File results")));
 
-    let status = summary(Some(
+    let status = summary(Some(tr(
         "Choose two files to compare. Text is aligned by line; binary files appear as hexadecimal bytes. Maximum 8 MiB per file.",
-    ));
+    )));
     status.set_xalign(0.0);
     status.set_wrap(true);
     root.append(&status);
@@ -305,9 +308,9 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
     hunk_counter.add_css_class("dialog-pill-muted");
     hunk_counter.set_valign(gtk::Align::Center);
     hunk_counter.set_visible(false);
-    let previous = button("Previous difference");
-    let next = button("Next difference");
-    let close = button("Close");
+    let previous = button(tr("Previous difference"));
+    let next = button(tr("Next difference"));
+    let close = button(tr("Close"));
     previous.set_sensitive(false);
     next.set_sensitive(false);
     footer.prepend(&hunk_counter);
@@ -384,7 +387,7 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
         let cancel = cancel.clone();
         let status = status.clone();
         stop.connect_clicked(move |_| {
-            status.set_text("Stopping comparison…");
+            status.set_text(tr("Stopping comparison…"));
             cancel.borrow().cancel();
         });
     }
@@ -446,7 +449,7 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
             for (path, entry) in [(&left, &left_path), (&right, &right_path)] {
                 if !path.as_path().is_absolute() {
                     entry.add_css_class("error");
-                    feedback.error("Enter an absolute file path.");
+                    feedback.error(tr("Enter an absolute file path."));
                     return;
                 }
                 entry.remove_css_class("error");
@@ -457,13 +460,13 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
             if let Some(col) = columns.item(1).and_downcast::<gtk::ColumnViewColumn>() {
                 let name = left
                     .file_name()
-                    .map_or_else(|| "Left contents".to_owned(), display_name);
+                    .map_or_else(|| tr("Left contents").to_owned(), display_name);
                 col.set_title(Some(&name));
             }
             if let Some(col) = columns.item(3).and_downcast::<gtk::ColumnViewColumn>() {
                 let name = right
                     .file_name()
-                    .map_or_else(|| "Right contents".to_owned(), display_name);
+                    .map_or_else(|| tr("Right contents").to_owned(), display_name);
                 col.set_title(Some(&name));
             }
 
@@ -490,7 +493,7 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
             store.remove_all();
             changes.borrow_mut().clear();
             position.set(None);
-            status.set_text("Reading files and aligning differences…");
+            status.set_text(tr("Reading files and aligning differences…"));
             let run = run.clone();
             let left_path = left_path.clone();
             let right_path = right_path.clone();
@@ -542,7 +545,7 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
                                 } else if s.ends_with('\n') {
                                     s.trim_end_matches('\n').replace('\r', " [CR]")
                                 } else {
-                                    format!("{s} [no newline]")
+                                    tr!("{s} [no newline]", s)
                                 }
                             };
                             for (index, row) in result.rows.iter().enumerate() {
@@ -558,13 +561,13 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
                                     }
                                 };
                                 let label = if !row.changed {
-                                    "Same"
+                                    tr("Same")
                                 } else if row.left.is_none() {
-                                    "Added"
+                                    tr("Added")
                                 } else if row.right.is_none() {
-                                    "Removed"
+                                    tr("Removed")
                                 } else {
-                                    "Changed"
+                                    tr("Changed")
                                 };
                                 store.append(&glib::BoxedAnyObject::new(vec![
                                     row.left.map(line).unwrap_or_default(),
@@ -585,27 +588,28 @@ pub(super) fn compare(vfs: Arc<dyn Vfs>, left: VPath, right: VPath) {
                                 hunk_counter.set_label(&format!("0 / {count}"));
                                 hunk_counter.set_visible(true);
                             }
-                            status.set_text(&format!(
-                                "{} · Difference groups: {count}{}",
-                                if result.binary {
-                                    "Hexadecimal view · offsets in bytes"
+                            status.set_text(&tr!(
+                                "{view} · Difference groups: {count}{hint}",
+                                view = if result.binary {
+                                    tr("Hexadecimal view · offsets in bytes")
                                 } else {
-                                    "Text comparison"
+                                    tr("Text comparison")
                                 },
-                                if count == 0 {
-                                    " · Files match with the selected options"
+                                count,
+                                hint = if count == 0 {
+                                    tr(" · Files match with the selected options")
                                 } else {
-                                    " · Press F7 / Shift+F7 to jump"
+                                    tr(" · Press F7 / Shift+F7 to jump")
                                 }
                             ));
                         }
                         Err(error) => {
                             if cancelled_check.is_cancelled() {
-                                status.set_text("Comparison cancelled.");
+                                status.set_text(tr("Comparison cancelled."));
                             } else {
-                                status.set_text(
+                                status.set_text(tr(
                                     "No results available. Adjust the options and try again.",
-                                );
+                                ));
                                 feedback.error(&error);
                             }
                         }

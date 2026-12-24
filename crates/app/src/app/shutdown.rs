@@ -73,18 +73,17 @@ impl AppModel {
         self.shutdown.confirming = true;
         let mut active_parts = Vec::new();
         if self.active_operations > 0 {
-            let noun = if self.active_operations == 1 {
-                "active file operation"
-            } else {
-                "active file operations"
-            };
-            active_parts.push(format!("{} {noun}", self.active_operations));
+            active_parts.push(tr_n!(
+                count = self.active_operations,
+                "{count} active file operation",
+                "{count} active file operations"
+            ));
         }
         if self.history_busy {
-            active_parts.push("1 undo/redo operation".to_owned());
+            active_parts.push(tr("1 undo/redo operation").to_owned());
         }
         if self.tool_cancel.is_some() {
-            active_parts.push("1 background tool".to_owned());
+            active_parts.push(tr("1 background tool").to_owned());
         }
         let remote_count = self
             .remote_requests
@@ -92,28 +91,30 @@ impl AppModel {
             .filter(|slot| slot.is_some())
             .count();
         if remote_count > 0 {
-            let noun = if remote_count == 1 {
-                "remote request"
-            } else {
-                "remote requests"
-            };
-            active_parts.push(format!("{remote_count} {noun}"));
+            active_parts.push(tr_n!(
+                count = remote_count,
+                "{count} remote request",
+                "{count} remote requests"
+            ));
         }
         let dialog = AlertSheet::new(
-            Some("Close Commander while work is running?"),
-            Some(
+            Some(tr("Close Commander while work is running?")),
+            Some(tr(
                 "Closing will cancel active operations and connections. Completed transfers are kept; unfinished work remains available in Recovery.",
-            ),
+            )),
         );
         if !active_parts.is_empty() {
             dialog.set_extra_child(Some(&dialogs::dialog_banner(
                 "commander-triangle-alert-symbolic",
-                &format!("Currently running: {}.", active_parts.join(", ")),
+                &tr!(
+                    "Currently running: {active_parts}.",
+                    active_parts = active_parts.join(", ")
+                ),
                 "dialog-banner-warning",
             )));
         }
-        dialog.add_response("keep", "Keep working");
-        dialog.add_response("quit", "Cancel operations and quit");
+        dialog.add_response("keep", tr("Keep working"));
+        dialog.add_response("quit", tr("Cancel operations and quit"));
         dialog.set_default_response(Some("keep"));
         dialog.set_close_response("keep");
         dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);
@@ -133,6 +134,9 @@ impl AppModel {
             }
         }
         if let Some(cancel) = self.tool_cancel.take() {
+            cancel.cancel();
+        }
+        if let Some(cancel) = self.administrator_request.take() {
             cancel.cancel();
         }
         if let Some(cancel) = self.search_cancel.take() {
@@ -165,7 +169,7 @@ impl AppModel {
             for dialog in dialogs {
                 dialog.force_close();
             }
-            window.set_title(Some("Commander — Stopping operations…"));
+            window.set_title(Some(tr("Commander — Stopping operations…")));
             window.set_sensitive(false);
         }
         self.shutdown_tick(sender);

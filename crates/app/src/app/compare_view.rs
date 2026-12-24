@@ -81,17 +81,21 @@ pub(super) fn show(
     let parent = relm4::main_application()
         .active_window()
         .or_else(|| relm4::main_application().windows().first().cloned())?;
-    let (dialog, view) =
-        dialogs::utility_dialog("Compare and Sync Folders", 900, 700, "compare-sync-dialog");
+    let (dialog, view) = dialogs::utility_dialog(
+        tr("Compare and Sync Folders"),
+        900,
+        700,
+        "compare-sync-dialog",
+    );
     let (root, footer) = power_tools::layout(&view);
     let route_card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     route_card.add_css_class("compare-route-card");
-    let (left_box, left_label) = endpoint("Left folder", &left);
-    let (right_box, right_label) = endpoint("Right folder", &right);
+    let (left_box, left_label) = endpoint(tr("Left folder"), &left);
+    let (right_box, right_label) = endpoint(tr("Right folder"), &right);
     let swap = gtk::Button::with_label("→");
     swap.add_css_class("compare-swap-button");
     swap.set_valign(gtk::Align::Center);
-    swap.set_tooltip_text(Some("Swap sync direction"));
+    swap.set_tooltip_text(Some(tr("Swap sync direction")));
     route_card.append(&left_box);
     route_card.append(&swap);
     route_card.append(&right_box);
@@ -99,18 +103,18 @@ pub(super) fn show(
 
     let options = gtk::Box::new(gtk::Orientation::Horizontal, 12);
     options.add_css_class("compare-options-bar");
-    let direction = gtk::DropDown::from_strings(&["Left → Right", "Right → Left"]);
-    direction.set_tooltip_text(Some("Choose which folder supplies the changes"));
-    let verify = gtk::CheckButton::with_label("Compare file contents");
-    verify.set_tooltip_text(Some(
+    let direction = gtk::DropDown::from_strings(&[tr("Left → Right"), tr("Right → Left")]);
+    direction.set_tooltip_text(Some(tr("Choose which folder supplies the changes")));
+    let verify = gtk::CheckButton::with_label(tr("Compare file contents"));
+    verify.set_tooltip_text(Some(tr(
         "Read SHA-256 hashes, including files with matching size and timestamps",
-    ));
-    let mirror = gtk::CheckButton::with_label("Mirror destination");
-    mirror.set_tooltip_text(Some(
+    )));
+    let mirror = gtk::CheckButton::with_label(tr("Mirror destination"));
+    mirror.set_tooltip_text(Some(tr(
         "Include destination-only items in the plan as Move to Trash",
-    ));
+    )));
     let profile_menu = gtk::MenuButton::builder()
-        .label("Profiles")
+        .label(tr("Profiles"))
         .hexpand(true)
         .halign(gtk::Align::End)
         .build();
@@ -121,26 +125,26 @@ pub(super) fn show(
     root.append(&options);
     let exclude = gtk::Entry::builder()
         .hexpand(true)
-        .placeholder_text("For example, *.log, .git, node_modules")
-        .tooltip_text(
+        .placeholder_text(tr("For example, *.log, .git, node_modules"))
+        .tooltip_text(tr(
             "Separate names or wildcard patterns with commas. Press Enter to compare again.",
-        )
+        ))
         .build();
     let excludes = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let title = gtk::Label::new(Some("Exclude"));
+    let title = gtk::Label::new(Some(tr("Exclude")));
     title.set_mnemonic_widget(Some(&exclude));
-    exclude.update_property(&[gtk::accessible::Property::Label("Exclude patterns")]);
+    exclude.update_property(&[gtk::accessible::Property::Label(tr("Exclude patterns"))]);
     excludes.append(&title);
     excludes.append(&exclude);
     root.append(&excludes);
 
     let toolbar = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let select = gtk::CheckButton::with_label("Select shown");
-    select.set_tooltip_text(Some("Check or uncheck all changes in this view"));
-    let clear = power_tools::button("Clear all");
-    clear.set_tooltip_text(Some("Uncheck all changes, including hidden rows"));
-    let filter = gtk::DropDown::from_strings(&Filter::OPTIONS.map(|(_, label)| label));
-    filter.set_tooltip_text(Some("Filter results without changing the selection"));
+    let select = gtk::CheckButton::with_label(tr("Select shown"));
+    select.set_tooltip_text(Some(tr("Check or uncheck all changes in this view")));
+    let clear = power_tools::button(tr("Clear all"));
+    clear.set_tooltip_text(Some(tr("Uncheck all changes, including hidden rows")));
+    let filter = gtk::DropDown::from_strings(&Filter::OPTIONS.map(|(_, label)| tr(label)));
+    filter.set_tooltip_text(Some(tr("Filter results without changing the selection")));
     let route = gtk::Label::new(None);
     route.add_css_class("compare-route-summary");
     route.set_xalign(0.0);
@@ -179,9 +183,9 @@ pub(super) fn show(
     totals.append(&summary);
     totals.append(&space);
     root.append(&totals);
-    let refresh = power_tools::button("Compare again");
-    let stop = power_tools::button("Stop");
-    let apply = power_tools::button("Apply reviewed changes");
+    let refresh = power_tools::button(tr("Compare again"));
+    let stop = power_tools::button(tr("Stop"));
+    let apply = power_tools::button(tr("Apply reviewed changes"));
     apply.add_css_class("suggested-action");
     footer.prepend(&stop);
     footer.prepend(&refresh);
@@ -264,8 +268,9 @@ impl Comparison {
                 && !s.updating.get()
             {
                 s.invalidate();
-                s.summary
-                    .set_text("Exclusions changed. Press Enter or choose Compare again.");
+                s.summary.set_text(tr(
+                    "Exclusions changed. Press Enter or choose Compare again.",
+                ));
             }
         });
         let weak = Rc::downgrade(self);
@@ -293,7 +298,7 @@ impl Comparison {
             if let Some(s) = weak.upgrade() {
                 s.cancel.borrow().cancel();
                 s.summary
-                    .set_text("Stopping after the current filesystem call…");
+                    .set_text(tr("Stopping after the current filesystem call…"));
             }
         });
         let weak = Rc::downgrade(self);
@@ -362,7 +367,7 @@ impl Comparison {
         self.select.set_inconsistent(false);
         self.updating.set(false);
         self.apply.set_sensitive(false);
-        self.apply.set_label("Apply reviewed changes");
+        self.apply.set_label(tr("Apply reviewed changes"));
         self.select.set_sensitive(false);
         self.clear.set_sensitive(false);
         self.filter.set_sensitive(false);
@@ -394,9 +399,9 @@ impl Comparison {
         let direction = self.direction();
         let mirror = self.mirror.is_active();
         self.summary.set_text(if verified {
-            "Comparing contents with SHA-256…"
+            tr("Comparing contents with SHA-256…")
         } else {
-            "Comparing sizes and modification times…"
+            tr("Comparing sizes and modification times…")
         });
         let vfs = self.vfs.clone();
         let (left, right) = self.roots.borrow().clone();
@@ -420,7 +425,7 @@ impl Comparison {
                 };
                 state.set_busy(false);
                 if check.is_cancelled() {
-                    state.summary.set_text("Comparison stopped.");
+                    state.summary.set_text(tr("Comparison stopped."));
                     return;
                 }
                 match result {
@@ -433,7 +438,7 @@ impl Comparison {
                     Err(error) => {
                         state
                             .summary
-                            .set_text("Comparison failed. Check the folders and try again.");
+                            .set_text(tr("Comparison failed. Check the folders and try again."));
                         state.status.error(&error);
                     }
                 }
@@ -454,7 +459,7 @@ impl Comparison {
         }
         self.set_busy(true);
         self.invalidate();
-        self.summary.set_text("Checking the reviewed folders…");
+        self.summary.set_text(tr("Checking the reviewed folders…"));
         let cancel = CancelToken::new();
         self.cancel.replace(cancel.clone());
         let vfs = Arc::clone(&self.vfs);
@@ -475,8 +480,9 @@ impl Comparison {
         if let Err(error) = worker {
             self.set_busy(false);
             self.summary
-                .set_text("Sync could not start. Compare again to retry.");
-            self.status.error(&format!("Could not start sync: {error}"));
+                .set_text(tr("Sync could not start. Compare again to retry."));
+            self.status
+                .error(&tr!("Could not start sync: {error}", error));
             return;
         }
         let weak = Rc::downgrade(self);
@@ -495,9 +501,10 @@ impl Comparison {
                         state.set_busy(false);
                         match result {
                             Ok(count) => {
-                                let message = format!(
-                                    "Applied {count} {}. Compare again to review the updated folders.",
-                                    if count == 1 { "change" } else { "changes" }
+                                let message = tr_n!(
+                                    count,
+                                    "Applied {count} change. Compare again to review the updated folders.",
+                                    "Applied {count} changes. Compare again to review the updated folders."
                                 );
                                 state.summary.set_text(&message);
                                 state.status.success(&message);
@@ -505,7 +512,7 @@ impl Comparison {
                             Err(error) => {
                                 state
                                     .summary
-                                    .set_text("Sync stopped. Compare again before retrying.");
+                                    .set_text(tr("Sync stopped. Compare again before retrying."));
                                 state.status.error(&error);
                             }
                         }
@@ -516,9 +523,9 @@ impl Comparison {
                     }
                     Err(_) => {
                         state.set_busy(false);
-                        state
-                            .summary
-                            .set_text("Sync stopped unexpectedly. Compare again before retrying.");
+                        state.summary.set_text(tr(
+                            "Sync stopped unexpectedly. Compare again before retrying.",
+                        ));
                         state.status.error(&state.summary.text());
                         return glib::ControlFlow::Break;
                     }

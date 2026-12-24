@@ -4,6 +4,7 @@ use crate::{
     journal::{self, JobJournal, RecoveryRecord},
 };
 use dualpane_core::VPath;
+use dualpane_core::tr;
 use std::{
     fs::{File, OpenOptions},
     io::{self, Write},
@@ -36,9 +37,9 @@ impl RecoveryPlan {
         let current = journal::read_locked_journal(&self.record.path, &lock)?;
         eligible(&current)?;
         if current != self.record {
-            return Err(io::Error::other(
+            return Err(io::Error::other(tr(
                 "This operation record changed. Open Recovery and review it again.",
-            ));
+            )));
         }
         Ok(RecoveryClaim {
             record: current,
@@ -60,27 +61,27 @@ fn eligible(record: &RecoveryRecord) -> io::Result<()> {
             .chain(&record.applied)
             .any(|step| step.action == "update archive")
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "Only interrupted copy and move operations can be retried here.",
-        ));
+        )));
     }
     if !matches!(
         record.state,
         None | Some(JobState::Failed | JobState::Cancelled)
     ) {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "This operation is already complete or still running.",
-        ));
+        )));
     }
     if record.retry.is_some() {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "This operation has already been retried. Review its newer attempt in Recovery.",
-        ));
+        )));
     }
     if record.sources.is_empty() || record.destination.is_none() {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "The operation record has no sources or destination to retry.",
-        ));
+        )));
     }
     if record
         .sources
@@ -88,9 +89,9 @@ fn eligible(record: &RecoveryRecord) -> io::Result<()> {
         .any(|source| !source.as_path().is_absolute())
         || !record.destination.as_ref().unwrap().as_path().is_absolute()
     {
-        return Err(io::Error::other(
+        return Err(io::Error::other(tr(
             "This operation uses relative paths and cannot be safely retried after a restart.",
-        ));
+        )));
     }
     Ok(())
 }
@@ -130,7 +131,10 @@ impl RecoveryClaim {
             path: VPath::from(path),
             operation: "record recovery retry",
             kind: JobErrorKind::IoError,
-            message: format!("Could not link the retry to its original operation: {error}"),
+            message: tr!(
+                "Could not link the retry to its original operation: {error}",
+                error
+            ),
         })
     }
 }

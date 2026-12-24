@@ -32,16 +32,16 @@ impl Placeholder {
         let (icon, title) = match self {
             Self::Empty => (
                 "commander-folder-open-symbolic",
-                "This folder is empty".into(),
+                tr("This folder is empty").into(),
             ),
-            Self::Loading => ("", "Loading…".into()),
+            Self::Loading => ("", tr("Loading…").into()),
             Self::Failed(..) => (
                 "commander-triangle-alert-symbolic",
-                "Couldn’t open this folder".into(),
+                tr("Couldn’t open this folder").into(),
             ),
             Self::Filtered(query) => (
                 "commander-search-symbolic",
-                format!("No items match “{query}”"),
+                tr!("No items match “{query}”", query),
             ),
         };
         container.set_can_target(matches!(self, Self::Filtered(_) | Self::Failed(..)));
@@ -68,42 +68,55 @@ impl Placeholder {
         container.append(&message);
         match self {
             Self::Filtered(_) => {
-                let clear = action("Clear filter");
+                let clear = action(tr("Clear filter"));
                 connect_button(&clear, sender, move || {
                     AppMsg::SetPaneFilter(pane, String::new())
                 });
                 container.append(&clear);
             }
             Self::Failed(path, error) => {
-                let retry = action("Try Again");
+                let mut problem = problem::explain(error);
+                let reason = problem.reason.get_or_insert_with(|| error.clone());
+                let reason = gtk::Label::new(Some(reason));
+                reason.add_css_class("pane-empty-reason");
+                reason.set_wrap(true);
+                reason.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+                reason.set_max_width_chars(44);
+                reason.set_justify(gtk::Justification::Center);
+                container.append(&reason);
+                // Listings report the system's error number with its text.
+                if error.contains("(os error 13)") && crate::admin_fs::helps_with(path) {
+                    let administrator = action(tr("Open as Administrator…"));
+                    administrator.add_css_class("pane-open-administrator");
+                    let path = path.clone();
+                    connect_button(&administrator, sender, move || {
+                        AppMsg::RunAsAdministrator(Box::new(
+                            administrator::AdminAction::OpenFolder {
+                                pane,
+                                path: path.clone(),
+                            },
+                        ))
+                    });
+                    container.append(&administrator);
+                }
+                let retry = action(tr("Try Again"));
                 let path = path.clone();
                 connect_button(&retry, sender, move || {
                     AppMsg::RetryListing(pane, path.clone())
                 });
                 container.append(&retry);
-                let details = gtk::Button::with_label("Details");
-                details.add_css_class("flat");
-                details.add_css_class("pane-error-details");
-                details.set_halign(gtk::Align::Center);
-                let error = error.clone();
-                details.connect_clicked(move |button| {
-                    let Some(parent) = button.root().and_downcast::<gtk::Window>() else {
-                        return;
-                    };
-                    let dialog = AlertSheet::new(Some("Couldn’t open this folder"), Some(&error));
-                    dialog.add_response("copy", "Copy Details");
-                    dialog.add_response("close", "Close");
-                    dialog.set_default_response(Some("close"));
-                    dialog.set_close_response("close");
-                    let error = error.clone();
-                    dialog.connect_response(Some("copy"), move |_, _| {
-                        if let Some(display) = gdk::Display::default() {
-                            display.clipboard().set_text(&error);
+                if problem.details.is_some() {
+                    let details = gtk::Button::with_label(tr("Details"));
+                    details.add_css_class("flat");
+                    details.add_css_class("pane-error-details");
+                    details.set_halign(gtk::Align::Center);
+                    details.connect_clicked(move |button| {
+                        if let Some(window) = button.root() {
+                            problem.show_details(Some(tr("Couldn’t open this folder")), &window);
                         }
                     });
-                    dialog.present(Some(&parent));
-                });
-                container.append(&details);
+                    container.append(&details);
+                }
             }
             Self::Empty | Self::Loading => {}
         }

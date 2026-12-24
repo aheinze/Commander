@@ -64,7 +64,7 @@ impl Changes {
 }
 fn checked_name(name: &str) -> Result<String, String> {
     if name.contains(['\\', '\0']) || !safe_relative_path(Path::new(name)) {
-        return Err(format!("Unsafe archive path: {name:?}"));
+        return Err(tr!("Unsafe archive path: “{name}”", name));
     }
     let normalized = Path::new(name)
         .components()
@@ -75,7 +75,7 @@ fn checked_name(name: &str) -> Result<String, String> {
         .collect::<Vec<_>>()
         .join("/");
     if normalized.is_empty() {
-        return Err(format!("Empty archive path: {name:?}"));
+        return Err(tr!("Empty archive path: “{name}”", name));
     }
     Ok(normalized)
 }
@@ -93,7 +93,7 @@ fn format_for(source: &VPath) -> Result<ArchiveFormat, String> {
     } else if name.ends_with(".7z") {
         Ok(ArchiveFormat::SevenZ)
     } else {
-        Err("Editable formats: ZIP, 7Z, TAR, TAR.GZ and TGZ".into())
+        Err(tr("Editable formats: ZIP, 7Z, TAR, TAR.GZ and TGZ").into())
     }
 }
 #[cfg(test)]
@@ -109,7 +109,7 @@ pub fn inspect_with_password(
     let format = format_for(source)?;
     let metadata = fs::symlink_metadata(source.as_path()).map_err(|e| e.to_string())?;
     if !metadata.is_file() {
-        return Err("Choose a regular archive file; symbolic links cannot be edited.".into());
+        return Err(tr("Choose a regular archive file; symbolic links cannot be edited.").into());
     }
     let digest = crate::features::sha256(&LocalFs, source, cancel)?;
     let mut items = Vec::new();
@@ -123,15 +123,15 @@ pub fn inspect_with_password(
             })
             .map_err(|e| e.to_string())?;
             if archive.len() > 100_000 {
-                return Err("Archive exceeds 100,000 entries".into());
+                return Err(tr("Archive exceeds 100,000 entries").into());
             }
             for index in 0..archive.len() {
                 cancel
                     .check()
-                    .map_err(|_| "Archive scan cancelled".to_owned())?;
+                    .map_err(|_| tr("Archive scan cancelled").to_owned())?;
                 let entry = archive.by_index_raw(index).map_err(|e| e.to_string())?;
                 if entry.encrypted() && password.is_none() {
-                    return Err("Unlock this archive before editing it".into());
+                    return Err(tr("Unlock this archive before editing it").into());
                 }
                 items.push(Item {
                     name: checked_name(entry.name())?,
@@ -155,7 +155,7 @@ pub fn inspect_with_password(
                 .map_err(|e| e.to_string())?
             {
                 if items.len() >= 100_000 {
-                    return Err("Archive exceeds 100,000 entries".into());
+                    return Err(tr("Archive exceeds 100,000 entries").into());
                 }
                 let mut entry = entry.map_err(|e| e.to_string())?;
                 let path = entry.path().map_err(|e| e.to_string())?.into_owned();
@@ -168,13 +168,16 @@ pub fn inspect_with_password(
                         | tar::EntryType::Link
                 ) || entry.pax_extensions().map_err(|e| e.to_string())?.is_some()
                 {
-                    return Err("This TAR contains extended or sparse entries that cannot yet be edited without losing metadata.".into());
+                    return Err(tr("This TAR contains extended or sparse entries that cannot yet be edited without losing metadata.").into());
                 }
                 if root_directory(&path, entry.header()) {
                     continue;
                 }
                 items.push(Item {
-                    name: checked_name(path.to_str().ok_or("Archive names must be valid UTF-8")?)?,
+                    name: checked_name(
+                        path.to_str()
+                            .ok_or(tr("Archive names must be valid UTF-8"))?,
+                    )?,
                     directory: entry.header().entry_type().is_dir(),
                 });
             }
@@ -196,12 +199,12 @@ pub fn inspect_with_password(
                     })
                 })
             {
-                return Err("Unlock this archive before editing it".into());
+                return Err(tr("Unlock this archive before editing it").into());
             }
             for entry in &archive.archive().files {
                 cancel
                     .check()
-                    .map_err(|_| "Archive scan cancelled".to_owned())?;
+                    .map_err(|_| tr("Archive scan cancelled").to_owned())?;
                 items.push(Item {
                     name: checked_name(&entry.name)?,
                     directory: entry.is_directory,
@@ -210,16 +213,18 @@ pub fn inspect_with_password(
         }
     }
     if items.len() > 100_000 {
-        return Err("Archive has more than 100,000 entries. Use an external archive tool.".into());
+        return Err(
+            tr("Archive has more than 100,000 entries. Use an external archive tool.").into(),
+        );
     }
     let mut names = BTreeSet::new();
     for item in &items {
         if !names.insert(&item.name) {
-            return Err(format!("Archive has duplicate paths: {}", item.name));
+            return Err(tr!("Archive has duplicate paths: {name}", name = item.name));
         }
     }
     if crate::features::sha256(&LocalFs, source, cancel)? != digest {
-        return Err("Archive changed while it was being opened. Open it again.".into());
+        return Err(tr("Archive changed while it was being opened. Open it again.").into());
     }
     items.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(Snapshot {
@@ -245,12 +250,13 @@ fn writable_permissions(source: &VPath) -> Result<fs::Permissions, String> {
     use std::os::unix::fs::PermissionsExt;
     let metadata = fs::symlink_metadata(source.as_path()).map_err(|e| e.to_string())?;
     if !metadata.is_file() {
-        return Err(
-            "The archive is no longer a regular file. Refresh it before making changes.".into(),
-        );
+        return Err(tr(
+            "The archive is no longer a regular file. Refresh it before making changes.",
+        )
+        .into());
     }
     if metadata.permissions().mode() & 0o222 == 0 {
-        return Err("The archive file is read-only.".into());
+        return Err(tr("The archive file is read-only.").into());
     }
     Ok(metadata.permissions())
 }
@@ -264,7 +270,7 @@ pub fn save_with_task(
     let cancel = &cancel;
     writable_permissions(&snapshot.source)?;
     if changes.is_empty() {
-        return Err("No archive changes to save".into());
+        return Err(tr("No archive changes to save").into());
     }
     for name in changes
         .removed
@@ -275,7 +281,9 @@ pub fn save_with_task(
         .chain(changes.renamed.values())
     {
         if checked_name(name)? != *name {
-            return Err("Use normalized archive paths without './' or repeated separators".into());
+            return Err(
+                tr("Use normalized archive paths without './' or repeated separators").into(),
+            );
         }
     }
     let mut final_items = BTreeMap::new();
@@ -286,45 +294,45 @@ pub fn save_with_task(
     {
         let name = changes.renamed_path(&item.name);
         if final_items.insert(name.clone(), item.directory).is_some() {
-            return Err(format!("Archive path already exists: {name}"));
+            return Err(tr!("Archive path already exists: {name}", name));
         }
     }
     for name in &changes.directories {
         if final_items.insert(name.clone(), true).is_some() {
-            return Err(format!("Archive path already exists: {name}"));
+            return Err(tr!("Archive path already exists: {name}", name));
         }
     }
     for (name, source) in &changes.added {
         let metadata =
             fs::symlink_metadata(source).map_err(|e| format!("{}: {e}", source.display()))?;
         if !metadata.is_file() {
-            return Err("The staged archive input is not a regular file.".into());
+            return Err(tr("The staged archive input is not a regular file.").into());
         }
         final_items.insert(name.clone(), false);
     }
     if final_items.len() > 100_000 {
-        return Err("The updated archive would exceed 100,000 entries.".into());
+        return Err(tr("The updated archive would exceed 100,000 entries.").into());
     }
     for name in final_items.keys() {
         let mut parent = Path::new(name).parent();
         while let Some(path) = parent {
             if final_items.get(&path.to_string_lossy().into_owned()) == Some(&false) {
-                return Err(format!("A file blocks the folder path for {name}"));
+                return Err(tr!("A file blocks the folder path for {name}", name));
             }
             parent = path.parent();
         }
     }
     if crate::features::sha256(&LocalFs, &snapshot.source, cancel)? != snapshot.digest {
-        return Err(
-            "Archive changed since opening. Refresh the archive before changing its contents."
-                .into(),
-        );
+        return Err(tr(
+            "Archive changed since opening. Refresh the archive before changing its contents.",
+        )
+        .into());
     }
     let parent = snapshot
         .source
         .as_path()
         .parent()
-        .ok_or("Archive has no parent directory")?;
+        .ok_or(tr("Archive has no parent directory"))?;
     let mut output = tempfile::Builder::new()
         .prefix(".commander-archive-edit-")
         .tempfile_in(parent)
@@ -344,7 +352,7 @@ pub fn save_with_task(
                 .map_err(|e| e.to_string())?;
             for index in 0..input.len() {
                 task.check()
-                    .map_err(|_| "Archive save cancelled".to_owned())?;
+                    .map_err(|_| tr("Archive save cancelled").to_owned())?;
                 let mut entry = if let Some(password) = &snapshot.password {
                     input.by_index_decrypt(index, password.expose().as_bytes())
                 } else {
@@ -363,7 +371,7 @@ pub fn save_with_task(
                         let password = snapshot
                             .password
                             .as_ref()
-                            .ok_or("Unlock this archive before editing it")?;
+                            .ok_or(tr("Unlock this archive before editing it"))?;
                         let options = entry
                             .options()
                             .compression_method(CompressionMethod::Deflated)
@@ -385,7 +393,7 @@ pub fn save_with_task(
             }
             for name in &changes.directories {
                 task.check()
-                    .map_err(|_| "Archive save cancelled".to_owned())?;
+                    .map_err(|_| tr("Archive save cancelled").to_owned())?;
                 writer
                     .add_directory(
                         format!("{name}/"),
@@ -443,7 +451,7 @@ pub fn save_with_task(
                 .for_each_entries(|entry, reader| {
                     let failure = |e: String| sevenz_rust2::Error::from(io::Error::other(e));
                     task.check()
-                        .map_err(|_| failure("Archive save cancelled".into()))?;
+                        .map_err(|_| failure(tr("Archive save cancelled").into()))?;
                     if !changes.excludes(&checked_name(&entry.name).map_err(failure)?) {
                         let mut preserved = entry.clone();
                         preserved.name =
@@ -477,7 +485,7 @@ pub fn save_with_task(
                 .map_err(|e| e.to_string())?;
             for name in &changes.directories {
                 task.check()
-                    .map_err(|_| "Archive save cancelled".to_owned())?;
+                    .map_err(|_| tr("Archive save cancelled").to_owned())?;
                 let mut entry = SevenZEntry::new_directory(name);
                 entry.is_anti_item = true; // Compensate for the streamless-entry writer bit.
                 writer
@@ -519,19 +527,19 @@ fn rewrite_tar<W: Write>(
         let mut entry = entry.map_err(|e| e.to_string())?;
         let path = entry.path().map_err(|e| e.to_string())?.into_owned();
         task.check()
-            .map_err(|_| "Archive save cancelled".to_owned())?;
+            .map_err(|_| tr("Archive save cancelled").to_owned())?;
         let root = root_directory(&path, entry.header());
         let name = if root {
             String::new()
         } else {
-            checked_name(path.to_str().ok_or("Invalid archive name")?)?
+            checked_name(path.to_str().ok_or(tr("Invalid archive name"))?)?
         };
         if root || !changes.excludes(&name) {
             let mut header = entry.header().clone();
             if header.entry_type().is_hard_link()
                 && let Some(link) = entry.link_name().map_err(|e| e.to_string())?
             {
-                let name = checked_name(link.to_str().ok_or("Invalid archive link name")?)?;
+                let name = checked_name(link.to_str().ok_or(tr("Invalid archive link name"))?)?;
                 header
                     .set_link_name(changes.renamed_path(&name))
                     .map_err(|e| e.to_string())?;
@@ -556,7 +564,7 @@ fn rewrite_tar<W: Write>(
     }
     for name in &changes.directories {
         task.check()
-            .map_err(|_| "Archive save cancelled".to_owned())?;
+            .map_err(|_| tr("Archive save cancelled").to_owned())?;
         let mut header = TarHeader::new_gnu();
         header.set_entry_type(tar::EntryType::Directory);
         header.set_mode(0o755);
@@ -591,7 +599,7 @@ impl<R: Read> Read for Cancellable<'_, R> {
                 || self.cancel.check(),
                 dualpane_engine::JobControl::checkpoint,
             )
-            .map_err(|_| io::Error::other("Archive operation cancelled"))?;
+            .map_err(|_| io::Error::other(tr("Archive operation cancelled")))?;
         let length = buffer.len().min(BUFFER_SIZE);
         self.inner.read(&mut buffer[..length])
     }
@@ -605,7 +613,7 @@ impl<R: io::Seek> io::Seek for Cancellable<'_, R> {
                 || self.cancel.check(),
                 dualpane_engine::JobControl::checkpoint,
             )
-            .map_err(|_| io::Error::other("Archive operation cancelled"))?;
+            .map_err(|_| io::Error::other(tr("Archive operation cancelled")))?;
         self.inner.seek(position)
     }
 }

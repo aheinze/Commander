@@ -12,6 +12,7 @@ dualpane-core.workspace = true
 dualpane-engine.workspace = true
 dualpane-index.workspace = true
 dualpane-vfs.workspace = true
+proc-macro2 = "1.0.107"
 tempfile.workspace = true
 
 [lints]

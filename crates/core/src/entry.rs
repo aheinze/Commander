@@ -66,6 +66,15 @@ impl Entry {
         self.kind
     }
 
+    /// Drops an identity that the entry's filesystem does not keep stable.
+    #[must_use]
+    pub fn without_identity(self) -> Self {
+        Self {
+            identity: None,
+            ..self
+        }
+    }
+
     /// Returns the stable identity when the platform provides one cheaply.
     #[must_use]
     pub const fn identity(&self) -> Option<FileIdentity> {
@@ -96,6 +105,18 @@ pub struct Metadata {
     pub owner: Option<u32>,
     pub group: Option<u32>,
     pub hard_links: Option<u64>,
+}
+
+impl Metadata {
+    /// Returns whether everything a file list shows or sorts by is equal. Access
+    /// times and link counts change without the file itself changing.
+    #[must_use]
+    pub fn same_details(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.size == other.size
+            && self.modified == other.modified
+            && self.mode == other.mode
+    }
 }
 
 /// Expected output size supplied to a VFS write handle.

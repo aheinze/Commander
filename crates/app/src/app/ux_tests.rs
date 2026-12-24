@@ -100,6 +100,7 @@ pub(super) fn launch(path: &std::path::Path) -> relm4::Controller<AppModel> {
     wait(|| app.model().panes.iter().all(|pane| !pane.loading));
     app
 }
+#[track_caller]
 pub(super) fn wait(mut check: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while crate::app::ux_tests::dialog_opening() || !check() {
@@ -158,6 +159,7 @@ fn gtk_transfer_retry_keeps_previous_error_and_only_copies_remaining_files() {
                 records: first.outcome.transfers,
                 ready: true,
                 retried: false,
+                ..RetryState::default()
             },
             phase: JobPhase::Copying,
             kind: OperationKind::Files(JobKind::Copy),

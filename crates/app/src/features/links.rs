@@ -1,5 +1,6 @@
 //! Symbolic link and hard link creation, atomic retargeting, and broken-link checks.
 
+use dualpane_core::tr;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -15,7 +16,7 @@ fn validate_link_name(name: &OsStr) -> Result<(), String> {
         || name == OsStr::new("..")
         || name.to_string_lossy().contains('/')
     {
-        return Err("Enter a valid link name without path separators".to_owned());
+        return Err(tr("Enter a valid link name without path separators").to_owned());
     }
     Ok(())
 }
@@ -30,14 +31,17 @@ pub fn create_symlink(
 ) -> Result<VPath, String> {
     validate_link_name(link_name)?;
     if target.as_path().as_os_str().is_empty() {
-        return Err("Symlink target cannot be empty".to_owned());
+        return Err(tr("Symlink target cannot be empty").to_owned());
     }
     let link_path = link_dir.join_name(link_name);
     if vfs.stat(&link_path, false).is_ok() {
-        return Err(format!("{} already exists", link_path.as_path().display()));
+        return Err(tr!(
+            "{path} already exists",
+            path = link_path.as_path().display()
+        ));
     }
     vfs.create_symlink(target, &link_path)
-        .map_err(|error| format!("Could not create symbolic link: {error}"))?;
+        .map_err(|error| tr!("Could not create symbolic link: {error}", error))?;
     Ok(link_path)
 }
 
@@ -52,43 +56,46 @@ pub fn create_hard_link(
     validate_link_name(link_name)?;
     let meta = vfs
         .stat(source, false)
-        .map_err(|error| format!("Could not inspect source file: {error}"))?;
+        .map_err(|error| tr!("Could not inspect source file: {error}", error))?;
     if meta.kind != EntryKind::File {
-        return Err("Hard links can only be created for regular files".to_owned());
+        return Err(tr("Hard links can only be created for regular files").to_owned());
     }
     let link_path = link_dir.join_name(link_name);
     if vfs.stat(&link_path, false).is_ok() {
-        return Err(format!("{} already exists", link_path.as_path().display()));
+        return Err(tr!(
+            "{path} already exists",
+            path = link_path.as_path().display()
+        ));
     }
     vfs.hard_link(source, &link_path)
-        .map_err(|error| format!("Could not create hard link: {error}"))?;
+        .map_err(|error| tr!("Could not create hard link: {error}", error))?;
     Ok(link_path)
 }
 
 /// Atomically updates an existing symbolic link to point to `new_target`.
 pub fn retarget_symlink(vfs: &dyn Vfs, link: &VPath, new_target: &VPath) -> Result<(), String> {
     if new_target.as_path().as_os_str().is_empty() {
-        return Err("Symlink target cannot be empty".to_owned());
+        return Err(tr("Symlink target cannot be empty").to_owned());
     }
     let meta = vfs
         .stat(link, false)
-        .map_err(|error| format!("Could not inspect link: {error}"))?;
+        .map_err(|error| tr!("Could not inspect link: {error}", error))?;
     if meta.kind != EntryKind::Symlink {
-        return Err(format!(
-            "{} is not a symbolic link",
-            link.as_path().display()
+        return Err(tr!(
+            "{path} is not a symbolic link",
+            path = link.as_path().display()
         ));
     }
     let parent = link
         .parent()
-        .ok_or_else(|| "Cannot retarget a root path".to_owned())?;
+        .ok_or_else(|| tr("Cannot retarget a root path").to_owned())?;
     let id = NEXT_LINK_TEMP.fetch_add(1, Ordering::Relaxed);
     let temp = parent.join_name(&OsString::from(format!(".commander-link-tmp-{id:x}")));
     vfs.create_symlink(new_target, &temp)
-        .map_err(|error| format!("Could not stage updated symlink: {error}"))?;
+        .map_err(|error| tr!("Could not stage updated symlink: {error}", error))?;
     if let Err(error) = vfs.rename(&temp, link) {
         let _ = vfs.remove(&temp, EntryKind::Symlink);
-        return Err(format!("Could not replace symbolic link: {error}"));
+        return Err(tr!("Could not replace symbolic link: {error}", error));
     }
     Ok(())
 }

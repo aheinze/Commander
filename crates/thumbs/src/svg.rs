@@ -1,5 +1,6 @@
 //! Static SVG rendering on the preview worker, without external resource access.
 
+use dualpane_core::tr;
 use std::io::{Cursor, Read};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
@@ -129,11 +130,11 @@ pub(super) fn load(
     cancel.check().map_err(|_| PreviewError::Cancelled)?;
     if bytes.len() > MAX_SVG_BYTES {
         return Err(PreviewError::Svg(
-            "file exceeds the 8 MiB preview limit".into(),
+            tr("file exceeds the 8 MiB preview limit").into(),
         ));
     }
-    let source =
-        std::str::from_utf8(&bytes).map_err(|_| PreviewError::Svg("invalid SVG text".into()))?;
+    let source = std::str::from_utf8(&bytes)
+        .map_err(|_| PreviewError::Svg(tr("invalid SVG text").into()))?;
     render(source, MAX_IMAGE_EDGE, cancel)
 }
 
@@ -185,12 +186,12 @@ fn render(
     // them in Quick Look does not magnify a tiny rasterization.
     let scale = max_edge as f32 / size.width().max(size.height());
     if !scale.is_finite() {
-        return Err(PreviewError::Svg("invalid image dimensions".into()));
+        return Err(PreviewError::Svg(tr("invalid image dimensions").into()));
     }
     let width = (size.width() * scale).round().clamp(1.0, max_edge as f32) as u32;
     let height = (size.height() * scale).round().clamp(1.0, max_edge as f32) as u32;
     let mut pixmap = tiny_skia::Pixmap::new(width, height)
-        .ok_or_else(|| PreviewError::Svg("invalid image dimensions".into()))?;
+        .ok_or_else(|| PreviewError::Svg(tr("invalid image dimensions").into()))?;
     resvg::render(
         &tree,
         tiny_skia::Transform::from_scale(scale, scale),

@@ -1,3 +1,4 @@
+use dualpane_core::tr;
 use std::io::{Cursor, Read};
 
 use calamine::{Cell, CellType, Data, DataType, Reader, Xls, Xlsb, Xlsx};
@@ -192,7 +193,7 @@ fn format_cell(value: &(impl DataType + std::fmt::Display)) -> String {
 fn validate_archive(bytes: &[u8], cancel: &CancelToken) -> Result<(), PreviewError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(error)?;
     if archive.len() > 16_384 {
-        return Err(error("workbook contains too many parts to preview"));
+        return Err(error(tr("workbook contains too many parts to preview")));
     }
     let mut remaining = 128 * 1024 * 1024_u64;
     let mut buffer = [0; 32 * 1024];
@@ -201,7 +202,7 @@ fn validate_archive(bytes: &[u8], cancel: &CancelToken) -> Result<(), PreviewErr
         let entry = archive.by_index(index).map_err(error)?;
         let limit = remaining.min(32 * 1024 * 1024);
         if entry.size() > limit {
-            return Err(error("expanded workbook exceeds the preview limit"));
+            return Err(error(tr("expanded workbook exceeds the preview limit")));
         }
         let mut reader = entry.take(limit + 1);
         let mut count = 0;
@@ -214,7 +215,7 @@ fn validate_archive(bytes: &[u8], cancel: &CancelToken) -> Result<(), PreviewErr
             count += read as u64;
         }
         if count > limit {
-            return Err(error("expanded workbook exceeds the preview limit"));
+            return Err(error(tr("expanded workbook exceeds the preview limit")));
         }
         remaining -= count;
     }

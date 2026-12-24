@@ -60,7 +60,7 @@ pub(super) fn action(
     Some(toast)
 }
 
-fn make(kind: Kind, message: &str, in_dialog: bool, copy_long: bool) -> Option<adw::Toast> {
+fn make(kind: Kind, message: &str, in_dialog: bool, offer_details: bool) -> Option<adw::Toast> {
     let message = message.trim();
     if message.is_empty() {
         return None;
@@ -92,30 +92,43 @@ fn make(kind: Kind, message: &str, in_dialog: bool, copy_long: bool) -> Option<a
     if kind == Kind::Error {
         toast.set_priority(adw::ToastPriority::High);
     }
+    let problem = match kind {
+        Kind::Error => problem::explain(message),
+        Kind::Info | Kind::Success => problem::Problem {
+            summary: message.to_owned(),
+            reason: None,
+            details: None,
+        },
+    };
     let content = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     content.add_css_class("notification-content");
     let (icon, class, label) = match kind {
         Kind::Info => (
             "commander-info-symbolic",
             "notification-info",
-            "Information",
+            tr("Information"),
         ),
         Kind::Success => (
             "commander-circle-check-symbolic",
             "notification-success",
-            "Completed",
+            tr("Completed"),
         ),
         Kind::Error => (
             "commander-triangle-alert-symbolic",
             "notification-error",
-            "Error",
+            tr("Error"),
         ),
     };
     content.add_css_class(class);
     let icon = gtk::Image::from_icon_name(icon);
     icon.set_pixel_size(18);
+    icon.set_valign(if problem.reason.is_some() {
+        gtk::Align::Start
+    } else {
+        gtk::Align::Center
+    });
     content.append(&icon);
-    let text = gtk::Label::new(Some(message));
+    let text = gtk::Label::new(None);
     text.set_xalign(0.0);
     text.set_wrap(true);
     text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -126,18 +139,19 @@ fn make(kind: Kind, message: &str, in_dialog: bool, copy_long: bool) -> Option<a
     text.set_hexpand(true);
     text.set_tooltip_text(Some(message));
     text.update_property(&[gtk::accessible::Property::Label(&format!(
-        "{label}: {message}"
+        "{label}: {}",
+        problem.text()
     ))]);
+    problem.show_in(&text);
     content.append(&text);
     toast.set_custom_title(Some(&content));
-    // Even short diagnostics can truncate in compact sheets (e.g. wide Unicode).
-    if copy_long && (kind == Kind::Error || message.chars().count() > 160 || message.contains('\n'))
-    {
-        toast.set_button_label(Some("Copy"));
-        let message = message.to_owned();
+    // Offer the rest only when the toast leaves something out.
+    if offer_details && (problem.details.is_some() || overflows(message)) {
+        toast.set_button_label(Some(tr("Details")));
+        let overlay = overlay.downgrade();
         toast.connect_button_clicked(move |_| {
-            if let Some(display) = gdk::Display::default() {
-                display.clipboard().set_text(&message);
+            if let Some(overlay) = overlay.upgrade() {
+                problem.show_details(None, &overlay);
             }
         });
     }
@@ -172,6 +186,16 @@ fn make(kind: Kind, message: &str, in_dialog: bool, copy_long: bool) -> Option<a
     });
     overlay.add_toast(toast.clone());
     Some(toast)
+}
+
+/// Whether three lines of a compact sheet cannot hold the message. Wide
+/// characters, such as Chinese or Japanese, take the space of two.
+fn overflows(message: &str) -> bool {
+    let columns: usize = message
+        .chars()
+        .map(|letter| if letter >= '\u{1100}' { 2 } else { 1 })
+        .sum();
+    columns > 110 || message.contains('\n')
 }
 
 pub(super) fn error(message: &str) {
@@ -277,6 +301,14 @@ impl Feedback {
             .as_ref()
             .map(|(_, text)| text.clone())
             .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+pub(super) fn dismiss_all() {
+    let shown = BUS.with_borrow_mut(|bus| std::mem::take(bus).pending);
+    for toast in shown.iter().filter_map(glib::WeakRef::upgrade) {
+        toast.dismiss();
     }
 }
 

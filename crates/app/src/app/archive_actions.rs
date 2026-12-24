@@ -51,7 +51,7 @@ impl AppModel {
             Ok(paths) if !paths.is_empty() && paths.iter().all(|path| !path.is_empty()) => paths,
             _ => {
                 self.pane_mut(pane).error =
-                    Some("Select entries inside the archive to remove.".into());
+                    Some(tr("Select entries inside the archive to remove.").into());
                 return;
             }
         };
@@ -64,18 +64,22 @@ impl AppModel {
             .file_name()
             .map_or_else(|| mount.source.to_string(), display_name);
         let body = if count == 1 {
-            format!(
-                "Remove this item from “{archive_name}”? Removing a folder includes its contents. A recovery copy of the original archive will be kept."
+            tr!(
+                "Remove this item from “{archive_name}”? Removing a folder includes its contents. A recovery copy of the original archive will be kept.",
+                archive_name
             )
         } else {
-            format!(
-                "Remove {count} selected items from “{archive_name}”? Removing a folder includes its contents. A recovery copy of the original archive will be kept."
+            tr_n!(
+                count,
+                "Remove {count} selected item from “{archive_name}”? Removing a folder includes its contents. A recovery copy of the original archive will be kept.",
+                "Remove {count} selected items from “{archive_name}”? Removing a folder includes its contents. A recovery copy of the original archive will be kept.",
+                archive_name
             )
         };
-        let dialog = AlertSheet::new(Some("Remove from Archive?"), Some(&body));
+        let dialog = AlertSheet::new(Some(tr("Remove from Archive?")), Some(&body));
         dialog.set_extra_child(Some(&dialogs::build_item_list_card(&paths, 6)));
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("remove", "Remove");
+        dialog.add_response("cancel", tr("Cancel"));
+        dialog.add_response("remove", tr("Remove"));
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         dialog.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
@@ -189,7 +193,7 @@ impl AppModel {
             ),
             Ok(_) => {
                 self.pane_mut(pane).error =
-                    Some("Leave the archive before deleting the archive itself.".into())
+                    Some(tr("Leave the archive before deleting the archive itself.").into())
             }
             Err(error) => self.pane_mut(pane).error = Some(error),
         }
@@ -203,7 +207,7 @@ impl AppModel {
     ) {
         if self.history_busy {
             self.pane_mut(pane).error =
-                Some("Wait for undo or redo to finish before changing files".into());
+                Some(tr("Wait for undo or redo to finish before changing files").into());
             return;
         }
         if let Err(reason) = &request.mount.editable {
@@ -212,7 +216,7 @@ impl AppModel {
         }
         if self.operations.values().any(|operation| operation.is_active()
             && matches!(&operation.retry, OperationRetry::UpdateArchive { request: active, .. } if active.mount.source == request.mount.source)) {
-            self.pane_mut(pane).error = Some("This archive is being updated. Wait for the operation to finish.".into());
+            self.pane_mut(pane).error = Some(tr("This archive is being updated. Wait for the operation to finish.").into());
             return;
         }
         let id = JobId::next();
@@ -281,11 +285,11 @@ impl AppModel {
                                         conflict: Box::new(conflict),
                                     },
                                 })
-                                .map_err(|_| "The archive operation was closed".to_owned())?;
+                                .map_err(|_| tr("The archive operation was closed").to_owned())?;
                             loop {
                                 control
                                     .checkpoint()
-                                    .map_err(|_| "Archive update cancelled".to_owned())?;
+                                    .map_err(|_| tr("Archive update cancelled").to_owned())?;
                                 match responses.recv_timeout(Duration::from_millis(100)) {
                                     Ok(JobBridgeCommand::Resolve {
                                         conflict_id: expected,
@@ -306,7 +310,9 @@ impl AppModel {
                                         break Ok(policy);
                                     }
                                     Ok(_) | Err(std::sync::mpsc::RecvTimeoutError::Timeout) => (),
-                                    Err(_) => break Err("The archive operation was closed".into()),
+                                    Err(_) => {
+                                        break Err(tr("The archive operation was closed").into());
+                                    }
                                 }
                             }
                         },
@@ -328,7 +334,9 @@ impl AppModel {
                         .map_err(|e| e.message)?;
                     result
                 }))
-                .unwrap_or_else(|_| Err("The archive update worker stopped unexpectedly".into()));
+                .unwrap_or_else(|_| {
+                    Err(tr("The archive update worker stopped unexpectedly").into())
+                });
                 let _ = input.send(AppMsg::ArchiveUpdateReady {
                     id,
                     pane,
@@ -341,7 +349,7 @@ impl AppModel {
                 id,
                 pane,
                 failure_source,
-                Err(format!("Could not start archive update: {error}")),
+                Err(tr!("Could not start archive update: {error}", error)),
                 sender,
             ),
         }
@@ -367,15 +375,24 @@ impl AppModel {
             Ok(backup) => {
                 operation.state = JobState::Done;
                 if let Some(change) = backup {
-                    self.push_operation_log(format!(
-                        "Updated {source}. Recovery copy: {}",
-                        change.backup
-                    ));
-                    self.record_history(HistoryEntry::Archive { change });
-                    notifications::success("Archive updated");
+                    self.push_operation_log(
+                        OperationLogTopic::Archive,
+                        OperationLogStatus::Success,
+                        tr!(
+                            "Updated {source}. Recovery copy: {backup}",
+                            source,
+                            backup = change.backup
+                        ),
+                    );
+                    self.record_job_history(id, HistoryEntry::Archive { change });
+                    notifications::success(tr("Archive updated"));
                     true
                 } else {
-                    self.push_operation_log(format!("Archive unchanged: {source}"));
+                    self.push_operation_log(
+                        OperationLogTopic::Archive,
+                        OperationLogStatus::Info,
+                        tr!("Archive unchanged: {source}", source),
+                    );
                     false
                 }
             }
@@ -387,7 +404,11 @@ impl AppModel {
                 };
                 operation.error = Some(error.clone());
                 notifications::error(&error);
-                self.push_operation_log(format!("Archive update: {error}"));
+                self.push_operation_log(
+                    OperationLogTopic::Archive,
+                    OperationLogStatus::Error,
+                    tr!("Archive update: {error}", error),
+                );
                 // Refresh even after an error: publication may have succeeded before a
                 // durability error, or another application may have replaced the source.
                 true

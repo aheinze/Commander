@@ -1,4 +1,5 @@
 //! Bounded line alignment with a linear fallback for very large differences.
+use dualpane_core::tr;
 use dualpane_core::{CancelToken, EntryKind, VPath};
 use dualpane_vfs::Vfs;
 use std::io::Read;
@@ -27,10 +28,10 @@ pub fn load(
     let read = |path: &VPath| -> Result<Vec<u8>, String> {
         cancel
             .check()
-            .map_err(|_| "Comparison cancelled".to_owned())?;
+            .map_err(|_| tr("Comparison cancelled").to_owned())?;
         let before = vfs.stat(path, false).map_err(|e| e.to_string())?;
         if before.kind != EntryKind::File || before.size > MAX_BYTES {
-            return Err(format!("Choose regular files up to 8 MiB: {path}"));
+            return Err(tr!("Choose regular files up to 8 MiB: {path}", path));
         }
         let mut data = Vec::new();
         vfs.open_read(path)
@@ -39,15 +40,16 @@ pub fn load(
             .read_to_end(&mut data)
             .map_err(|e| e.to_string())?;
         if data.len() as u64 > MAX_BYTES {
-            return Err(format!("File exceeds 8 MiB: {path}"));
+            return Err(tr!("File exceeds 8 MiB: {path}", path));
         }
         let after = vfs.stat(path, false).map_err(|e| e.to_string())?;
         if before.identity != after.identity
             || before.size != after.size
             || before.modified != after.modified
         {
-            return Err(format!(
-                "File changed while reading: {path}. Compare again."
+            return Err(tr!(
+                "File changed while reading: {path}. Compare again.",
+                path
             ));
         }
         Ok(data)
@@ -81,10 +83,10 @@ pub fn load(
     let left = lines(&a);
     let right = lines(&b);
     if left.len().max(right.len()) > 100_000 {
-        return Err(
-            "Comparison exceeds 100,000 rows. Use an external comparison tool for this file."
-                .into(),
-        );
+        return Err(tr(
+            "Comparison exceeds 100,000 rows. Use an external comparison tool for this file.",
+        )
+        .into());
     }
     let rows = align(
         &left,
@@ -141,7 +143,7 @@ pub fn align(
         for i in (0..n).rev() {
             cancel
                 .check()
-                .map_err(|_| "Comparison cancelled".to_owned())?;
+                .map_err(|_| tr("Comparison cancelled").to_owned())?;
             for j in (0..m).rev() {
                 lengths[i * (m + 1) + j] = if a[prefix + i] == b[prefix + j] {
                     1 + lengths[(i + 1) * (m + 1) + j + 1]
@@ -197,7 +199,7 @@ pub fn align(
     }
     cancel
         .check()
-        .map_err(|_| "Comparison cancelled".to_owned())?;
+        .map_err(|_| tr("Comparison cancelled").to_owned())?;
     Ok(rows)
 }
 #[cfg(test)]

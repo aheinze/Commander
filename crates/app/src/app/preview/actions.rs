@@ -129,7 +129,7 @@ impl AppModel {
                     display
                         .clipboard()
                         .set_text(&self.archive_mounts.display(&path).to_string());
-                    notifications::success("Path copied");
+                    notifications::success(tr("Path copied"));
                 }
             }
             Action::Properties => {
@@ -153,8 +153,8 @@ impl AppModel {
                 }
             }
             Action::Permissions => {
-                if let Some(mode) = preview.and_then(|p| p.metadata.mode) {
-                    show_permissions_dialog(path, mode, sender);
+                if preview.is_some_and(|p| p.metadata.mode.is_some()) {
+                    self.inspect_permissions(pane, path, sender);
                 }
             }
             Action::Edit => {
@@ -183,7 +183,7 @@ fn properties(model: &AppModel, preview: &Preview) {
         return;
     };
     let path = model.archive_mounts.display(&preview.path);
-    let dialog = AlertSheet::new(Some("Properties"), None);
+    let dialog = AlertSheet::new(Some(tr("Properties")), None);
     let details = gtk::Box::new(gtk::Orientation::Vertical, 0);
     details.add_css_class("preview-properties");
     let full = gtk::Label::new(Some(&path.to_string()));
@@ -201,33 +201,33 @@ fn properties(model: &AppModel, preview: &Preview) {
         value.set_selectable(true);
         details.append(&row);
     };
-    add("Kind", preview_type_label(preview));
-    add("Size", item_size(model, preview));
+    add(tr("Kind"), preview_type_label(preview));
+    add(tr("Size"), item_size(model, preview));
     let metadata = &preview.metadata;
     if metadata.kind == EntryKind::File {
-        add("Bytes", metadata.size.to_string());
+        add(tr("Bytes"), metadata.size.to_string());
     }
     for (title, time) in [
-        ("Modified", metadata.modified),
-        ("Created", metadata.created),
-        ("Accessed", metadata.accessed),
+        (tr("Modified"), metadata.modified),
+        (tr("Created"), metadata.created),
+        (tr("Accessed"), metadata.accessed),
     ] {
         if let Some(time) = time {
-            add(title, format_timestamp(time.seconds));
+            add(title, format_moment(time.seconds));
         }
     }
     if let Some(mode) = metadata.mode {
-        add("Permissions", format_mode(mode));
+        add(tr("Permissions"), format_mode(mode));
     }
     if let Some(owner) = metadata.owner {
-        add("Owner ID", owner.to_string());
+        add(tr("Owner ID"), owner.to_string());
     }
     if let Some(group) = metadata.group {
-        add("Group ID", group.to_string());
+        add(tr("Group ID"), group.to_string());
     }
     dialog.set_extra_child(Some(&details));
-    dialog.add_response("copy", "Copy Path");
-    dialog.add_response("close", "Close");
+    dialog.add_response("copy", tr("Copy Path"));
+    dialog.add_response("close", tr("Close"));
     dialog.set_close_response("close");
     dialog.set_default_response(Some("close"));
     dialog.connect_response(Some("copy"), move |_, _| {
@@ -265,18 +265,22 @@ impl Toolbar {
         let generation = Rc::new(Cell::new(0));
         let mut buttons = Vec::new();
         for (icon, label, action) in [
-            ("commander-copy-symbolic", "Copy path", Action::CopyPath),
+            ("commander-copy-symbolic", tr("Copy path"), Action::CopyPath),
             (
                 "commander-app-window-symbolic",
-                "Open with…",
+                tr("Open with…"),
                 Action::OpenWith,
             ),
             (
                 "commander-file-pen-line-symbolic",
-                "Quick Edit",
+                tr("Quick Edit"),
                 Action::Edit,
             ),
-            ("commander-info-symbolic", "Properties", Action::Properties),
+            (
+                "commander-info-symbolic",
+                tr("Properties"),
+                Action::Properties,
+            ),
         ] {
             let button = icon_button(icon, label);
             button.add_css_class("flat");

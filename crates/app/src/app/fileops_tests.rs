@@ -630,6 +630,16 @@ fn recovery_restores_only_missing_originals() {
     assert_eq!(fs::read(destination.join("file")).unwrap(), b"old");
 }
 
+fn mode_change(path: VPath, mode: u32, recursive: bool) -> PermissionChange {
+    PermissionChange {
+        path,
+        mode: Some(mode),
+        owner: None,
+        group: None,
+        recursive,
+    }
+}
+
 #[test]
 fn recursive_permissions_skip_links_and_finish_children_before_directories() {
     use std::os::unix::fs::{PermissionsExt, symlink};
@@ -645,7 +655,11 @@ fn recursive_permissions_skip_links_and_finish_children_before_directories() {
     symlink(fixture.path(), child.join("directory-link")).unwrap();
     symlink(fixture.path().join("missing"), child.join("broken-link")).unwrap();
 
-    let result = set_mode_tree(&LocalFs, path(&root), 0o400, true, &CancelToken::new());
+    let result = change_permissions(
+        &LocalFs,
+        &mode_change(path(&root), 0o400, true),
+        &CancelToken::new(),
+    );
     let root_mode = fs::metadata(&root).unwrap().permissions().mode() & 0o777;
     // Always restore directory access before assertions / fixture cleanup.
     fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
@@ -667,11 +681,9 @@ fn recursive_permissions_skip_links_and_finish_children_before_directories() {
         0o600
     );
     assert!(
-        set_mode_tree(
+        change_permissions(
             &LocalFs,
-            path(child.join("link")),
-            0o777,
-            false,
+            &mode_change(path(child.join("link")), 0o777, false),
             &CancelToken::new()
         )
         .is_err()

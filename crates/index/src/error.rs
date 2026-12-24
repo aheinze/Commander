@@ -23,8 +23,13 @@ pub enum IndexError {
     },
     #[error("worker thread panicked")]
     WorkerPanicked,
-    #[error(
-        "Folder {path} stopped responding. Refresh to try again, or reconnect if it is a remote folder."
-    )]
+    #[error("{}", stalled(.path))]
     ListingTimeout { path: VPath },
+}
+
+fn stalled(path: &impl std::fmt::Display) -> String {
+    dualpane_core::tr!(
+        "Folder {path} stopped responding. Refresh to try again, or reconnect if it is a remote folder.",
+        path
+    )
 }

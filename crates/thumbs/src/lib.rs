@@ -23,6 +23,7 @@ pub fn highlight_text(
     }
 }
 
+use dualpane_core::tr;
 use std::ffi::OsStr;
 use std::io::{BufReader, Read};
 use std::path::PathBuf;
@@ -62,6 +63,18 @@ impl ThumbnailFingerprint {
             size: metadata.size,
             modified: metadata.modified,
         }
+    }
+
+    /// Returns whether both describe the same file contents. Folder listings of
+    /// network locations have no identity to compare.
+    #[must_use]
+    pub fn matches(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.modified == other.modified
+            && self
+                .identity
+                .zip(other.identity)
+                .is_none_or(|(left, right)| left == right)
     }
 }
 
@@ -361,15 +374,15 @@ pub enum PreviewError {
     Cancelled,
     #[error(transparent)]
     Vfs(#[from] VfsError),
-    #[error("could not decode image: {0}")]
+    #[error("{what}: {0}", what = tr("Could not decode image"))]
     Image(#[from] image::ImageError),
-    #[error("could not read preview: {0}")]
+    #[error("{what}: {0}", what = tr("Could not read preview"))]
     Io(#[from] std::io::Error),
-    #[error("could not render PDF: {0}")]
+    #[error("{what}: {0}", what = tr("Could not render PDF"))]
     Pdf(String),
-    #[error("could not render SVG: {0}")]
+    #[error("{what}: {0}", what = tr("Could not render SVG"))]
     Svg(String),
-    #[error("could not preview spreadsheet: {0}")]
+    #[error("{what}: {0}", what = tr("Could not preview spreadsheet"))]
     Table(String),
 }
 
@@ -467,9 +480,9 @@ fn load_media(
         extension.as_str(),
         "mp3" | "m4a" | "flac" | "ogg" | "opus" | "wav"
     ) {
-        "Audio"
+        dualpane_core::mark("Audio")
     } else {
-        "Video"
+        dualpane_core::mark("Video")
     };
     Ok(PreviewPayload::Media { source, kind })
 }

@@ -200,6 +200,7 @@ impl AppModel {
         let shortcuts_changed = self.keymap.overrides() != settings.overrides;
         self.appearance = settings.appearance;
         self.color_theme = settings.color_theme;
+        self.language = settings.language;
         self.parallel_transfers = settings.parallel_transfers;
         self.workflow = settings.workflow;
         self.keymap

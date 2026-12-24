@@ -1,5 +1,6 @@
 //! Bounded recursive search. Recoverable filesystem errors retain useful results.
 
+use dualpane_core::{tr, tr_n};
 use std::collections::BTreeMap;
 use std::io::Read;
 
@@ -132,17 +133,19 @@ impl SearchResults {
 
     pub fn summary(&self) -> String {
         let mut summary = match self.hits.len() {
-            0 => "No matching files".to_owned(),
-            1 => "1 result".to_owned(),
-            count => format!("{count} results"),
+            0 => tr("No matching files").to_owned(),
+            count => tr_n!(count, "{count} result", "{count} results"),
         };
         if self.limit_reached {
-            summary.push_str(" · Result limit reached; narrow your search");
+            summary.push_str(tr(" · Result limit reached; narrow your search"));
         }
         match self.skipped_entries {
             0 => {}
-            1 => summary.push_str(" · 1 item could not be searched"),
-            count => summary.push_str(&format!(" · {count} items could not be searched")),
+            count => summary.push_str(&tr_n!(
+                count,
+                " · {count} item could not be searched",
+                " · {count} items could not be searched"
+            )),
         }
         summary
     }
@@ -191,20 +194,20 @@ fn wildcard_matcher(query: &str, case_sensitive: bool) -> Result<Regex, String> 
 impl SearchOptions {
     pub fn pattern(&self) -> Result<Regex, String> {
         if self.wildcards && (self.regex || self.search_content) {
-            return Err("Wildcards apply to file and folder names only".to_owned());
+            return Err(tr("Wildcards apply to file and folder names only").to_owned());
         }
         if self.query.trim().is_empty() && self.tag.is_none() {
-            return Err("Enter a name, path, or content query".to_owned());
+            return Err(tr("Enter a name, path, or content query").to_owned());
         }
         if self
             .min_size
             .zip(self.max_size)
             .is_some_and(|(min, max)| min > max)
         {
-            return Err("Minimum size must not exceed maximum size".to_owned());
+            return Err(tr("Minimum size must not exceed maximum size").to_owned());
         }
         if self.search_content && !(1..=MAX_CONTENT_BYTES).contains(&self.max_content_bytes) {
-            return Err("Content scan limit must be between 1 byte and 64 MiB".to_owned());
+            return Err(tr("Content scan limit must be between 1 byte and 64 MiB").to_owned());
         }
         if self.wildcards {
             wildcard_matcher(&self.query, self.case_sensitive)
@@ -217,7 +220,7 @@ impl SearchOptions {
             regex::RegexBuilder::new(&pattern)
                 .case_insensitive(!self.case_sensitive)
                 .build()
-                .map_err(|error| format!("Invalid regular expression: {error}"))
+                .map_err(|error| tr!("Invalid regular expression: {error}", error))
         }
     }
 }
@@ -254,7 +257,11 @@ pub fn stream_search(
             Err(error) => {
                 check_cancelled(cancel)?;
                 if directory == *root {
-                    return Err(format!("Could not search {directory}: {error}"));
+                    return Err(tr!(
+                        "Could not search {directory}: {error}",
+                        directory,
+                        error
+                    ));
                 }
                 results.skip(error);
                 continue;
@@ -357,7 +364,7 @@ pub fn stream_search(
                     Ok(found) => found,
                     Err(error) => {
                         check_cancelled(cancel)?;
-                        results.skip(format!("Could not read {path}: {error}"));
+                        results.skip(tr!("Could not read {path}: {error}", path, error));
                         None
                     }
                 }
@@ -420,7 +427,9 @@ pub fn search_tagged_files(
 }
 
 fn check_cancelled(cancel: &CancelToken) -> Result<(), String> {
-    cancel.check().map_err(|_| "Search cancelled".to_owned())
+    cancel
+        .check()
+        .map_err(|_| tr("Search cancelled").to_owned())
 }
 
 // Use ripgrep's streaming engine directly on the VFS reader, including
@@ -514,7 +523,7 @@ struct CheckedReader<'a, R> {
 impl<R: Read> Read for CheckedReader<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.cancel.is_cancelled() {
-            return Err(std::io::Error::other("Search cancelled"));
+            return Err(std::io::Error::other(tr("Search cancelled")));
         }
         let len = buf.len().min(READ_BUFFER_SIZE);
         self.inner.read(&mut buf[..len])

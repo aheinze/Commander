@@ -32,12 +32,12 @@ impl TableView {
         root.add_css_class("table-preview");
         let sheet_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         sheet_bar.add_css_class("table-preview-toolbar");
-        let label = gtk::Label::new(Some("Sheet"));
+        let label = gtk::Label::new(Some(tr("Sheet")));
         let sheets = gtk::DropDown::from_strings(&[]);
         sheets.set_hexpand(true);
         sheets.set_enable_search(true);
-        sheets.set_tooltip_text(Some("Choose worksheet"));
-        sheets.update_property(&[gtk::accessible::Property::Label("Worksheet")]);
+        sheets.set_tooltip_text(Some(tr("Choose worksheet")));
+        sheets.update_property(&[gtk::accessible::Property::Label(tr("Worksheet"))]);
         sheet_bar.append(&label);
         sheet_bar.append(&sheets);
         root.append(&sheet_bar);
@@ -45,7 +45,7 @@ impl TableView {
         table.set_show_row_separators(true);
         table.set_show_column_separators(true);
         table.add_css_class("data-table");
-        table.update_property(&[gtk::accessible::Property::Label("Spreadsheet preview")]);
+        table.update_property(&[gtk::accessible::Property::Label(tr("Spreadsheet preview"))]);
         let scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Automatic)
@@ -127,10 +127,10 @@ impl View {
             return;
         };
         let Some(sheet) = document.sheets.get(self.sheets.selected() as usize) else {
-            self.empty.set_label("This workbook has no worksheets.");
+            self.empty.set_label(tr("This workbook has no worksheets."));
             self.empty.set_visible(true);
             self.scroll.set_visible(false);
-            self.status.set_label("Read-only preview");
+            self.status.set_label(tr("Read-only preview"));
             return;
         };
         let is_empty = sheet.rows.is_empty() || sheet.error.is_some();
@@ -142,16 +142,20 @@ impl View {
         self.empty.set_label(if sheet.error.is_some() {
             ""
         } else if sheet.truncated {
-            "No cells within the preview limits. Open the file to see more."
+            tr("No cells within the preview limits. Open the file to see more.")
         } else {
-            "This sheet is empty."
+            tr("This sheet is empty.")
         });
-        let status = format!("{} rows · {} columns", sheet.rows.len(), sheet.columns);
+        let status = tr!(
+            "{count} rows · {columns} columns",
+            count = sheet.rows.len(),
+            columns = sheet.columns
+        );
         if sheet.truncated {
-            notifications::info("Preview limited. Open the file to see all data.");
+            notifications::info(tr("Preview limited. Open the file to see all data."));
         }
         if document.truncated {
-            notifications::info("Only the first 20 sheets are shown in the preview.");
+            notifications::info(tr("Only the first 20 sheets are shown in the preview."));
         }
         self.status.set_label(&status);
         if is_empty {

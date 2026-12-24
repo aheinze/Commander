@@ -1,6 +1,12 @@
 //! Native directory notifications, bounded batching, and background snapshot updates.
+//!
+//! Network folders have no notifications and are listed again every few seconds.
+//! Almost always nothing changed, so a worker compares each refreshed folder with
+//! the rows on screen, and only rows that really differ may disturb the view.
 
 use super::*;
+use crate::features::list_tree::{ExpandedNode, load_tree_children};
+use dualpane_core::{Entry, Metadata};
 use dualpane_index::{
     WatchApplyResult, WatchBatch, WatchChange, WatchChangeKind, apply_watch_batch,
 };
@@ -173,6 +179,8 @@ pub(super) struct LiveUpdates {
     inflight: [Option<(u64, Stamp, CancelToken)>; 2],
     serial: u64,
     preview_dirty: Option<VPath>,
+    /// What a preview that failed to load was last seen as.
+    preview_seen: Option<(VPath, Option<Metadata>)>,
 }
 
 impl LiveUpdates {
@@ -184,11 +192,35 @@ impl LiveUpdates {
     }
 }
 
+/// How a refreshed folder differs from the rows its view shows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Change {
+    None,
+    /// The same rows in the same order, some with a new size or date.
+    Details,
+    Rows,
+}
+
+/// Fresh children of folders expanded in place. `None` collapses a folder that
+/// can no longer be read.
+type ExpandedChildren = Vec<(VPath, Option<Vec<ExpandedNode>>)>;
+
 #[derive(Debug)]
 struct UpdatedDirectory {
     base: Arc<Listing>,
     visible: Arc<Listing>,
+    change: Change,
+    /// Positions by selection key, only when the rows changed.
     rows: HashMap<SelectionKey, u32>,
+    children: ExpandedChildren,
+}
+
+/// A previewed item in a refreshed folder, and whether it needs to load again.
+#[derive(Debug)]
+struct PreviewCheck {
+    path: VPath,
+    metadata: Option<Metadata>,
+    changed: bool,
 }
 
 #[derive(Debug)]
@@ -198,6 +230,167 @@ pub(crate) struct LiveResult {
     stamp: Stamp,
     batches: BTreeMap<VPath, WatchBatch>,
     directories: Vec<(VPath, Result<UpdatedDirectory, IndexError>)>,
+    preview: Option<PreviewCheck>,
+}
+
+/// One folder to bring up to date, as its view showed it when the work started.
+struct Refresh {
+    path: VPath,
+    batch: WatchBatch,
+    base: Option<Arc<Listing>>,
+    visible: Option<Arc<Listing>>,
+    sort: SortSpec,
+    query: String,
+    hidden: bool,
+    /// Whether the view shows sizes and dates.
+    details: bool,
+    expanded: Vec<VPath>,
+}
+
+impl Refresh {
+    fn run(
+        &self,
+        vfs: &Arc<dyn Vfs>,
+        cancel: &CancelToken,
+    ) -> Result<UpdatedDirectory, IndexError> {
+        let old = self
+            .base
+            .as_ref()
+            .filter(|base| base.is_complete() && base.sort() == self.sort)
+            .map(|base| match &self.visible {
+                Some(view) => base.with_cached_metadata_from(view),
+                None => Arc::clone(base),
+            });
+        let relist = |old: &Arc<Listing>| {
+            ListingTask::spawn_refresh(Arc::clone(vfs), Arc::clone(old), self.details)?
+                .wait_complete_cancellable(cancel)
+        };
+        let base = match &old {
+            Some(old) if self.batch.rescan_required => relist(old)?,
+            Some(old) => match apply_watch_batch(vfs.as_ref(), old, &self.batch, cancel)? {
+                WatchApplyResult::Updated(updated) => updated,
+                WatchApplyResult::RescanRequired => relist(old)?,
+            },
+            None => {
+                model_miller::load_column(Arc::clone(vfs), self.path.clone(), self.sort, cancel)?
+            }
+        };
+        let kept = old
+            .as_ref()
+            .filter(|old| base.shares_rows_with(old))
+            .zip(self.visible.as_ref())
+            .and_then(|(old, view)| {
+                if Arc::ptr_eq(&base, old) {
+                    Some((Change::None, Arc::clone(view)))
+                } else {
+                    Some((Change::Details, base.with_view_order_from(view)?))
+                }
+            });
+        let (change, visible) = match kept {
+            Some(kept) => kept,
+            None => (
+                Change::Rows,
+                model_miller::visible_column(&base, &self.query, self.hidden, cancel)?,
+            ),
+        };
+        let mut rows = HashMap::new();
+        if change == Change::Rows {
+            for (row, entry) in visible.rows().enumerate() {
+                cancel.check().map_err(|_| IndexError::Cancelled)?;
+                rows.entry(SelectionKey::for_entry(visible.parent(), entry))
+                    .or_insert(row as u32);
+            }
+        }
+        Ok(UpdatedDirectory {
+            base,
+            visible,
+            change,
+            rows,
+            children: self.children(vfs, cancel)?,
+        })
+    }
+
+    /// Reads the folders expanded in place again. They have no watch of their own.
+    fn children(
+        &self,
+        vfs: &Arc<dyn Vfs>,
+        cancel: &CancelToken,
+    ) -> Result<ExpandedChildren, IndexError> {
+        let mut children = Vec::new();
+        for folder in &self.expanded {
+            let affected = self.batch.rescan_required
+                || self
+                    .batch
+                    .changes
+                    .iter()
+                    .any(|change| folder.as_path().starts_with(change.path.as_path()));
+            if !affected {
+                continue;
+            }
+            match load_tree_children(vfs, folder, self.hidden, self.sort, cancel) {
+                Ok(nodes) => children.push((folder.clone(), Some(nodes))),
+                Err(IndexError::Cancelled) => return Err(IndexError::Cancelled),
+                // It may answer again; its last rows stay.
+                Err(IndexError::ListingTimeout { .. }) => {}
+                Err(error) => {
+                    tracing::debug!(path = %folder, %error, "expanded folder unavailable");
+                    children.push((folder.clone(), None));
+                }
+            }
+        }
+        Ok(children)
+    }
+}
+
+/// Finds out whether a previewed item changed, from the refreshed folders where
+/// they hold its details. `known` is what the preview was loaded from.
+fn check_preview(
+    vfs: &dyn Vfs,
+    path: VPath,
+    known: Option<Option<Metadata>>,
+    directories: &[(VPath, Result<UpdatedDirectory, IndexError>)],
+) -> Option<PreviewCheck> {
+    // Asking a folder that just failed to answer would block this worker.
+    if directories.iter().any(|(_, update)| update.is_err()) {
+        return None;
+    }
+    let listed = directories
+        .iter()
+        .filter_map(|(_, update)| update.as_ref().ok())
+        .find_map(|update| {
+            update
+                .children
+                .iter()
+                .filter_map(|(_, nodes)| nodes.as_ref())
+                .flatten()
+                .find(|node| node.path == path)
+                .map(|node| node.metadata.clone())
+                .or_else(|| {
+                    (path.parent().as_ref() == Some(update.base.parent())).then(|| {
+                        (0..update.base.source_len() as u32)
+                            .find(|&index| {
+                                update.base.entry(index).map(Entry::name) == path.file_name()
+                            })
+                            .and_then(|index| update.base.metadata(index).cloned())
+                    })
+                })
+        })
+        .flatten();
+    let differs = |metadata: &Option<Metadata>| match (&known, metadata) {
+        (Some(Some(known)), Some(metadata)) => !known.same_details(metadata),
+        (Some(None), None) => false,
+        _ => true,
+    };
+    // The preview was loaded from a direct lookup, so only another one decides.
+    let metadata = listed
+        .filter(|listed| !differs(&Some(listed.clone())))
+        .or_else(|| vfs.stat(&path, false).ok());
+    let changed = differs(&metadata);
+    Some(PreviewCheck {
+        path,
+        metadata,
+        changed,
+    })
 }
 
 fn directory_snapshot(
@@ -219,6 +412,30 @@ fn directory_snapshot(
         );
     }
     (None, None)
+}
+
+type DirectorySlot<'a> = (
+    &'a mut Option<Arc<Listing>>,
+    &'a mut Option<Arc<Listing>>,
+    &'a mut Option<String>,
+);
+
+/// The listings and error notice of a folder shown in this pane.
+fn directory_slot<'a>(state: &'a mut PaneState, path: &VPath) -> Option<DirectorySlot<'a>> {
+    if state.view_mode == PaneViewMode::Columns {
+        let column = state
+            .miller_columns
+            .iter_mut()
+            .find(|column| &column.path == path)?;
+        Some((
+            &mut column.base_listing,
+            &mut column.listing,
+            &mut column.error,
+        ))
+    } else {
+        let tab = &mut state.tabs[state.active_tab];
+        (&tab.path == path).then_some((&mut tab.base_listing, &mut tab.listing, &mut state.error))
+    }
 }
 
 impl AppModel {
@@ -304,7 +521,11 @@ impl AppModel {
                 Watch::new(path.clone(), watch_id, sender.input_sender()),
             );
         }
+        // A notification names what changed. A periodic check does not, and its
+        // worker compares the previewed item instead.
+        let polled = self.live_updates.watches[&path].monitor.is_none();
         if let Some(preview) = &self.preview_state.path
+            && !polled
             && (preview == &path
                 || (batch.rescan_required && preview.parent().as_ref() == Some(&path))
                 || batch.changes.iter().any(|change| &change.path == preview))
@@ -335,10 +556,6 @@ impl AppModel {
                 continue;
             }
             let version = stamp(state);
-            let sort = state.sort;
-            let hidden = state.show_hidden;
-            let query = state.filter_query.clone();
-            let current = state.current_directory().clone();
             // A folder whose last listing is still blocked in the kernel waits
             // until that I/O returns, keeping its changes; the others refresh now.
             let (blocked, ready): (BTreeMap<_, _>, BTreeMap<_, _>) =
@@ -353,10 +570,11 @@ impl AppModel {
                 .into_iter()
                 .map(|(path, pending)| (path, pending.batch()))
                 .collect::<BTreeMap<_, _>>();
-            let snapshots = batches
-                .keys()
-                .map(|path| (path.clone(), directory_snapshot(self.pane(pane), path)))
+            let refreshes = batches
+                .iter()
+                .map(|(path, batch)| self.directory_refresh(pane, path, batch))
                 .collect::<Vec<_>>();
+            let preview = self.preview_to_check(pane, &refreshes);
             let vfs = self.vfs.clone();
             let cancel = CancelToken::new();
             let worker_cancel = cancel.clone();
@@ -367,90 +585,23 @@ impl AppModel {
             let worker = thread::Builder::new()
                 .name("commander-live-update".to_owned())
                 .spawn(move || {
-                    let directories = snapshots
+                    let directories = refreshes
                         .into_iter()
-                        .map(|(path, (base, visible))| {
-                            let batch = &batches[&path];
-                            let result = (|| {
-                                let old = base.as_ref().map(|base| {
-                                    visible.as_ref().map_or_else(
-                                        || base.clone(),
-                                        |view| base.with_cached_metadata_from(view),
-                                    )
-                                });
-                                let updated = match old.as_ref().filter(|_| !batch.rescan_required)
-                                {
-                                    Some(base) => match apply_watch_batch(
-                                        vfs.as_ref(),
-                                        base,
-                                        batch,
-                                        &worker_cancel,
-                                    )? {
-                                        WatchApplyResult::Updated(updated) => updated,
-                                        WatchApplyResult::RescanRequired => {
-                                            model_miller::load_column(
-                                                vfs.clone(),
-                                                path.clone(),
-                                                sort,
-                                                &worker_cancel,
-                                            )?
-                                        }
-                                    },
-                                    None => model_miller::load_column(
-                                        vfs.clone(),
-                                        path.clone(),
-                                        sort,
-                                        &worker_cancel,
-                                    )?,
-                                };
-                                let shared = old
-                                    .as_ref()
-                                    .is_some_and(|old| updated.shares_rows_with(old));
-                                let filtered = if shared {
-                                    visible
-                                        .as_ref()
-                                        .and_then(|view| updated.with_view_order_from(view))
-                                } else {
-                                    None
-                                };
-                                let filtered = match filtered {
-                                    Some(filtered) => filtered,
-                                    None => model_miller::visible_column(
-                                        &updated,
-                                        if path == current { &query } else { "" },
-                                        hidden,
-                                        &worker_cancel,
-                                    )?,
-                                };
-                                let mut rows = HashMap::new();
-                                if !visible
-                                    .as_ref()
-                                    .is_some_and(|old| filtered.shares_rows_with(old))
-                                {
-                                    for (row, entry) in filtered.rows().enumerate() {
-                                        worker_cancel.check().map_err(|_| IndexError::Cancelled)?;
-                                        rows.entry(SelectionKey::for_entry(
-                                            filtered.parent(),
-                                            entry,
-                                        ))
-                                        .or_insert(row as u32);
-                                    }
-                                }
-                                Ok(UpdatedDirectory {
-                                    base: updated,
-                                    visible: filtered,
-                                    rows,
-                                })
-                            })();
-                            (path, result)
+                        .map(|refresh| {
+                            let result = refresh.run(&vfs, &worker_cancel);
+                            (refresh.path, result)
                         })
-                        .collect();
+                        .collect::<Vec<_>>();
+                    let preview = preview.and_then(|(path, known)| {
+                        check_preview(vfs.as_ref(), path, known, &directories)
+                    });
                     let _ = input.send(AppMsg::FilesystemUpdated(LiveResult {
                         pane,
                         id,
                         stamp: version,
                         batches,
                         directories,
+                        preview,
                     }));
                 });
             match worker {
@@ -466,10 +617,71 @@ impl AppModel {
                             .or_default()
                             .merge(batch);
                     }
-                    self.pane_mut(pane).error = Some(format!("Could not update folder: {error}"));
+                    self.pane_mut(pane).error =
+                        Some(tr!("Could not update folder: {error}", error));
                 }
             }
         }
+    }
+
+    fn directory_refresh(&self, pane: PaneId, path: &VPath, batch: &WatchBatch) -> Refresh {
+        let state = self.pane(pane);
+        let (base, visible) = directory_snapshot(state, path);
+        let root = state.view_mode != PaneViewMode::Columns;
+        Refresh {
+            path: path.clone(),
+            batch: batch.clone(),
+            base,
+            visible,
+            sort: state.sort,
+            query: if path == state.current_directory() {
+                state.filter_query.clone()
+            } else {
+                String::new()
+            },
+            hidden: state.show_hidden,
+            details: root,
+            expanded: if root && state.uses_tree_rows() {
+                state.tree_expansion.expanded().cloned().collect()
+            } else {
+                Vec::new()
+            },
+        }
+    }
+
+    /// The loaded preview of an item in one of these folders, with the metadata
+    /// it was loaded from.
+    fn preview_to_check(
+        &self,
+        pane: PaneId,
+        refreshes: &[Refresh],
+    ) -> Option<(VPath, Option<Option<Metadata>>)> {
+        let path = self.preview_state.path.as_ref()?;
+        if pane != self.active_pane || self.preview_state.loading {
+            return None;
+        }
+        let parent = path.parent();
+        refreshes
+            .iter()
+            .filter(|refresh| refresh.batch.rescan_required)
+            .any(|refresh| {
+                path == &refresh.path
+                    || parent.as_ref().is_some_and(|parent| {
+                        parent == &refresh.path || refresh.expanded.contains(parent)
+                    })
+            })
+            .then(|| {
+                let known = match &self.preview_state.content {
+                    Some(preview) => Some(Some(preview.metadata.clone())),
+                    None => self
+                        .live_updates
+                        .preview_seen
+                        .as_ref()
+                        .filter(|(seen, _)| seen == path)
+                        .map(|(_, metadata)| metadata.clone()),
+                };
+                (path.clone(), known)
+            })
     }
 
     pub(super) fn on_filesystem_updated(
@@ -498,7 +710,138 @@ impl AppModel {
             }
             return;
         }
+        let failed = if result
+            .directories
+            .iter()
+            .all(|(path, update)| keeps_rows(self.pane(pane), path, update))
+        {
+            self.apply_details(pane, result.directories, &result.batches, sender);
+            None
+        } else {
+            self.apply_rows(pane, result.directories, sender)
+        };
+        match failed {
+            // The folder vanished with its mount: remount and reopen it.
+            Some(path) if &path == self.pane(pane).current_directory() => {
+                self.reconnect_remote(pane, &path, sender);
+            }
+            Some(_) => {}
+            None => self.remote_reconnected[index] = None,
+        }
+        if pane == self.active_pane {
+            let current = self.preview_state.path.as_ref();
+            let dirty = self.live_updates.preview_dirty.take();
+            let mut reload = dirty.is_some() && dirty.as_ref() == current;
+            if let Some(check) = result.preview
+                && Some(&check.path) == current
+                && !self.preview_state.loading
+            {
+                reload |= check.changed;
+                self.live_updates.preview_seen = Some((check.path, check.metadata));
+            }
+            // A preview that failed is tried again once its file changes.
+            let failed = self.preview_state.error.is_some()
+                && self.preview_state.path
+                    == self.pane(pane).preview_item().map(|(path, _, _)| path);
+            if reload {
+                self.preview_state.clear();
+            }
+            if reload || !failed {
+                self.start_preview(sender);
+            }
+        }
+    }
+
+    /// Applies refreshed folders whose rows stay as they are. The cursor,
+    /// selection, scroll position and running work all remain valid.
+    fn apply_details(
+        &mut self,
+        pane: PaneId,
+        directories: Vec<(VPath, Result<UpdatedDirectory, IndexError>)>,
+        batches: &BTreeMap<VPath, WatchBatch>,
+        sender: &ComponentSender<Self>,
+    ) {
         let state = self.pane_mut(pane);
+        let mut changed = Vec::new();
+        let mut children = Vec::new();
+        for (path, update) in directories {
+            let Some((base, visible, notice)) = directory_slot(state, &path) else {
+                continue;
+            };
+            let stalled = IndexError::ListingTimeout { path: path.clone() }.to_string();
+            let update = match update {
+                Ok(update) => update,
+                Err(_) => {
+                    // The server may answer again, and the notice explains the
+                    // stale view until then.
+                    *notice = Some(stalled);
+                    continue;
+                }
+            };
+            if notice.as_ref() == Some(&stalled) {
+                *notice = None;
+            }
+            children = update.children;
+            if update.change == Change::None {
+                continue;
+            }
+            let notified = !batches[&path].rescan_required;
+            let mut resize = notified;
+            *base = Some(update.base);
+            if let Some(shown) = visible {
+                let keys: Vec<_> = update
+                    .visible
+                    .changed_since(shown)
+                    .map(|entry| SelectionKey::for_entry(shown.parent(), entry))
+                    .collect();
+                // Rows may have received their details while the worker ran.
+                *shown = update.visible.with_missing_metadata_from(shown);
+                resize |= keys.iter().any(|key| state.selection.contains(key));
+            }
+            if resize {
+                state.selection_size_stamp = None;
+            }
+            changed.push(path);
+        }
+        if state.view_mode == PaneViewMode::Columns
+            && let Some(root) = state.miller_columns.first()
+        {
+            let (base, visible) = (root.base_listing.clone(), root.listing.clone());
+            state.active_mut().base_listing = base;
+            state.active_mut().listing = visible;
+        }
+        if !changed.is_empty() {
+            state.metadata_revision = state.metadata_revision.wrapping_add(1);
+        }
+        if !children.is_empty() {
+            let position = ViewPosition::of(state);
+            if refresh_children(state, children) {
+                position.restore(state, None);
+                state.clamp_cursor_and_prune_selection();
+                state.selection_size_stamp = None;
+                state.scroll_restore_epoch = state.scroll_restore_epoch.wrapping_add(1);
+                state.scroll_hold = true;
+            }
+        }
+        for path in &changed {
+            self.invalidate_inline_folder_sizes(Some(path));
+        }
+        if !changed.is_empty() {
+            self.schedule_inline_folder_sizes(pane, sender);
+        }
+    }
+
+    /// Applies refreshed folders of which at least one has different rows, and
+    /// returns a folder that could not be read.
+    fn apply_rows(
+        &mut self,
+        pane: PaneId,
+        directories: Vec<(VPath, Result<UpdatedDirectory, IndexError>)>,
+        sender: &ComponentSender<Self>,
+    ) -> Option<VPath> {
+        let state = self.pane_mut(pane);
+        let position = ViewPosition::of(state);
+        let mut positions = HashMap::new();
         state.cancel_work();
         state.thumbnail_cancel = CancelToken::new();
         state.generation = state.generation.wrapping_add(1);
@@ -506,7 +849,7 @@ impl AppModel {
         state.miller_generation = state.miller_generation.wrapping_add(1);
         let mut updated_paths = HashSet::new();
         let mut failed = None;
-        for (path, update) in result.directories {
+        for (path, update) in directories {
             updated_paths.insert(path.clone());
             // A stalled folder keeps its last rows and selection: the server may
             // answer again, and the timeout notice explains the stale view.
@@ -543,22 +886,26 @@ impl AppModel {
             } else if state.active().path == path {
                 match update {
                     Ok(update) => {
-                        state.clear_tree_expansion();
-                        state.cursor_row = retained_cursor(
-                            state.active().listing.as_deref(),
-                            Some(state.cursor_row),
-                            &update,
-                        )
-                        .unwrap_or(0);
-                        let unchanged = state
-                            .active()
-                            .listing
-                            .as_deref()
-                            .is_some_and(|old| update.visible.shares_rows_with(old));
-                        retain_selection(&mut state.selection, &update.rows, unchanged);
+                        if !state.tree_expansion.is_empty() {
+                            let folders = update
+                                .base
+                                .rows()
+                                .filter(|entry| entry.kind().is_directory())
+                                .map(|entry| path.join_name(entry.name()))
+                                .collect();
+                            if state.tree_expansion.retain_children(&path, &folders) {
+                                state.tree_revision = state.tree_revision.wrapping_add(1);
+                            }
+                            refresh_children(state, update.children);
+                        }
+                        // Expanded children are not in `rows`; those selections
+                        // are checked against the displayed rows below.
+                        if !state.uses_tree_rows() {
+                            retain_selection(&mut state.selection, &update.rows, update.change);
+                        }
+                        positions = update.rows;
                         state.active_mut().base_listing = Some(update.base);
                         state.active_mut().listing = Some(update.visible);
-                        state.clamp_cursor_and_prune_selection();
                         state.error = None;
                         state.listing_error = None;
                     }
@@ -602,32 +949,33 @@ impl AppModel {
             }
             state.miller_revision = state.miller_revision.wrapping_add(1);
         }
-        state.range_anchor = None;
+        position.restore(state, Some(&positions));
+        if state.view_mode != PaneViewMode::Columns {
+            state.clamp_cursor_and_prune_selection();
+        }
         state.revision = state.revision.wrapping_add(1);
         state.selection_revision = state.selection_revision.wrapping_add(1);
         state.scroll_restore_epoch = state.scroll_restore_epoch.wrapping_add(1);
-        let current = state.current_directory().clone();
-        let _ = state;
+        state.scroll_hold = true;
         for updated in &updated_paths {
             self.invalidate_inline_folder_sizes(Some(updated));
         }
         self.schedule_inline_folder_sizes(pane, sender);
-        match failed {
-            // The folder vanished with its mount: remount and reopen it.
-            Some(path) if path == current => {
-                self.reconnect_remote(pane, &path, sender);
-            }
-            Some(_) => {}
-            None => self.remote_reconnected[index] = None,
-        }
-        if pane == self.active_pane {
-            if let Some(dirty) = self.live_updates.preview_dirty.take()
-                && Some(&dirty) == self.preview_state.path.as_ref()
-            {
-                self.preview_state.clear();
-            }
-            self.start_preview(sender);
-        }
+        failed
+    }
+}
+
+/// Whether applying this update leaves every row of the view in place. A stalled
+/// folder keeps its last rows and selection.
+fn keeps_rows(
+    state: &PaneState,
+    path: &VPath,
+    update: &Result<UpdatedDirectory, IndexError>,
+) -> bool {
+    match update {
+        Ok(update) => update.change != Change::Rows,
+        Err(IndexError::ListingTimeout { .. }) => directory_snapshot(state, path).1.is_some(),
+        Err(_) => false,
     }
 }
 
@@ -639,7 +987,7 @@ fn retained_cursor(
     if update.visible.is_empty() {
         return None;
     }
-    if old.is_some_and(|old| update.visible.shares_rows_with(old)) {
+    if update.change != Change::Rows {
         return row;
     }
     row.and_then(|row| old?.row(row as usize))
@@ -657,14 +1005,80 @@ fn retained_cursor(
         })
 }
 
-fn retain_selection(selection: &mut Selection, rows: &HashMap<SelectionKey, u32>, unchanged: bool) {
-    if !unchanged && !selection.is_empty() {
+fn retain_selection(selection: &mut Selection, rows: &HashMap<SelectionKey, u32>, change: Change) {
+    if change == Change::Rows && !selection.is_empty() {
         let retained = selection
             .iter()
             .filter(|key| rows.contains_key(*key))
             .cloned()
             .collect();
         selection.retain_available(&retained);
+    }
+}
+
+/// Applies fresh children of folders expanded in place. Returns whether the
+/// displayed rows or their details changed.
+fn refresh_children(state: &mut PaneState, children: ExpandedChildren) -> bool {
+    let mut changed = false;
+    for (path, nodes) in children {
+        changed |= match nodes {
+            Some(nodes) => state.tree_expansion.refresh(&path, nodes),
+            None => state.tree_expansion.collapse(&path),
+        };
+    }
+    if changed {
+        state.tree_revision = state.tree_revision.wrapping_add(1);
+    }
+    changed
+}
+
+/// The files under the cursor and at the start of a keyboard range, which stay
+/// with those files when rows move.
+struct ViewPosition {
+    cursor: Option<SelectionKey>,
+    anchor: Option<SelectionKey>,
+}
+
+impl ViewPosition {
+    fn of(state: &PaneState) -> Self {
+        let key = |row: u32| {
+            if state.view_mode == PaneViewMode::Columns {
+                let column = &state.miller_columns[state.active_miller_column()?];
+                let entry = column.listing.as_ref()?.row(row as usize)?;
+                Some(SelectionKey::for_entry(&column.path, entry))
+            } else {
+                state.display_row_info(row).map(|row| row.key)
+            }
+        };
+        Self {
+            cursor: key(state.cursor_row),
+            anchor: state.range_anchor.and_then(key),
+        }
+    }
+
+    /// `rows` are the known positions of a changed folder without expanded ones.
+    fn restore(&self, state: &mut PaneState, rows: Option<&HashMap<SelectionKey, u32>>) {
+        if state.view_mode == PaneViewMode::Columns {
+            // Each column keeps its own cursor.
+            state.range_anchor = self.anchor.as_ref().and_then(|key| {
+                let column = &state.miller_columns[state.active_miller_column()?];
+                let row = column
+                    .listing
+                    .as_ref()?
+                    .rows()
+                    .position(|entry| SelectionKey::for_entry(&column.path, entry) == *key)?;
+                u32::try_from(row).ok()
+            });
+            return;
+        }
+        let find = |key: &SelectionKey| match rows {
+            Some(rows) if !rows.is_empty() && !state.uses_tree_rows() => rows.get(key).copied(),
+            _ => state.find_display_row_by_key(key),
+        };
+        let cursor = self.cursor.as_ref().and_then(find);
+        let anchor = self.anchor.as_ref().and_then(find);
+        state.cursor_row = cursor.unwrap_or(state.cursor_row);
+        state.range_anchor = anchor;
     }
 }
 
@@ -817,6 +1231,7 @@ mod tests {
                     path.clone(),
                     Err(IndexError::ListingTimeout { path: path.clone() }),
                 )],
+                preview: None,
             }
         };
         app.emit(AppMsg::FilesystemUpdated(result));
@@ -841,6 +1256,303 @@ mod tests {
         // The next successful refresh clears the notice.
         std::fs::write(fixture.path().join("after.txt"), "after").unwrap();
         wait(|| has_file(&app, PaneId::Left, "after.txt") && !stalled(&app));
+        app.widget().close();
+    }
+
+    /// Lists a folder without notifications again, as its timer does.
+    fn poll_once(app: &relm4::Controller<AppModel>, path: &VPath) {
+        let (serial, watch_id) = {
+            let model = &mut app.state().get_mut().model;
+            let id = model.live_updates.watches[path].id;
+            if model.live_updates.watches[path].monitor.is_some() {
+                let polling = Watch::poll(path.clone(), id, app.sender());
+                model.live_updates.watches.insert(path.clone(), polling);
+            }
+            (model.live_updates.serial, id)
+        };
+        let batch = Pending {
+            rescan: true,
+            ..Pending::default()
+        }
+        .batch();
+        app.emit(AppMsg::FilesystemChanged {
+            path: path.clone(),
+            watch_id,
+            batch,
+        });
+        wait_until(|| {
+            let updates = &app.model().live_updates;
+            updates.serial != serial
+                && updates.inflight.iter().all(Option::is_none)
+                && updates.pending.iter().all(BTreeMap::is_empty)
+        });
+    }
+
+    /// Everything a refresh of an unchanged folder must leave alone.
+    fn view_state(app: &relm4::Controller<AppModel>) -> String {
+        let model = app.model();
+        let pane = model.pane(PaneId::Left);
+        let hydrated = pane.active().listing.as_ref().map_or(0, |listing| {
+            (0..listing.source_len() as u32)
+                .filter(|&index| listing.metadata(index).is_some())
+                .count()
+        });
+        format!(
+            "{:?}",
+            (
+                [
+                    pane.generation,
+                    pane.revision,
+                    pane.selection_revision,
+                    pane.tree_revision,
+                    pane.miller_revision,
+                    pane.scroll_restore_epoch,
+                    pane.selection_size.generation,
+                    model.preview_state.generation,
+                ],
+                pane.tree_expansion.expanded().collect::<Vec<_>>(),
+                pane.display_row_info(pane.cursor_row).map(|row| row.name),
+                pane.range_anchor,
+                pane.selection.len(),
+                hydrated,
+                model.preview_state.content.is_some(),
+            )
+        )
+    }
+
+    fn cursor_name(app: &relm4::Controller<AppModel>) -> OsString {
+        let model = app.model();
+        let pane = model.pane(PaneId::Left);
+        pane.display_row_info(pane.cursor_row).unwrap().name
+    }
+
+    fn settle(app: &relm4::Controller<AppModel>) {
+        // Longer than the 40 ms after which a saved scroll position returns.
+        let until = Instant::now() + Duration::from_millis(400);
+        wait_until(|| Instant::now() > until && !app.model().pane(PaneId::Left).metadata_inflight);
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK session; run in the native suite"]
+    fn gtk_polling_keeps_the_view_until_files_change() {
+        use crate::app::ux_tests::{descendant, launch};
+        let fixture = tempfile::tempdir().unwrap();
+        let root = VPath::from(fixture.path());
+        let file = |name: &str| fixture.path().join(name);
+        std::fs::create_dir_all(file("dir/sub")).unwrap();
+        std::fs::write(file("dir/child.txt"), "child").unwrap();
+        std::fs::write(file("dir/sub/leaf.txt"), "leaf").unwrap();
+        for index in 0..600 {
+            std::fs::write(file(&format!("f{index:03}.txt")), "x".repeat(index + 1)).unwrap();
+        }
+        let app = launch(fixture.path());
+        app.emit(AppMsg::SetViewMode(PaneViewMode::List));
+        for folder in ["dir", "dir/sub"] {
+            let path = VPath::from(file(folder));
+            app.emit(AppMsg::ToggleExpandFolder(PaneId::Left, path.clone()));
+            wait_until(|| {
+                app.model()
+                    .pane(PaneId::Left)
+                    .tree_expansion
+                    .is_expanded(&path)
+            });
+        }
+        // Rows: dir, sub, leaf.txt, child.txt, f000.txt, ...
+        app.emit(AppMsg::MoveCursorTo(CursorTarget::First, false));
+        app.emit(AppMsg::MoveCursor(6, false));
+        app.emit(AppMsg::MoveCursor(3, true));
+        app.emit(AppMsg::TogglePreview);
+        wait_until(|| app.model().preview_state.content.is_some());
+        settle(&app);
+        assert_eq!(cursor_name(&app), "f005.txt");
+        let view = descendant::<gtk::ColumnView>(app.widget()).unwrap();
+        let scroll = view.vadjustment().unwrap();
+        wait_until(|| scroll.upper() > 2_000.0);
+        scroll.set_value(700.0);
+        wait_until(|| app.model().pane(PaneId::Left).scroll_y == 700);
+        settle(&app);
+        // The first check may add details for rows the view had not asked for.
+        poll_once(&app, &root);
+        settle(&app);
+
+        let before = view_state(&app);
+        let listing = || {
+            app.model()
+                .pane(PaneId::Left)
+                .active()
+                .listing
+                .clone()
+                .unwrap()
+        };
+        let shown = listing();
+        for _ in 0..3 {
+            poll_once(&app, &root);
+            settle(&app);
+            assert_eq!(view_state(&app), before, "an unchanged folder");
+            assert!((scroll.value() - 700.0).abs() < 1.0, "{}", scroll.value());
+        }
+        assert!(Arc::ptr_eq(&shown, &listing()));
+
+        // A size that changes elsewhere updates its row and nothing else.
+        let size = |name: &str| {
+            let listing = listing();
+            let index = (0..listing.source_len() as u32)
+                .find(|&index| listing.entry(index).unwrap().name() == name)
+                .unwrap();
+            listing.metadata(index).map(|metadata| metadata.size)
+        };
+        std::fs::write(file("f010.txt"), "y".repeat(5_000)).unwrap();
+        poll_once(&app, &root);
+        settle(&app);
+        assert_eq!(size("f010.txt"), Some(5_000));
+        assert_eq!(view_state(&app), before);
+
+        // The same for a file inside an expanded folder, which only its tree shows.
+        std::fs::write(file("dir/child.txt"), "a longer child").unwrap();
+        poll_once(&app, &root);
+        settle(&app);
+        let child = |app: &relm4::Controller<AppModel>| {
+            let mut nodes = Vec::new();
+            app.model()
+                .pane(PaneId::Left)
+                .tree_expansion
+                .collect_descendants(&VPath::from(file("dir")), &mut nodes);
+            nodes
+                .into_iter()
+                .map(|node| (node.name, node.metadata.unwrap().size))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(child(&app)[2], ("child.txt".into(), 14));
+        assert_eq!(cursor_name(&app), "f005.txt");
+        assert!((scroll.value() - 700.0).abs() < 1.0, "{}", scroll.value());
+
+        // The previewed file reloads only once it changed itself.
+        std::fs::write(file("f005.txt"), "polled preview").unwrap();
+        poll_once(&app, &root);
+        wait_until(|| text_is(&app, "polled preview"));
+        settle(&app);
+        assert!((scroll.value() - 700.0).abs() < 1.0, "{}", scroll.value());
+
+        // One that cannot be shown is not read again and again.
+        std::fs::write(file("broken.png"), "not an image").unwrap();
+        poll_once(&app, &root);
+        settle(&app);
+        let clicked = app.model().focused_path(PaneId::Left).unwrap();
+        let broken = VPath::from(file("broken.png"));
+        app.emit(AppMsg::ContextTarget(
+            PaneId::Left,
+            Some((broken, EntryKind::File)),
+        ));
+        wait_until(|| app.model().preview_state.error.is_some());
+        poll_once(&app, &root);
+        settle(&app);
+        wait_until(|| app.model().preview_state.error.is_some());
+        let generation = app.model().preview_state.generation;
+        for _ in 0..2 {
+            poll_once(&app, &root);
+            settle(&app);
+        }
+        assert_eq!(app.model().preview_state.generation, generation);
+        std::fs::write(file("broken.png"), "still not an image").unwrap();
+        poll_once(&app, &root);
+        settle(&app);
+        assert_ne!(app.model().preview_state.generation, generation);
+
+        // Back to the range from above.
+        std::fs::remove_file(file("broken.png")).unwrap();
+        poll_once(&app, &root);
+        assert_eq!(clicked, VPath::from(file("f005.txt")));
+        app.emit(AppMsg::MoveCursorTo(CursorTarget::First, false));
+        app.emit(AppMsg::MoveCursor(6, false));
+        app.emit(AppMsg::MoveCursor(3, true));
+        wait_until(|| cursor_name(&app) == "f005.txt");
+        settle(&app);
+        scroll.set_value(700.0);
+        settle(&app);
+
+        // New files move rows; the cursor, range and open folders stay with theirs.
+        std::fs::write(file("aaa.txt"), "new").unwrap();
+        std::fs::write(file("dir/added.txt"), "new").unwrap();
+        poll_once(&app, &root);
+        settle(&app);
+        assert!(has_file(&app, PaneId::Left, "aaa.txt"));
+        assert_eq!(child(&app).len(), 4);
+        assert_eq!(cursor_name(&app), "f005.txt");
+        assert_eq!(app.model().pane(PaneId::Left).selection.len(), 4);
+        assert!((scroll.value() - 700.0).abs() < 1.0, "{}", scroll.value());
+        app.emit(AppMsg::MoveCursor(1, true));
+        wait_until(|| cursor_name(&app) == "f006.txt");
+        assert_eq!(
+            app.model().pane(PaneId::Left).selection.len(),
+            5,
+            "the range continues from where it started"
+        );
+
+        // Someone reading the top is not taken to a cursor further down.
+        app.emit(AppMsg::MoveCursorTo(CursorTarget::Last, false));
+        wait_until(|| cursor_name(&app) == "f599.txt" && scroll.value() > 1_000.0);
+        settle(&app);
+        scroll.set_value(0.0);
+        settle(&app);
+        std::fs::write(file("bbb.txt"), "new").unwrap();
+        poll_once(&app, &root);
+        settle(&app);
+        assert!(has_file(&app, PaneId::Left, "bbb.txt"));
+        assert_eq!(cursor_name(&app), "f599.txt");
+        assert!(scroll.value() < 1.0, "{}", scroll.value());
+
+        // Folders that vanish close, along with the ones inside them.
+        std::fs::remove_dir_all(file("dir/sub")).unwrap();
+        poll_once(&app, &root);
+        assert_eq!(
+            app.model()
+                .pane(PaneId::Left)
+                .tree_expansion
+                .expanded()
+                .count(),
+            1
+        );
+        std::fs::remove_dir_all(file("dir")).unwrap();
+        poll_once(&app, &root);
+        assert!(app.model().pane(PaneId::Left).tree_expansion.is_empty());
+        assert_eq!(cursor_name(&app), "f599.txt");
+
+        // Columns stay as they are too, and size order covers the whole folder.
+        app.emit(AppMsg::SetViewMode(PaneViewMode::Columns));
+        app.emit(AppMsg::SortBy(
+            PaneId::Left,
+            SortKey::Size,
+            SortDirection::Descending,
+        ));
+        let first = || {
+            let model = app.model();
+            let column = model.pane(PaneId::Left).miller_columns.first()?;
+            Some(column.listing.as_ref()?.row(0)?.name().to_owned())
+        };
+        wait_until(|| first().is_some_and(|name| name == "f010.txt"));
+        settle(&app);
+        let before = view_state(&app);
+        poll_once(&app, &root);
+        settle(&app);
+        assert_eq!(view_state(&app), before);
+        std::fs::write(file("f300.txt"), "z".repeat(9_000)).unwrap();
+        poll_once(&app, &root);
+        assert_eq!(first().unwrap(), "f300.txt");
+        app.emit(AppMsg::SetViewMode(PaneViewMode::List));
+        app.emit(AppMsg::SortBy(
+            PaneId::Left,
+            SortKey::Size,
+            SortDirection::Ascending,
+        ));
+        wait_until(|| {
+            app.model()
+                .selection_listing(PaneId::Left)
+                .is_some_and(|listing| {
+                    listing.is_complete()
+                        && listing.row(0).unwrap().name() == "f000.txt"
+                        && listing.row(listing.len() - 1).unwrap().name() == "f300.txt"
+                })
+        });
         app.widget().close();
     }
 

@@ -27,7 +27,7 @@ impl AppModel {
             return;
         }
         if self.history_busy {
-            notifications::error("Wait for undo or redo to finish before retrying files");
+            notifications::error(tr("Wait for undo or redo to finish before retrying files"));
             return;
         }
         self.recovery_retry.serial += 1;
@@ -45,7 +45,7 @@ impl AppModel {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.recovery_retry.pending = None;
-                notifications::error(&format!("Could not prepare retry: {error}"));
+                notifications::error(&tr!("Could not prepare retry: {error}", error));
             }
         }
     }
@@ -68,32 +68,31 @@ impl AppModel {
             Ok(plan) => plan,
             Err(error) => {
                 self.recovery_retry.pending = None;
-                notifications::error(&format!("Could not prepare retry: {error}"));
+                notifications::error(&tr!("Could not prepare retry: {error}", error));
                 return;
             }
         };
         let record = plan.record();
-        let src_noun = if record.sources.len() == 1 {
-            "source"
-        } else {
-            "sources"
-        };
-        let done_noun = if record.transfers.len() == 1 {
-            "item"
-        } else {
-            "items"
-        };
         let summary = format!(
-            "{} {} {src_noun} and reuse {} verified completed {done_noun}. Connect any required remote locations before continuing.",
-            job_kind_label(record.kind),
-            record.sources.len(),
-            record.transfers.len()
+            "{} {} {}",
+            tr_n!(
+                count = record.sources.len(),
+                "{action} {count} source.",
+                "{action} {count} sources.",
+                action = job_kind_label(record.kind)
+            ),
+            tr_n!(
+                count = record.transfers.len(),
+                "{count} verified completed item will be reused.",
+                "{count} verified completed items will be reused."
+            ),
+            tr("Connect any required remote locations before continuing.")
         );
-        let dialog = AlertSheet::new(Some("Retry remaining items?"), Some(&summary));
+        let dialog = AlertSheet::new(Some(tr("Retry remaining items?")), Some(&summary));
         let extra = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let dest_card = gtk::Box::new(gtk::Orientation::Vertical, 4);
         dest_card.add_css_class("dialog-card");
-        let dest_eyebrow = gtk::Label::new(Some("Destination"));
+        let dest_eyebrow = gtk::Label::new(Some(tr("Destination")));
         dest_eyebrow.set_xalign(0.0);
         dest_eyebrow.add_css_class("dialog-eyebrow");
         dest_eyebrow.set_margin_top(0);
@@ -110,17 +109,17 @@ impl AppModel {
         let sources: Vec<String> = record.sources.iter().map(ToString::to_string).collect();
         extra.append(&dialogs::build_item_list_card(&sources, 8));
 
-        let note = gtk::Label::new(Some(
+        let note = gtk::Label::new(Some(tr(
             "Existing destinations use the usual conflict choices. Retained originals remain in Recovery.",
-        ));
+        )));
         note.set_xalign(0.0);
         note.set_wrap(true);
         note.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         note.add_css_class("dialog-hint");
         extra.append(&note);
         dialog.set_extra_child(Some(&extra));
-        dialog.add_response("cancel", "Cancel");
-        dialog.add_response("retry", "Retry remaining items");
+        dialog.add_response("cancel", tr("Cancel"));
+        dialog.add_response("retry", tr("Retry remaining items"));
         dialog.set_default_response(Some("cancel"));
         dialog.set_close_response("cancel");
         dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
@@ -166,7 +165,7 @@ impl AppModel {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.recovery_retry.pending = None;
-                notifications::error(&format!("Could not start retry: {error}"));
+                notifications::error(&tr!("Could not start retry: {error}", error));
             }
         }
     }
@@ -189,12 +188,12 @@ impl AppModel {
         let claim = match result {
             Ok(claim) => claim,
             Err(error) => {
-                notifications::error(&format!("Could not start retry: {error}"));
+                notifications::error(&tr!("Could not start retry: {error}", error));
                 return;
             }
         };
         if self.history_busy {
-            notifications::error("Wait for undo or redo to finish before retrying files");
+            notifications::error(tr("Wait for undo or redo to finish before retrying files"));
             return;
         }
         let record = claim.record();

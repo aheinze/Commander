@@ -57,6 +57,7 @@ About diagnostics, tab folder menus (including inactive tabs, both panes, select
 and deferred archive/delete confirmations), formatted Markdown and heading links,
 per-pane Git status (external branch changes, tab switches, non-repository folders,
 and compact footers in light and dark appearances),
+the window, menus, and dialogs in German (texts that are cut off or left in English),
 and both modern and GTK 4.14-compatible stylesheets. It runs
 separately from `cargo test`, because GTK must initialize on one thread per process.
 
@@ -205,6 +206,28 @@ Fedora 44). CI uses rootful Docker, which publishes the port. Logs, server outpu
 result JSON go to `target/remote-tests/`. Install the GVfs SMB, AFP and WebDAV
 backends and Podman or Docker first.
 
+Administrator access runs against the real GVfs admin service and PolicyKit in the
+same Fedora client image:
+
+```console
+python3 -B scripts/test-admin.py
+```
+
+Three disposable containers without a network each use a PolicyKit policy of their own:
+one grants access, one refuses to start the service, and one refuses every later step.
+The test runs there as an ordinary user, so it never asks for or uses administrator
+rights on the host. It checks owner, group, mode, access lists, timestamps and contents
+after copying, replacing, moving across filesystems, renaming, editing, changing the
+owner and deleting, and that a refusal changes nothing. Eight threads also use the
+service at once, because GVfs 1.60 crashes the program unless Commander keeps one of
+its files open. Containers need the `DAC_READ_SEARCH` capability for GVfs's service.
+Logs and result JSON go to `target/admin-tests/`. This check is not part of CI.
+Run `python3 scripts/test-native.py --backend wayland --filter gtk_refused` for the
+offers, dialogs and job cards, which use a stand-in for the administrator.
+
+Before a release, also confirm one real prompt on a desktop: create a folder in `/opt`,
+delete it again, and dismiss the prompt once.
+
 The SFTP fixture uses the installed OpenSSH server and GVfs SFTP/FUSE backends:
 
 ```console
@@ -234,7 +257,10 @@ turned folder and a folder turned file, Unicode names), then downloads onto and 
 onto existing trees, and deletes files, a folder and the tree, checking the server's
 copy directly. Undoing that replacement deletes the new copies (SFTP has no trash) and
 restores the server tree exactly; it also checks undo of a plain copy, undo and redo
-of a replacing move, and that discarded history deletes every retained backup. All six
+of a replacing move, and that discarded history deletes every retained backup.
+Three more browse a large folder: GVfs reports one shared inode for most of its files,
+so selecting one must not select others; sorting by size and date must cover rows that
+were never shown; and rechecking an unchanged folder must report no change. All nine
 loopback scenarios run in CI.
 
 To check an actual server using an existing key/agent and verified host key:
@@ -310,6 +336,10 @@ for each supported architecture. Validate install, launch, upgrade, and uninstal
 on clean machines for each claimed distribution; a developer-host build does not
 cover dependency resolution on those systems. Check the packaged app's icons,
 previews, keyboard navigation, and persistence in both supported desktop sessions.
+
+In each session, start a copy that takes over five seconds and switch to another
+application. Check that the desktop's notification names Commander with its icon and
+that clicking it brings the window forward. The native suite only covers the messages.
 
 Run the FTP, SFTP and SMB/AFP/WebDAV fixtures. NFS still needs a manual check
 against a disposable export, including a connection lost during transfer. Keep remote integration and clean installation

@@ -1,13 +1,15 @@
 //! Pure-Rust column formatters and inline expandable tree state for List view.
 
+use dualpane_core::tr;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
+use std::sync::Arc;
 
 use dualpane_core::{
     CancelToken, EntryKind, Metadata, SelectionKey, SortDirection, SortKey, SortSpec, VPath,
 };
-use dualpane_index::Listing;
+use dualpane_index::{IndexError, Listing, ListingRequest, ListingTask};
 use dualpane_vfs::Vfs;
 
 /// One flattened child row inserted below an expanded folder in List view.
@@ -24,6 +26,18 @@ impl ExpandedNode {
     #[must_use]
     pub fn selection_key(&self) -> SelectionKey {
         SelectionKey::Path(self.path.clone())
+    }
+
+    /// Returns whether both nodes show the same row, whatever their depth.
+    #[must_use]
+    pub fn same_details(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.kind == other.kind
+            && match (&self.metadata, &other.metadata) {
+                (Some(left), Some(right)) => left.same_details(right),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -176,6 +190,54 @@ impl TreeExpansionState {
         true
     }
 
+    /// Expanded folders, each one after the folders that contain it.
+    pub fn expanded(&self) -> impl Iterator<Item = &VPath> {
+        self.expanded.iter()
+    }
+
+    /// Replaces the children of a folder that is still expanded. Subfolders that
+    /// vanished from it collapse. Returns whether any row changed.
+    pub fn refresh(&mut self, path: &VPath, mut items: Vec<ExpandedNode>) -> bool {
+        let Some(old) = self.children.get(path) else {
+            return false;
+        };
+        if old.len() == items.len()
+            && old
+                .iter()
+                .zip(&items)
+                .all(|(old, item)| old.same_details(item))
+        {
+            return false;
+        }
+        let depth = self.depth_of(path).unwrap_or(0).saturating_add(1);
+        for item in &mut items {
+            item.depth = depth;
+        }
+        let folders = items
+            .iter()
+            .filter(|item| item.kind.is_directory())
+            .map(|item| item.path.clone())
+            .collect();
+        self.children.insert(path.clone(), items);
+        self.retain_children(path, &folders);
+        true
+    }
+
+    /// Collapses expanded folders directly inside `parent` that are not in
+    /// `folders`. Returns whether there were any.
+    pub fn retain_children(&mut self, parent: &VPath, folders: &BTreeSet<VPath>) -> bool {
+        let vanished: Vec<_> = self
+            .expanded
+            .iter()
+            .filter(|path| path.parent().as_ref() == Some(parent) && !folders.contains(*path))
+            .cloned()
+            .collect();
+        for path in &vanished {
+            self.collapse(path);
+        }
+        !vanished.is_empty()
+    }
+
     fn depth_of(&self, path: &VPath) -> Option<u16> {
         for nodes in self.children.values() {
             if let Some(found) = nodes.iter().find(|node| &node.path == path) {
@@ -200,34 +262,37 @@ impl TreeExpansionState {
 }
 
 /// Reads direct children of `folder` for inline tree expansion, respecting the
-/// pane's active sort order and hidden-file visibility.
+/// pane's active sort order and hidden-file visibility. Like any listing, it
+/// fails once the folder stops responding.
 pub fn load_tree_children(
-    vfs: &dyn Vfs,
+    vfs: &Arc<dyn Vfs>,
     folder: &VPath,
     show_hidden: bool,
     sort: SortSpec,
     cancel: &CancelToken,
-) -> Result<Vec<ExpandedNode>, String> {
-    let iter = vfs
-        .read_dir(folder, cancel)
-        .map_err(|error| error.to_string())?;
-    let mut nodes = Vec::new();
-    for entry in iter {
-        cancel
-            .check()
-            .map_err(|_| "Folder expansion cancelled".to_owned())?;
-        let entry = entry.map_err(|error| error.to_string())?;
+) -> Result<Vec<ExpandedNode>, IndexError> {
+    let request = ListingRequest {
+        path: folder.clone(),
+        sort,
+    };
+    let listing =
+        ListingTask::spawn_detailed(Arc::clone(vfs), request)?.wait_complete_cancellable(cancel)?;
+    let mut nodes = Vec::with_capacity(listing.len());
+    for row in 0..listing.len() {
+        let Some((entry, metadata)) = listing
+            .source_index_at_row(row)
+            .and_then(|index| Some((listing.entry(index)?, listing.metadata(index).cloned())))
+        else {
+            continue;
+        };
         let name = entry.name().to_os_string();
         if !show_hidden && name.to_string_lossy().starts_with('.') {
             continue;
         }
-        let path = folder.join_name(&name);
-        let metadata = vfs.stat(&path, false).ok();
-        let kind = metadata.as_ref().map_or(entry.kind(), |meta| meta.kind);
         nodes.push(ExpandedNode {
-            path,
+            path: folder.join_name(&name),
+            kind: metadata.as_ref().map_or(entry.kind(), |meta| meta.kind),
             name,
-            kind,
             metadata,
             depth: 1,
         });
@@ -299,20 +364,20 @@ pub fn format_unix_mode(mode: u32) -> String {
 /// Formats a concise entry type label for the List view Type column.
 pub fn format_entry_kind(kind: EntryKind, name: &OsStr) -> String {
     match kind {
-        EntryKind::Directory => "Folder".to_owned(),
-        EntryKind::Symlink => "Symlink".to_owned(),
+        EntryKind::Directory => tr("Folder").to_owned(),
+        EntryKind::Symlink => tr("Symlink").to_owned(),
         EntryKind::File => Path::new(name)
             .extension()
             .and_then(OsStr::to_str)
             .filter(|ext| !ext.is_empty() && ext.len() <= 8)
             .map_or_else(
-                || "File".to_owned(),
-                |ext| format!("{} file", ext.to_uppercase()),
+                || tr("File").to_owned(),
+                |ext| tr!("{kind} file", kind = ext.to_uppercase()),
             ),
-        EntryKind::Fifo => "FIFO".to_owned(),
-        EntryKind::Socket => "Socket".to_owned(),
-        EntryKind::BlockDevice => "Block device".to_owned(),
-        _ => "Item".to_owned(),
+        EntryKind::Fifo => tr("FIFO").to_owned(),
+        EntryKind::Socket => tr("Socket").to_owned(),
+        EntryKind::BlockDevice => tr("Block device").to_owned(),
+        _ => tr("Item").to_owned(),
     }
 }
 
@@ -368,15 +433,16 @@ mod tests {
 
         let root_a = VPath::from(fixture.path().join("a"));
         let root_b = VPath::from(fixture.path().join("a/b"));
+        let vfs: Arc<dyn Vfs> = Arc::new(LocalFs);
         let cancel = CancelToken::new();
 
         let a_children =
-            load_tree_children(&LocalFs, &root_a, false, SortSpec::default(), &cancel).unwrap();
+            load_tree_children(&vfs, &root_a, false, SortSpec::default(), &cancel).unwrap();
         assert_eq!(a_children.len(), 1);
         assert_eq!(a_children[0].name, OsString::from("b"));
 
         let b_children =
-            load_tree_children(&LocalFs, &root_b, false, SortSpec::default(), &cancel).unwrap();
+            load_tree_children(&vfs, &root_b, false, SortSpec::default(), &cancel).unwrap();
         assert_eq!(b_children.len(), 1);
 
         let mut tree = TreeExpansionState::default();
@@ -405,6 +471,7 @@ mod tests {
 
         let root_a = VPath::from(fixture.path().join("a"));
         let root_b = VPath::from(fixture.path().join("a/b"));
+        let vfs: Arc<dyn Vfs> = Arc::new(LocalFs);
         let cancel = CancelToken::new();
 
         let desc = SortSpec {
@@ -412,12 +479,12 @@ mod tests {
             direction: SortDirection::Descending,
             directories_first: true,
         };
-        let a_children = load_tree_children(&LocalFs, &root_a, false, desc, &cancel).unwrap();
+        let a_children = load_tree_children(&vfs, &root_a, false, desc, &cancel).unwrap();
         assert_eq!(a_children[0].name, OsString::from("b"));
         assert_eq!(a_children[1].name, OsString::from("zeta.txt"));
         assert_eq!(a_children[2].name, OsString::from("alpha.txt"));
 
-        let b_children = load_tree_children(&LocalFs, &root_b, false, desc, &cancel).unwrap();
+        let b_children = load_tree_children(&vfs, &root_b, false, desc, &cancel).unwrap();
 
         let mut tree = TreeExpansionState::default();
         assert!(tree.set_expanded_if_valid(&root, root_a.clone(), a_children));

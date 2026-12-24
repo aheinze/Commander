@@ -1,5 +1,6 @@
 //! Cancellable pure-Rust disk usage scanner with hardlink deduplication.
 
+use dualpane_core::tr;
 use std::collections::HashSet;
 
 use dualpane_core::{CancelToken, EntryKind, FileIdentity, VPath};
@@ -36,7 +37,7 @@ fn scan_node(
 ) -> Result<DiskNode, String> {
     cancel
         .check()
-        .map_err(|_| "Disk usage analysis cancelled".to_owned())?;
+        .map_err(|_| tr("Disk usage analysis cancelled").to_owned())?;
     let name = path
         .file_name()
         .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
@@ -70,7 +71,7 @@ fn scan_node(
         for entry in entries {
             cancel
                 .check()
-                .map_err(|_| "Disk usage analysis cancelled".to_owned())?;
+                .map_err(|_| tr("Disk usage analysis cancelled").to_owned())?;
             let Ok(entry) = entry else { continue };
             let child_path = path.join_name(entry.name());
             if let Ok(child) = scan_node(vfs, &child_path, seen_inodes, cancel, depth + 1) {

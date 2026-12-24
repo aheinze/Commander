@@ -51,7 +51,7 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
         .file_name()
         .map_or_else(|| root_dir.to_string(), display_name);
     let (dialog, view) = dialogs::utility_dialog(
-        &format!("Disk Usage · {title}"),
+        &tr!("Disk Usage · {title}", title),
         800,
         620,
         "disk-usage-dialog",
@@ -60,14 +60,14 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
 
     let nav_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     nav_row.add_css_class("disk-usage-nav");
-    let up_btn = icon_button("commander-arrow-up-symbolic", "Up one level");
+    let up_btn = icon_button("commander-arrow-up-symbolic", tr("Up one level"));
     up_btn.add_css_class("flat");
     up_btn.add_css_class("disk-usage-up");
     up_btn.set_sensitive(false);
     let breadcrumbs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
     breadcrumbs.add_css_class("disk-usage-breadcrumbs");
     breadcrumbs.set_hexpand(true);
-    let summary = gtk::Label::new(Some("Scanning folder sizes…"));
+    let summary = gtk::Label::new(Some(tr("Scanning folder sizes…")));
     summary.add_css_class("disk-usage-summary");
     summary.set_xalign(1.0);
     nav_row.append(&up_btn);
@@ -80,9 +80,9 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
     let chart = gtk::DrawingArea::new();
     chart.set_content_height(28);
     chart.set_hexpand(true);
-    let hover_caption = gtk::Label::new(Some(
+    let hover_caption = gtk::Label::new(Some(tr(
         "Click a folder bar or row to drill down · Hover a segment to inspect",
-    ));
+    )));
     hover_caption.set_xalign(0.0);
     hover_caption.set_ellipsize(gtk::pango::EllipsizeMode::End);
     hover_caption.add_css_class("disk-usage-caption");
@@ -103,10 +103,10 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
     scroller.add_css_class("power-tools-table-card");
     root.append(&scroller);
 
-    let trash_btn = power_tools::button("Move to Trash");
+    let trash_btn = power_tools::button(tr("Move to Trash"));
     trash_btn.add_css_class("destructive-action");
     trash_btn.set_sensitive(false);
-    let reveal_btn = power_tools::button("Reveal in Pane");
+    let reveal_btn = power_tools::button(tr("Reveal in Pane"));
     reveal_btn.add_css_class("suggested-action");
     reveal_btn.set_sensitive(false);
     actions.prepend(&trash_btn);
@@ -250,13 +250,15 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
             let Some(current) = stack.last() else {
                 return;
             };
-            summary.set_text(&format!(
-                "{} · {} items",
-                format_size(current.bytes, EntryKind::File),
-                current.item_count
+            summary.set_text(&tr_n!(
+                count = current.item_count,
+                "{size} · {count} item",
+                "{size} · {count} items",
+                size = format_size(current.bytes, EntryKind::File)
             ));
-            hover_caption
-                .set_text("Click a folder bar or row to drill down · Hover a segment to inspect");
+            hover_caption.set_text(tr(
+                "Click a folder bar or row to drill down · Hover a segment to inspect",
+            ));
             let total = current.bytes.max(1) as f64;
             for (idx, child) in current.children.iter().take(500).enumerate() {
                 let row = gtk::Box::new(gtk::Orientation::Vertical, 4);
@@ -284,8 +286,9 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
                 name.set_ellipsize(gtk::pango::EllipsizeMode::End);
                 let pct = (child.bytes as f64 / total) * 100.0;
                 let size_label = gtk::Label::new(Some(&format!(
-                    "{} ({pct:.1}%)",
-                    format_size(child.bytes, EntryKind::File)
+                    "{} ({}%)",
+                    format_size(child.bytes, EntryKind::File),
+                    i18n::decimal(pct)
                 )));
                 size_label.add_css_class("disk-usage-row-size");
                 top.append(&swatch);
@@ -323,17 +326,21 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
                 if hovered_segment.get() != next {
                     hovered_segment.set(next);
                     if let Some(seg) = hit {
-                        let hint = if seg.is_dir { " · Click to open" } else { "" };
+                        let hint = if seg.is_dir {
+                            tr(" · Click to open")
+                        } else {
+                            ""
+                        };
                         hover_caption.set_text(&format!(
-                            "{} — {} ({:.1}%){hint}",
+                            "{} — {} ({}%){hint}",
                             seg.name,
                             format_size(seg.bytes, EntryKind::File),
                             seg.pct
                         ));
                     } else {
-                        hover_caption.set_text(
+                        hover_caption.set_text(tr(
                             "Click a folder bar or row to drill down · Hover a segment to inspect",
-                        );
+                        ));
                     }
                     chart_ref.queue_draw();
                 }
@@ -344,9 +351,9 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
         let chart_leave = chart.clone();
         motion.connect_leave(move |_| {
             if hovered_leave.replace(None).is_some() {
-                caption_leave.set_text(
+                caption_leave.set_text(tr(
                     "Click a folder bar or row to drill down · Hover a segment to inspect",
-                );
+                ));
                 chart_leave.queue_draw();
             }
         });
@@ -523,7 +530,8 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
                     render();
                 }
                 Err(error) => {
-                    summary.set_text(&error);
+                    summary.set_text(&problem::explain(&error).text());
+                    summary.set_tooltip_text(Some(&error));
                 }
             }
             return glib::ControlFlow::Break;

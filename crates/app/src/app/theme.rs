@@ -177,6 +177,10 @@ dialog dropdown > button:hover,
 .settings-secondary-button:not(.suggested-action):not(.destructive-action):hover {
   background: linear-gradient(to bottom, #ffffff, #edf0f5);
 }
+.dialog-actions menubutton.alert-more > button:not(.context-menu-item):not(.suggested-action):not(.destructive-action):not(:hover) {
+  background: transparent;
+  box-shadow: none;
+}
 .segmented-control {
   background: rgba(15, 23, 42, 0.06);
   box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.07);
@@ -200,6 +204,8 @@ dialog dropdown > button:hover,
 .compare-pill-replace, .quick-edit-modified-pill, .dialog-pill-warning { color: #995300; }
 .compare-pill-trash, .power-tools-conflict, .dialog-pill-differ { color: #bc3030; }
 .dialog-pill-match { color: #1f7546; }
+.dialog-banner-warning image { color: #995300; }
+.dialog-banner-error image, .notification-error > image { color: #bc3030; }
 .diff-cell-added { color: #165c37; }
 .diff-cell-removed { color: #9e2626; }
 .diff-cell-changed { color: #8c4d00; }

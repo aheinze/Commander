@@ -2,10 +2,10 @@
 use super::*;
 
 const FIELDS: [(SortKey, &str); 4] = [
-    (SortKey::Name, "Name"),
-    (SortKey::Size, "Size"),
-    (SortKey::Modified, "Modified"),
-    (SortKey::Kind, "Type"),
+    (SortKey::Name, mark("Name")),
+    (SortKey::Size, mark("Size")),
+    (SortKey::Modified, mark("Modified")),
+    (SortKey::Kind, mark("Type")),
 ];
 
 pub(super) struct SortMenu {
@@ -30,12 +30,13 @@ impl SortMenu {
         let popover = gtk::Popover::new();
         popover.add_css_class("topbar-popover");
         let choices = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let title = gtk::Label::new(Some("Sort by"));
+        let title = gtk::Label::new(Some(tr("Sort by")));
         title.add_css_class("topbar-menu-heading");
         title.set_xalign(0.0);
         choices.append(&title);
         let mut fields = Vec::new();
         for (key, name) in FIELDS {
+            let name = tr(name);
             let item = topbar::toggle_row(gtk::ToggleButton::new(), name);
             if let Some(first) = fields.first() {
                 item.set_group(Some(first));
@@ -53,7 +54,7 @@ impl SortMenu {
             fields.push(item);
         }
         choices.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        let descending = topbar::toggle_row(gtk::ToggleButton::new(), "Descending");
+        let descending = topbar::toggle_row(gtk::ToggleButton::new(), tr("Descending"));
         let input = sender.input_sender().clone();
         let popup = popover.downgrade();
         descending.connect_clicked(move |_| {
@@ -76,7 +77,7 @@ impl SortMenu {
 
     pub fn render(&self, sort: SortSpec, mode: PaneViewMode) {
         let index = FIELDS.iter().position(|(key, _)| *key == sort.key).unwrap();
-        let name = FIELDS[index].1;
+        let name = tr(FIELDS[index].1);
         let descending = sort.direction == SortDirection::Descending;
         self.fields[index].set_active(true);
         self.descending.set_active(descending);
@@ -89,11 +90,11 @@ impl SortMenu {
             "commander-arrow-down-a-z-symbolic"
         }));
         let order = if descending {
-            "descending"
+            tr("descending")
         } else {
-            "ascending"
+            tr("ascending")
         };
-        let label = format!("Sort by {name} · {order}");
+        let label = tr!("Sort by {name} · {order}", name, order);
         self.button.set_tooltip_text(Some(&label));
         self.button
             .update_property(&[gtk::accessible::Property::Label(&label)]);

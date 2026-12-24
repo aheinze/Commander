@@ -11,6 +11,7 @@ mod updates;
 pub(crate) struct SettingsDraft {
     pub appearance: AppearanceMode,
     pub color_theme: ColorTheme,
+    pub language: Option<String>,
     pub parallel_transfers: bool,
     pub workflow: WorkflowPreferences,
     pub profile: KeymapProfile,
@@ -23,6 +24,7 @@ impl SettingsDraft {
         Self {
             appearance: model.appearance,
             color_theme: model.color_theme,
+            language: model.language.clone(),
             parallel_transfers: model.parallel_transfers,
             workflow: model.workflow.clone(),
             profile: model.keymap.profile(),
@@ -73,7 +75,7 @@ struct SettingsUi {
 fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc<SettingsUi>) {
     let initial = draft.clone();
     let draft = Rc::new(RefCell::new(draft));
-    let (dialog, view) = utility_dialog("Settings", 820, 680, "settings-dialog");
+    let (dialog, view) = utility_dialog(tr("Settings"), 820, 680, "settings-dialog");
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     body.set_vexpand(true);
@@ -92,15 +94,15 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     let workflow = page(
         &stack,
         "workflow",
-        "Workflow",
-        "Make Commander fit the way you work.",
+        tr("Workflow"),
+        tr("Make Commander fit the way you work."),
     );
-    section(&workflow, "Startup & navigation");
+    section(&workflow, tr("Startup & navigation"));
     let startup_card = card(&workflow);
     toggle(
         &startup_card,
-        "Restore tabs and folders",
-        "Reopen your previous locations on startup. Otherwise, start in Home.",
+        tr("Restore tabs and folders"),
+        tr("Reopen your previous locations on startup. Otherwise, start in Home."),
         initial.workflow.restore_tabs,
         {
             let draft = draft.clone();
@@ -109,8 +111,8 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     );
     toggle(
         &startup_card,
-        "Keep folders first",
-        "Group folders before files in both panes, regardless of sort direction.",
+        tr("Keep folders first"),
+        tr("Group folders before files in both panes, regardless of sort direction."),
         initial.workflow.directories_first,
         {
             let draft = draft.clone();
@@ -119,20 +121,22 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     );
     toggle(
         &startup_card,
-        "Browse archives in Commander",
-        "Open supported archives as folders. Turn off to use the default application.",
+        tr("Browse archives in Commander"),
+        tr("Open supported archives as folders. Turn off to use the default application."),
         initial.workflow.browse_archives,
         {
             let draft = draft.clone();
             move |value| draft.borrow_mut().workflow.browse_archives = value
         },
     );
-    section(&workflow, "File transfers");
+    section(&workflow, tr("File transfers"));
     let transfers_card = card(&workflow);
     toggle(
         &transfers_card,
-        "Parallel transfers",
-        "Copy file contents concurrently when the storage supports it. Turn off for sequential transfers.",
+        tr("Parallel transfers"),
+        tr(
+            "Copy file contents concurrently when the storage supports it. Turn off for sequential transfers.",
+        ),
         initial.parallel_transfers,
         {
             let draft = draft.clone();
@@ -141,15 +145,15 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     );
     card_note(
         &workflow,
-        "Copied files are verified automatically. Undo and recovery stay available.",
+        tr("Copied files are verified automatically. Undo and recovery stay available."),
     );
-    section(&workflow, "Custom actions");
+    section(&workflow, tr("Custom actions"));
     let custom_card = card(&workflow);
     let tools = action(
         &custom_card,
-        "Context menu tools",
-        "Manage commands for your selected files and folders.",
-        "Manage…",
+        tr("Context menu tools"),
+        tr("Manage commands for your selected files and folders."),
+        tr("Manage…"),
     );
     tools.connect_clicked({
         let input = input.clone();
@@ -161,25 +165,27 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     let keyboard = page(
         &stack,
         "keyboard",
-        "Keyboard",
-        "Find an action, then press the shortcut you want to use in the file panes.",
+        tr("Keyboard"),
+        tr("Find an action, then press the shortcut you want to use in the file panes."),
     );
     let profile_card = card(&keyboard);
-    let profile =
-        gtk::DropDown::from_strings(&["Classic · function keys", "Modern · familiar shortcuts"]);
+    let profile = gtk::DropDown::from_strings(&[
+        tr("Classic · function keys"),
+        tr("Modern · familiar shortcuts"),
+    ]);
     profile.add_css_class("settings-dropdown");
     profile.set_selected(u32::from(initial.profile == KeymapProfile::Modern));
     row(
         &profile_card,
-        "Keyboard profile",
-        "Custom shortcuts are saved separately for each profile.",
+        tr("Keyboard profile"),
+        tr("Custom shortcuts are saved separately for each profile."),
         &profile,
     );
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Search actions or shortcuts…"));
-    search.update_property(&[gtk::accessible::Property::Label(
+    search.set_placeholder_text(Some(tr("Search actions or shortcuts…")));
+    search.update_property(&[gtk::accessible::Property::Label(tr(
         "Search keyboard shortcuts",
-    )]);
+    ))]);
     search.add_css_class("settings-search");
     keyboard.append(&search);
     let shortcuts_card = card(&keyboard);
@@ -187,14 +193,14 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     let shortcuts = gtk::ListBox::new();
     shortcuts.set_selection_mode(gtk::SelectionMode::None);
     shortcuts.add_css_class("settings-shortcuts");
-    let empty = gtk::Label::new(Some("No matching actions. Try another search."));
+    let empty = gtk::Label::new(Some(tr("No matching actions. Try another search.")));
     empty.add_css_class("settings-description");
     empty.set_margin_top(24);
     empty.set_margin_bottom(24);
     empty.set_wrap(true);
     shortcuts.set_placeholder(Some(&empty));
     shortcuts_card.append(&shortcuts);
-    let reset = gtk::Button::with_label("Reset this profile to defaults");
+    let reset = gtk::Button::with_label(tr("Reset this profile to defaults"));
     reset.add_css_class("settings-secondary-button");
     reset.set_halign(gtk::Align::Start);
     reset.set_margin_top(14);
@@ -203,12 +209,12 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     let appearance = page(
         &stack,
         "appearance",
-        "Appearance",
-        "Choose a comfortable palette for your workspace.",
+        tr("Appearance"),
+        tr("Choose a comfortable palette for your workspace."),
     );
-    section(&appearance, "Theme & colors");
+    section(&appearance, tr("Theme & colors"));
     let theme_card = card(&appearance);
-    let mode = gtk::DropDown::from_strings(&["Follow system", "Light", "Dark"]);
+    let mode = gtk::DropDown::from_strings(&[tr("Follow system"), tr("Light"), tr("Dark")]);
     mode.add_css_class("settings-dropdown");
     mode.set_selected(match initial.appearance {
         AppearanceMode::System => 0,
@@ -217,8 +223,8 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     });
     row(
         &theme_card,
-        "Appearance",
-        "Follow the desktop or choose a fixed appearance.",
+        tr("Appearance"),
+        tr("Follow the desktop or choose a fixed appearance."),
         &mode,
     );
     mode.connect_selected_notify({
@@ -232,11 +238,11 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
         }
     });
     let theme = gtk::DropDown::from_strings(&[
-        "Automatic (Omarchy)",
-        "Carelo Graphite",
-        "Midnight Blue",
-        "Forest",
-        "Aubergine",
+        tr("Automatic (Omarchy)"),
+        tr("Carelo Graphite"),
+        tr("Midnight Blue"),
+        tr("Forest"),
+        tr("Aubergine"),
     ]);
     theme.add_css_class("settings-dropdown");
     theme.set_selected(match initial.color_theme {
@@ -248,8 +254,8 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     });
     row(
         &theme_card,
-        "Color theme",
-        "Automatic follows Omarchy and falls back to Carelo Graphite.",
+        tr("Color theme"),
+        tr("Automatic follows Omarchy and falls back to Carelo Graphite."),
         &theme,
     );
     theme.connect_selected_notify({
@@ -267,15 +273,46 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     if let Some(name) = omarchy::current_theme_name() {
         card_note(
             &appearance,
-            &format!("Automatic is following the {name} palette."),
+            &tr!("Automatic is following the {name} palette.", name),
         );
     }
-    section(&appearance, "Inspector");
+    section(&appearance, tr("Language"));
+    let language_card = card(&appearance);
+    let languages: Vec<_> = i18n::languages().collect();
+    let names: Vec<_> = std::iter::once(tr("Follow system"))
+        .chain(languages.iter().map(|(_, name)| *name))
+        .collect();
+    let language = gtk::DropDown::from_strings(&names);
+    language.add_css_class("settings-dropdown");
+    language.set_selected(
+        languages
+            .iter()
+            .position(|(code, _)| initial.language.as_deref() == Some(code))
+            .map_or(0, |index| index as u32 + 1),
+    );
+    row(
+        &language_card,
+        tr("Language"),
+        tr("Takes effect the next time you start Commander."),
+        &language,
+    );
+    language.connect_selected_notify({
+        let draft = draft.clone();
+        move |picker| {
+            draft.borrow_mut().language = (picker.selected() as usize)
+                .checked_sub(1)
+                .and_then(|index| languages.get(index))
+                .map(|(code, _)| (*code).to_owned());
+        }
+    });
+    section(&appearance, tr("Inspector"));
     let inspector_card = card(&appearance);
     toggle(
         &inspector_card,
-        "Calculate folder sizes",
-        "Scan folder contents for the inspector. Turn off to reduce background work on large or remote folders.",
+        tr("Calculate folder sizes"),
+        tr(
+            "Scan folder contents for the inspector. Turn off to reduce background work on large or remote folders.",
+        ),
         initial.workflow.inspector_folder_sizes,
         {
             let draft = draft.clone();
@@ -284,8 +321,8 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     );
     toggle(
         &inspector_card,
-        "Show Git information",
-        "Look up repository status for the focused item in the inspector.",
+        tr("Show Git information"),
+        tr("Look up repository status for the focused item in the inspector."),
         initial.workflow.inspector_git,
         {
             let draft = draft.clone();
@@ -296,15 +333,17 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     let privacy = page(
         &stack,
         "privacy",
-        "History",
-        "Control the recent locations shown in the sidebar and command palette.",
+        tr("History"),
+        tr("Control the recent locations shown in the sidebar and command palette."),
     );
-    section(&privacy, "Recent locations");
+    section(&privacy, tr("Recent locations"));
     let history_card = card(&privacy);
     let remember = toggle(
         &history_card,
-        "Remember recent locations",
-        "Also remembers search queries and filters. Turning this off clears both histories when you apply.",
+        tr("Remember recent locations"),
+        tr(
+            "Also remembers search queries and filters. Turning this off clears both histories when you apply.",
+        ),
         initial.workflow.remember_recent,
         {
             let draft = draft.clone();
@@ -316,8 +355,8 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     limit.set_sensitive(initial.workflow.remember_recent);
     row(
         &history_card,
-        "Recent-location limit",
-        "Keep 5 to 100 entries in each history.",
+        tr("Recent-location limit"),
+        tr("Keep 5 to 100 entries in each history."),
         &limit,
     );
     limit.connect_value_changed({
@@ -330,21 +369,23 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     });
     let clear = action(
         &history_card,
-        "Clear recent locations",
-        "Also clears recent searches. Named searches and bookmarks are kept.",
-        "Clear…",
+        tr("Clear recent locations"),
+        tr("Also clears recent searches. Named searches and bookmarks are kept."),
+        tr("Clear…"),
     );
     clear.connect_clicked({
         let draft = draft.clone();
         move |button| {
             draft.borrow_mut().clear_recent = true;
-            button.set_label("Clears on Apply");
+            button.set_label(tr("Clears on Apply"));
             button.set_sensitive(false);
         }
     });
     card_note(
         &privacy,
-        "Tabs, per-folder view state, and file-operation recovery records are stored separately.",
+        tr(
+            "Tabs, per-folder view state, and file-operation recovery records are stored separately.",
+        ),
     );
 
     let about = page(&stack, "about", "", "");
@@ -366,7 +407,10 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     name.set_xalign(0.0);
     name.add_css_class("title-2");
     title_row.append(&name);
-    let version = gtk::Label::new(Some(&format!("Version {}", env!("CARGO_PKG_VERSION"))));
+    let version = gtk::Label::new(Some(&tr!(
+        "Version {version}",
+        version = env!("CARGO_PKG_VERSION")
+    )));
     version.set_xalign(0.0);
     version.set_valign(gtk::Align::Center);
     version.set_selectable(true);
@@ -374,7 +418,9 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     version.add_css_class("settings-version-badge");
     title_row.append(&version);
     labels.append(&title_row);
-    let tagline = gtk::Label::new(Some("A native, keyboard-first, dual-pane file manager."));
+    let tagline = gtk::Label::new(Some(tr(
+        "A native, keyboard-first, dual-pane file manager.",
+    )));
     tagline.set_xalign(0.0);
     tagline.set_wrap(true);
     tagline.add_css_class("settings-description");
@@ -384,59 +430,63 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     let updates = updates::Panel::new();
     about.append(&updates.root);
     dialog.connect_closed(move |_| updates.close());
-    section(&about, "Details");
+    section(&about, tr("Details"));
     let details_card = card(&about);
     let creator = gtk::Label::new(None);
     creator.set_markup("<a href=\"https://github.com/aheinze\">Artur Heinze</a>");
     creator.set_xalign(1.0);
-    creator.set_tooltip_text(Some("View Artur Heinze’s GitHub profile"));
-    row(&details_card, "Created by", "", &creator);
-    info(&details_card, "License", env!("CARGO_PKG_LICENSE"));
+    creator.set_tooltip_text(Some(tr("View Artur Heinze’s GitHub profile")));
+    row(&details_card, tr("Created by"), "", &creator);
+    info(&details_card, tr("License"), env!("CARGO_PKG_LICENSE"));
     info(
         &details_card,
-        "Built with",
-        "Rust · GTK 4 · libadwaita · Relm4",
+        tr("Built with"),
+        tr("Rust · GTK 4 · libadwaita · Relm4"),
     );
     info(
         &details_card,
-        "Platform",
+        tr("Platform"),
         &format!("{} · {}", std::env::consts::OS, std::env::consts::ARCH),
     );
-    info(&details_card, "Runtime", &runtime_versions());
-    section(&about, "Support");
+    info(&details_card, tr("Runtime"), &runtime_versions());
+    section(&about, tr("Support"));
     let support_card = card(&about);
     let copy = action(
         &support_card,
-        "Troubleshooting",
-        "Copy app and runtime versions. No file paths or personal data are included.",
-        "Copy details",
+        tr("Troubleshooting"),
+        tr("Copy app and runtime versions. No file paths or personal data are included."),
+        tr("Copy details"),
     );
     copy.connect_clicked(|button| {
         button.clipboard().set_text(&diagnostics());
-        notifications::show(notifications::Kind::Success, "Diagnostics copied");
+        notifications::show(notifications::Kind::Success, tr("Diagnostics copied"));
     });
     let links = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     links.add_css_class("settings-about-links");
-    let source = gtk::LinkButton::with_label("https://github.com/aheinze/Commander", "Source code");
+    let source =
+        gtk::LinkButton::with_label("https://github.com/aheinze/Commander", tr("Source code"));
     source.add_css_class("settings-link-pill");
     let issues = gtk::LinkButton::with_label(
         "https://github.com/aheinze/Commander/issues",
-        "Report an issue",
+        tr("Report an issue"),
     );
     issues.add_css_class("settings-link-pill");
     links.append(&source);
     links.append(&issues);
     row(
         &support_card,
-        "Project links",
-        "Browse the repository or open an issue on GitHub.",
+        tr("Project links"),
+        tr("Browse the repository or open an issue on GitHub."),
         &links,
     );
-    card_note(&about, "Lucide icons include ISC and MIT license notices.");
+    card_note(
+        &about,
+        tr("Lucide icons include ISC and MIT license notices."),
+    );
 
     let actions = dialog_actions();
-    let cancel = gtk::Button::with_label("Cancel");
-    let apply = gtk::Button::with_label("Apply");
+    let cancel = gtk::Button::with_label(tr("Cancel"));
+    let apply = gtk::Button::with_label(tr("Apply"));
     apply.add_css_class("suggested-action");
     actions.append(&cancel);
     actions.append(&apply);
@@ -526,11 +576,19 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
 
 fn build_navigation(stack: &gtk::Stack) -> gtk::Box {
     const ITEMS: &[(&str, &str, &str)] = &[
-        ("workflow", "Workflow", "commander-settings-2-symbolic"),
-        ("keyboard", "Keyboard", "commander-key-round-symbolic"),
-        ("appearance", "Appearance", "commander-eye-symbolic"),
-        ("privacy", "History", "commander-rotate-ccw-clock-symbolic"),
-        ("about", "About", "commander-info-symbolic"),
+        (
+            "workflow",
+            mark("Workflow"),
+            "commander-settings-2-symbolic",
+        ),
+        ("keyboard", mark("Keyboard"), "commander-key-round-symbolic"),
+        ("appearance", mark("Appearance"), "commander-eye-symbolic"),
+        (
+            "privacy",
+            mark("History"),
+            "commander-rotate-ccw-clock-symbolic",
+        ),
+        ("about", mark("About"), "commander-info-symbolic"),
     ];
 
     let rail = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -544,6 +602,7 @@ fn build_navigation(stack: &gtk::Stack) -> gtk::Box {
 
     let mut rows = Vec::with_capacity(ITEMS.len());
     for &(id, title, icon_name) in ITEMS {
+        let title = tr(title);
         let item = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         item.add_css_class("settings-nav-item");
         let icon = gtk::Image::from_icon_name(icon_name);
@@ -742,19 +801,31 @@ fn populate_shortcuts(ui: &Rc<SettingsUi>) {
         let binding = keymap.binding_label(definition.id);
         if !palette_query_matches(
             &query,
-            &[definition.label, definition.id.as_str(), &binding],
+            &[
+                definition.label(),
+                definition.label,
+                definition.id.as_str(),
+                &binding,
+            ],
         ) {
             continue;
         }
         let container = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let unassigned = binding.is_empty();
-        let button = gtk::Button::with_label(if unassigned { "Unassigned" } else { &binding });
+        let button = gtk::Button::with_label(if unassigned {
+            tr("Unassigned")
+        } else {
+            &binding
+        });
         button.add_css_class("settings-binding");
         if unassigned {
             button.add_css_class("settings-binding-unassigned");
         }
-        button.set_tooltip_text(Some(&format!("Change shortcut for {}", definition.label)));
-        row(&container, definition.label, "", &button);
+        button.set_tooltip_text(Some(&tr!(
+            "Change shortcut for {name}",
+            name = definition.label()
+        )));
+        row(&container, definition.label(), "", &button);
         ui.shortcuts.append(&container);
         button.connect_clicked({
             let ui = Rc::downgrade(ui);
@@ -773,41 +844,42 @@ fn capture_shortcut(ui: &Rc<SettingsUi>, command: CommandId, parent: &gtk::Butto
         .iter()
         .find(|definition| definition.id == command)
         .unwrap()
-        .label;
-    let (dialog, view) = utility_dialog(title, 440, 320, "shortcut-capture-dialog");
+        .label();
+    let (dialog, view) = utility_dialog(title, 440, 0, "shortcut-capture-dialog");
+    let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     root.add_css_class("dialog-body");
     note(
         &root,
-        "Press a key combination below, then Enter to assign. Tab moves between controls; Escape cancels. This replaces the action’s current shortcuts.",
+        tr(
+            "Press a key combination below, then Enter to assign. Tab moves between controls; Escape cancels. This replaces the action’s current shortcuts.",
+        ),
     );
-    let capture = gtk::Button::with_label("Press shortcut…");
+    let capture = gtk::Button::with_label(tr("Press shortcut…"));
     capture.add_css_class("shortcut-recorder");
     capture.set_hexpand(true);
     root.append(&capture);
-    let status = gtk::Label::new(Some(
+    let status = gtk::Label::new(Some(tr(
         "Use modifiers such as Ctrl, Alt, or Shift, or a function key.",
-    ));
+    )));
     status.set_wrap(true);
     status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     status.set_xalign(0.0);
     status.add_css_class("settings-description");
     status.add_css_class("shortcut-status");
     root.append(&status);
-    let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    spacer.set_vexpand(true);
-    root.append(&spacer);
+    outer.append(&root);
     let actions = dialog_actions();
-    let clear = gtk::Button::with_label("Remove");
-    let cancel = gtk::Button::with_label("Cancel");
-    let assign = gtk::Button::with_label("Assign");
+    let clear = gtk::Button::with_label(tr("Remove"));
+    let cancel = gtk::Button::with_label(tr("Cancel"));
+    let assign = gtk::Button::with_label(tr("Assign"));
     assign.add_css_class("suggested-action");
     assign.set_sensitive(false);
     actions.append(&clear);
     actions.append(&cancel);
     actions.append(&assign);
-    root.append(&actions);
-    view.set_content(Some(&root));
+    outer.append(&actions);
+    view.set_content(Some(&outer));
     let pending = Rc::new(RefCell::new(None::<String>));
     let keymap = ui.draft.borrow().keymap();
     let keys = gtk::EventControllerKey::new();
@@ -865,26 +937,31 @@ fn capture_shortcut(ui: &Rc<SettingsUi>, command: CommandId, parent: &gtk::Butto
             status.remove_css_class("shortcut-status-ready");
             if !gtk::accelerator_valid(key, modifiers) {
                 status.add_css_class("shortcut-status-error");
-                status.set_text("That key is reserved for navigation. Try adding Ctrl or Alt.");
+                status.set_text(tr(
+                    "That key is reserved for navigation. Try adding Ctrl or Alt.",
+                ));
                 assign.set_sensitive(false);
                 *pending.borrow_mut() = None;
                 return glib::Propagation::Stop;
             }
             let accelerator = gtk::accelerator_name(key, modifiers).to_string();
-            capture.set_label(&gtk::accelerator_get_label(key, modifiers));
+            capture.set_label(&crate::commands::shortcut_label(key, modifiers));
             let conflict = keymap
                 .command_for(key, modifiers)
                 .filter(|other| *other != command)
                 .and_then(|other| COMMANDS.iter().find(|definition| definition.id == other));
             if let Some(definition) = conflict {
                 status.add_css_class("shortcut-status-warning");
-                status.set_text(&format!(
-                    "Used by “{}”. Assign moves this shortcut to “{title}”.",
-                    definition.label
+                status.set_text(&tr!(
+                    "Used by “{name}”. Assign moves this shortcut to “{title}”.",
+                    name = definition.label(),
+                    title
                 ));
             } else {
                 status.add_css_class("shortcut-status-ready");
-                status.set_text("Ready to assign. Changes take effect when you Apply settings.");
+                status.set_text(tr(
+                    "Ready to assign. Changes take effect when you Apply settings.",
+                ));
             }
             *pending.borrow_mut() = Some(accelerator);
             assign.set_sensitive(true);

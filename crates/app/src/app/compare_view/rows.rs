@@ -34,12 +34,14 @@ fn render_choice(
     check.set_active(result.full());
     let protected = (entry.protected || result.partial()) && result.kind == ReviewKind::Trash;
     action.set_text(if protected {
-        "Keep folder"
+        tr("Keep folder")
     } else {
         result.kind.label()
     });
     action.set_tooltip_text(if protected {
-        Some("Only checked children will move to Trash. Other items keep this folder in place.")
+        Some(tr(
+            "Only checked children will move to Trash. Other items keep this folder in place.",
+        ))
     } else {
         None
     });
@@ -61,7 +63,11 @@ fn render_choice(
     });
     if directory {
         if result.total > 0 {
-            size.set_text(&format!("{} of {} selected", result.selected, result.total));
+            size.set_text(&tr!(
+                "{selected} of {total} selected",
+                selected = result.selected,
+                total = result.total
+            ));
         } else {
             size.set_text("");
         }
@@ -132,8 +138,8 @@ impl Comparison {
                 size: size.downgrade(),
                 action: action.downgrade(),
             });
-            let diff = power_tools::button("Compare files");
-            diff.set_tooltip_text(Some("Show left and right files side by side"));
+            let diff = power_tools::button(tr("Compare files"));
+            diff.set_tooltip_text(Some(tr("Show left and right files side by side")));
             diff.add_css_class("flat");
             row.append(&check);
             row.append(&action);
@@ -265,9 +271,9 @@ impl Comparison {
         self.empty.set_visible(rows.is_empty());
         if rows.is_empty() {
             self.empty.set_text(match filter {
-                Filter::Changes => "No changes in this direction",
-                Filter::All => "No items to compare",
-                _ => "No items match this filter",
+                Filter::Changes => tr("No changes in this direction"),
+                Filter::All => tr("No items to compare"),
+                _ => tr("No items match this filter"),
             });
         }
         self.update_selection();
@@ -311,59 +317,83 @@ impl Comparison {
         let plan = review.snapshot();
         let reverse = plan.direction == SyncDirection::RightToLeft;
         let direction = if reverse {
-            "Right → Left"
+            tr("Right → Left")
         } else {
-            "Left → Right"
+            tr("Left → Right")
         };
         let mode = if self.mirror.is_active() {
-            "Mirror"
+            tr("Mirror")
         } else {
-            "Update"
+            tr("Update")
         };
         let shown = self.store.n_items();
-        self.route
-            .set_text(&format!("{direction} · {mode} · {shown} shown"));
+        self.route.set_text(&tr!(
+            "{direction} · {mode} · {shown} shown",
+            direction,
+            mode,
+            shown
+        ));
         let totals = review.totals();
         let n = totals.changes();
         let replacements = totals.replacements;
-        let suffix = if replacements == 1 { "" } else { "s" };
-        let mut summary = format!(
-            "{} new · {replacements} replacement{suffix} · {} to Trash",
-            totals.new, totals.trash
+        let mut summary = tr_n!(
+            replacements,
+            "{new} new · {replacements} replacement · {trash} to Trash",
+            "{new} new · {replacements} replacements · {trash} to Trash",
+            new = totals.new,
+            trash = totals.trash
         );
         if hidden > 0 {
-            summary.push_str(&format!(" · {hidden} selected outside this filter"));
+            summary.push_str(&tr!(" · {hidden} selected outside this filter", hidden));
         }
         if totals.conflicts > 0 {
-            summary.push_str(" · Uncheck conflicts or resolve them and compare again.");
+            summary.push_str(tr(
+                " · Uncheck conflicts or resolve them and compare again.",
+            ));
             self.summary.add_css_class("warning");
         } else {
             self.summary.remove_css_class("warning");
         }
         self.summary.set_text(&summary);
         let basis = if plan.verified {
-            "SHA-256"
+            tr("SHA-256")
         } else {
-            "sizes and modification times"
+            tr("sizes and modification times")
         };
         let available = self.available.get()[usize::from(!reverse)];
         let free = available.map_or_else(
-            || "Free space unknown".into(),
-            |bytes| format!("{} available", format_size(bytes, EntryKind::File)),
+            || tr("Free space unknown").into(),
+            |bytes| {
+                tr!(
+                    "{size} available",
+                    size = format_size(bytes, EntryKind::File)
+                )
+            },
         );
         let required = format_size(totals.bytes, EntryKind::File);
         let low = available.is_some_and(|bytes| totals.bytes > bytes);
-        let warning = if low { " · Insufficient space" } else { "" };
-        self.space.set_text(&format!(
-            "{required} required · {free}{warning} · Compared by {basis}"
+        let warning = if low {
+            tr(" · Insufficient space")
+        } else {
+            ""
+        };
+        self.space.set_text(&tr!(
+            "{required} required · {free}{warning} · Compared by {basis}",
+            required,
+            free,
+            warning,
+            basis
         ));
         if low {
             self.space.add_css_class("warning");
         } else {
             self.space.remove_css_class("warning");
         }
-        let noun = if n == 1 { "change" } else { "changes" };
-        self.apply.set_label(&format!("Apply {n} {noun}"));
+        self.apply.set_label(&tr_n!(
+            count = n,
+            "Apply {count} change",
+            "Apply {count} changes"
+        ));
         self.apply
             .set_sensitive(n > 0 && totals.conflicts == 0 && !self.busy.get());
     }

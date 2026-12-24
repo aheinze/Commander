@@ -18,9 +18,21 @@ pub(super) fn dialog_banner(icon_name: &str, message: &str, variant: &str) -> gt
     label.set_hexpand(true);
     label.set_wrap(true);
     label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    // Without a limit, one long sentence asks for the width of a whole screen.
+    label.set_max_width_chars(62);
     banner.append(&icon);
     banner.append(&label);
     banner
+}
+
+/// The quoted name of an item, for headings that should not hold a whole path.
+fn quoted_name(path: &VPath) -> String {
+    tr!(
+        "“{name}”",
+        name = path
+            .file_name()
+            .map_or_else(|| path.to_string(), display_name)
+    )
 }
 
 pub(super) fn focus_dialog_entry(entry: &gtk::Entry, selection_end: Option<i32>) {
@@ -50,11 +62,11 @@ pub(super) fn show_unlock_pdf_preview_dialog(path: VPath, sender: &ComponentSend
         .file_name()
         .map_or_else(|| path.to_string(), display_name);
     let dialog = AlertSheet::new(
-        Some("Unlock PDF Preview"),
-        Some(&format!("Enter the password to preview “{name}”.")),
+        Some(tr("Unlock PDF Preview")),
+        Some(&tr!("Enter the password to preview “{name}”.", name)),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("unlock", "Unlock");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("unlock", tr("Unlock"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("unlock"));
     dialog.set_response_appearance("unlock", adw::ResponseAppearance::Suggested);
@@ -63,8 +75,8 @@ pub(super) fn show_unlock_pdf_preview_dialog(path: VPath, sender: &ComponentSend
     let entry = gtk::PasswordEntry::new();
     entry.set_show_peek_icon(true);
     entry.set_activates_default(true);
-    entry.update_property(&[gtk::accessible::Property::Label("PDF password")]);
-    dialog.set_extra_child(Some(&form_row("Password", &entry)));
+    entry.update_property(&[gtk::accessible::Property::Label(tr("PDF password"))]);
+    dialog.set_extra_child(Some(&form_row(tr("Password"), &entry)));
     {
         let dialog = dialog.clone();
         entry.connect_changed(move |entry| {
@@ -98,11 +110,13 @@ pub(super) fn show_columns_dialog(
         return;
     };
     let dialog = AlertSheet::new(
-        Some("List View Columns"),
-        Some("Choose which columns appear in Details view. Drag headers to reorder."),
+        Some(tr("List View Columns")),
+        Some(tr(
+            "Choose which columns appear in Details view. Drag headers to reorder.",
+        )),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("apply", "Apply");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("apply", tr("Apply"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("apply"));
     dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
@@ -110,12 +124,12 @@ pub(super) fn show_columns_dialog(
     let container = gtk::Box::new(gtk::Orientation::Vertical, 10);
 
     let columns_header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-    let columns_eyebrow = gtk::Label::new(Some("Visible Columns"));
+    let columns_eyebrow = gtk::Label::new(Some(tr("Visible Columns")));
     columns_eyebrow.set_xalign(0.0);
     columns_eyebrow.set_hexpand(true);
     columns_eyebrow.add_css_class("dialog-eyebrow");
     columns_eyebrow.set_margin_top(0);
-    let reset = gtk::Button::with_label("Reset to Defaults");
+    let reset = gtk::Button::with_label(tr("Reset to Defaults"));
     reset.add_css_class("flat");
     reset.add_css_class("settings-link");
     columns_header.append(&columns_eyebrow);
@@ -124,17 +138,17 @@ pub(super) fn show_columns_dialog(
 
     let columns_card = gtk::Box::new(gtk::Orientation::Vertical, 4);
     columns_card.add_css_class("dialog-card");
-    let size = gtk::CheckButton::with_label("Size");
+    let size = gtk::CheckButton::with_label(tr("Size"));
     size.set_active(current.size);
-    let modified = gtk::CheckButton::with_label("Modified");
+    let modified = gtk::CheckButton::with_label(tr("Modified"));
     modified.set_active(current.modified);
-    let kind = gtk::CheckButton::with_label("Type");
+    let kind = gtk::CheckButton::with_label(tr("Type"));
     kind.set_active(current.kind);
-    let permissions = gtk::CheckButton::with_label("Permissions");
+    let permissions = gtk::CheckButton::with_label(tr("Permissions"));
     permissions.set_active(current.permissions);
-    let owner = gtk::CheckButton::with_label("Owner (uid:gid)");
+    let owner = gtk::CheckButton::with_label(tr("Owner (uid:gid)"));
     owner.set_active(current.owner);
-    let symlink_target = gtk::CheckButton::with_label("Symlink Target");
+    let symlink_target = gtk::CheckButton::with_label(tr("Symlink Target"));
     symlink_target.set_active(current.symlink_target);
     for button in [
         &size,
@@ -146,14 +160,14 @@ pub(super) fn show_columns_dialog(
     ] {
         columns_card.append(button);
     }
-    let name_note = gtk::Label::new(Some("Name is always shown."));
+    let name_note = gtk::Label::new(Some(tr("Name is always shown.")));
     name_note.set_xalign(0.0);
     name_note.set_margin_top(4);
     name_note.add_css_class("dialog-hint");
     columns_card.append(&name_note);
     container.append(&columns_card);
 
-    let behavior_eyebrow = gtk::Label::new(Some("Behavior"));
+    let behavior_eyebrow = gtk::Label::new(Some(tr("Behavior")));
     behavior_eyebrow.set_xalign(0.0);
     behavior_eyebrow.add_css_class("dialog-eyebrow");
     behavior_eyebrow.set_margin_top(2);
@@ -161,11 +175,11 @@ pub(super) fn show_columns_dialog(
 
     let behavior_card = gtk::Box::new(gtk::Orientation::Vertical, 4);
     behavior_card.add_css_class("dialog-card");
-    let inline_folder_sizes = gtk::CheckButton::with_label("Calculate folder sizes inline");
+    let inline_folder_sizes = gtk::CheckButton::with_label(tr("Calculate folder sizes inline"));
     inline_folder_sizes.set_active(current.inline_folder_sizes);
-    let folder_hint = gtk::Label::new(Some(
+    let folder_hint = gtk::Label::new(Some(tr(
         "Computes recursive folder sizes in the background; can be slower on large trees.",
-    ));
+    )));
     folder_hint.set_xalign(0.0);
     folder_hint.set_wrap(true);
     folder_hint.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -239,24 +253,24 @@ pub(super) fn show_create_link_dialog(
         return;
     };
     let title = if symbolic {
-        "Create Symbolic Link"
+        tr("Create Symbolic Link")
     } else {
-        "Create Hard Link"
+        tr("Create Hard Link")
     };
     let description = if symbolic {
-        format!(
-            "Create a symbolic link inside {}.",
-            destination.as_path().display()
+        tr!(
+            "A symbolic link in {name} that opens the target below.",
+            name = quoted_name(&destination)
         )
     } else {
-        format!(
-            "Create a hard link inside {}.",
-            destination.as_path().display()
+        tr!(
+            "A second name in {name} for the same file contents.",
+            name = quoted_name(&destination)
         )
     };
     let dialog = AlertSheet::new(Some(title), Some(&description));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("create", "Create");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("create", tr("Create"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("create"));
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
@@ -265,7 +279,7 @@ pub(super) fn show_create_link_dialog(
     box_container.add_css_class("dialog-card");
     let default_name = target
         .file_name()
-        .map_or_else(|| "link".to_owned(), display_name);
+        .map_or_else(|| tr("link").to_owned(), display_name);
     let suggested_name = if destination
         .join_name(OsStr::new(&default_name))
         .as_path()
@@ -276,25 +290,25 @@ pub(super) fn show_create_link_dialog(
         default_name
     };
     let name_entry = gtk::Entry::new();
-    name_entry.set_placeholder_text(Some("Link name"));
+    name_entry.set_placeholder_text(Some(tr("Link name")));
     name_entry.set_text(&suggested_name);
     name_entry.set_activates_default(true);
-    box_container.append(&form_row("Link name", &name_entry));
+    box_container.append(&form_row(tr("Link name"), &name_entry));
 
     let target_entry = gtk::Entry::new();
-    target_entry.set_placeholder_text(Some("Target path"));
+    target_entry.set_placeholder_text(Some(tr("Target path")));
     target_entry.set_text(&target.to_string());
     target_entry.add_css_class("monospace");
     target_entry.set_activates_default(true);
     if symbolic {
-        box_container.append(&form_row("Target", &target_entry));
+        box_container.append(&form_row(tr("Target"), &target_entry));
     } else {
         let target_chip = gtk::Label::new(Some(&target.to_string()));
         target_chip.set_xalign(0.0);
         target_chip.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         target_chip.set_tooltip_text(Some(&target.to_string()));
         target_chip.add_css_class("remote-error-address");
-        box_container.append(&form_row("Target", &target_chip));
+        box_container.append(&form_row(tr("Target"), &target_chip));
     }
     dialog.set_extra_child(Some(&box_container));
 
@@ -352,25 +366,25 @@ pub(super) fn show_edit_symlink_dialog(
         return;
     };
     let dialog = AlertSheet::new(
-        Some("Edit Symlink Target"),
-        Some(&format!(
-            "Update the destination for {}.",
-            link.as_path().display()
+        Some(tr("Edit Symlink Target")),
+        Some(&tr!(
+            "Choose where {name} points.",
+            name = quoted_name(&link)
         )),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("save", "Update");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("save", tr("Update"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("save"));
     dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
     dialog.set_response_enabled("save", false);
 
     let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("Target path"));
+    entry.set_placeholder_text(Some(tr("Target path")));
     entry.set_text(&current_target);
     entry.add_css_class("monospace");
     entry.set_activates_default(true);
-    dialog.set_extra_child(Some(&form_row("Target", &entry)));
+    dialog.set_extra_child(Some(&form_row(tr("Target"), &entry)));
     {
         let dialog = dialog.clone();
         let original = current_target.clone();
@@ -399,16 +413,13 @@ pub(super) fn show_empty_trash_dialog(sender: &ComponentSender<AppModel>) {
         return;
     };
     let dialog = AlertSheet::new(
-        Some("Empty Trash?"),
-        Some("Permanently delete every item currently in Trash."),
+        Some(tr("Empty Trash?")),
+        Some(tr(
+            "Everything in Trash will be deleted permanently. You can’t undo this.",
+        )),
     );
-    dialog.set_extra_child(Some(&dialog_banner(
-        "commander-triangle-alert-symbolic",
-        "This permanently erases all items in Trash and cannot be undone.",
-        "dialog-banner-warning",
-    )));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("empty", "Empty Trash");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("empty", tr("Empty Trash"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("cancel"));
     dialog.set_response_appearance("empty", adw::ResponseAppearance::Destructive);
@@ -434,15 +445,16 @@ pub(super) fn show_new_from_template_dialog(
             .as_ref()
             .map_or_else(|| "~/Templates".to_owned(), |p| p.display().to_string());
         let dialog = AlertSheet::new(
-            Some("No Templates Found"),
-            Some(&format!(
-                "Add starter files or folders to {folder} to create new items from templates."
+            Some(tr("No Templates Found")),
+            Some(&tr!(
+                "Add starter files or folders to {folder} to create new items from templates.",
+                folder
             )),
         );
-        dialog.add_response("close", "Close");
+        dialog.add_response("close", tr("Close"));
         dialog.set_close_response("close");
         if let Some(templates_dir) = dir {
-            dialog.add_response("open", "Open Templates Folder");
+            dialog.add_response("open", tr("Open Templates Folder"));
             dialog.set_default_response(Some("open"));
             dialog.set_response_appearance("open", adw::ResponseAppearance::Suggested);
             let input = sender.input_sender().clone();
@@ -458,11 +470,11 @@ pub(super) fn show_new_from_template_dialog(
     }
 
     let dialog = AlertSheet::new(
-        Some("New From Template"),
-        Some("Choose a template and enter a name for the new item."),
+        Some(tr("New From Template")),
+        Some(tr("Choose a template and enter a name for the new item.")),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("create", "Create");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("create", tr("Create"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("create"));
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
@@ -473,7 +485,7 @@ pub(super) fn show_new_from_template_dialog(
     let dropdown = gtk::DropDown::from_strings(&names);
     dropdown.set_selected(0);
     let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("Item name"));
+    entry.set_placeholder_text(Some(tr("Item name")));
     let initial_name =
         crate::features::templates::unique_template_name(&destination, &templates[0].name);
     entry.set_text(&initial_name);
@@ -514,8 +526,8 @@ pub(super) fn show_new_from_template_dialog(
             }
         });
     }
-    box_container.append(&form_row("Template", &dropdown));
-    box_container.append(&form_row("Name", &entry));
+    box_container.append(&form_row(tr("Template"), &dropdown));
+    box_container.append(&form_row(tr("Name"), &entry));
     dialog.set_extra_child(Some(&box_container));
 
     let initial_is_dir = templates[0].path.as_path().is_dir();
@@ -544,18 +556,18 @@ pub(super) fn show_new_directory_dialog(sender: &ComponentSender<AppModel>) {
         return;
     };
     let dialog = AlertSheet::new(
-        Some("New Folder"),
-        Some("Create a folder in the active pane."),
+        Some(tr("New Folder")),
+        Some(tr("Create a folder in the active pane.")),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("create", "Create");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("create", tr("Create"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("create"));
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
     let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("Folder name"));
-    entry.update_property(&[gtk::accessible::Property::Label("Folder name")]);
-    entry.set_text("Untitled Folder");
+    entry.set_placeholder_text(Some(tr("Folder name")));
+    entry.update_property(&[gtk::accessible::Property::Label(tr("Folder name"))]);
+    entry.set_text(tr("Untitled Folder"));
     entry.set_activates_default(true);
     {
         let dialog = dialog.clone();
@@ -584,19 +596,21 @@ pub(super) fn show_save_workspace_dialog(sender: &ComponentSender<AppModel>) {
         return;
     };
     let dialog = AlertSheet::new(
-        Some("Save Current Workspace"),
-        Some("Store the current tabs, views, and layout as a reusable workspace."),
+        Some(tr("Save Current Workspace")),
+        Some(tr(
+            "Store the current tabs, views, and layout as a reusable workspace.",
+        )),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("save", "Save");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("save", tr("Save"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("save"));
     dialog.set_response_appearance("save", adw::ResponseAppearance::Suggested);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let name = gtk::Entry::new();
-    name.set_placeholder_text(Some("Workspace name"));
-    name.update_property(&[gtk::accessible::Property::Label("Workspace name")]);
-    name.set_text("Workspace");
+    name.set_placeholder_text(Some(tr("Workspace name")));
+    name.update_property(&[gtk::accessible::Property::Label(tr("Workspace name"))]);
+    name.set_text(tr("Workspace"));
     name.set_activates_default(true);
     {
         let dialog = dialog.clone();
@@ -604,7 +618,9 @@ pub(super) fn show_save_workspace_dialog(sender: &ComponentSender<AppModel>) {
             dialog.set_response_enabled("save", !entry.text().trim().is_empty());
         });
     }
-    let hint = gtk::Label::new(Some("Saving with an existing name updates that workspace."));
+    let hint = gtk::Label::new(Some(tr(
+        "Saving with an existing name updates that workspace.",
+    )));
     hint.set_xalign(0.0);
     hint.set_wrap(true);
     hint.add_css_class("dialog-hint");
@@ -625,13 +641,14 @@ pub(super) fn show_update_workspace_dialog(index: usize, name: &str, input: relm
         return;
     };
     let dialog = AlertSheet::new(
-        Some("Update Workspace?"),
-        Some(&format!(
-            "Replace the saved “{name}” setup with the current pane tabs and layout?"
+        Some(tr("Update Workspace?")),
+        Some(&tr!(
+            "Replace the saved “{name}” setup with the current pane tabs and layout?",
+            name
         )),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("update", "Update");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("update", tr("Update"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("update"));
     dialog.set_response_appearance("update", adw::ResponseAppearance::Suggested);
@@ -646,18 +663,18 @@ pub(super) fn show_rename_workspace_dialog(index: usize, name: &str, input: relm
         return;
     };
     let dialog = AlertSheet::new(
-        Some("Rename Workspace"),
-        Some("Choose a unique name for this saved setup."),
+        Some(tr("Rename Workspace")),
+        Some(tr("Choose a unique name for this saved setup.")),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("rename", "Rename");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("rename", tr("Rename"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("rename"));
     dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
     dialog.set_response_enabled("rename", false);
     let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("Workspace name"));
-    entry.update_property(&[gtk::accessible::Property::Label("Workspace name")]);
+    entry.set_placeholder_text(Some(tr("Workspace name")));
+    entry.update_property(&[gtk::accessible::Property::Label(tr("Workspace name"))]);
     entry.set_text(name);
     entry.set_activates_default(true);
     {
@@ -685,13 +702,14 @@ pub(super) fn show_delete_workspace_dialog(index: usize, name: &str, input: relm
         return;
     };
     let dialog = AlertSheet::new(
-        Some("Delete Workspace?"),
-        Some(&format!(
-            "Remove “{name}”? Your files and folders will not be changed."
+        Some(tr("Delete Workspace?")),
+        Some(&tr!(
+            "Remove “{name}”? Your files and folders will not be changed.",
+            name
         )),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("delete", "Delete");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("delete", tr("Delete"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("cancel"));
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
@@ -706,18 +724,18 @@ pub(super) fn show_new_favorite_group_dialog(sender: &ComponentSender<AppModel>)
         return;
     };
     let dialog = AlertSheet::new(
-        Some("New Favorite Group"),
-        Some("Create a named section in the Favorites sidebar."),
+        Some(tr("New Favorite Group")),
+        Some(tr("Create a named section in the Favorites sidebar.")),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("create", "Create");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("create", tr("Create"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("create"));
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
     dialog.set_response_enabled("create", false);
     let name = gtk::Entry::new();
-    name.set_placeholder_text(Some("Projects"));
-    name.update_property(&[gtk::accessible::Property::Label("Favorite group name")]);
+    name.set_placeholder_text(Some(tr("Projects")));
+    name.update_property(&[gtk::accessible::Property::Label(tr("Favorite group name"))]);
     name.set_activates_default(true);
     {
         let dialog = dialog.clone();
@@ -747,17 +765,19 @@ pub(super) fn show_rename_favorite_dialog(
         return;
     };
     let dialog = AlertSheet::new(
-        Some("Rename Favorite"),
-        Some("Change this shortcut’s label. The folder name stays the same."),
+        Some(tr("Rename Favorite")),
+        Some(tr(
+            "Change this shortcut’s label. The folder name stays the same.",
+        )),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("rename", "Rename");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("rename", tr("Rename"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("rename"));
     dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
     let entry = gtk::Entry::new();
-    entry.update_property(&[gtk::accessible::Property::Label("Favorite name")]);
+    entry.update_property(&[gtk::accessible::Property::Label(tr("Favorite name"))]);
     let folder_name = path
         .file_name()
         .map_or_else(|| path.to_string(), display_name);
@@ -765,7 +785,10 @@ pub(super) fn show_rename_favorite_dialog(
     entry.set_text(name);
     entry.set_activates_default(true);
     content.append(&entry);
-    let hint = gtk::Label::new(Some(&format!("Leave blank to use “{folder_name}”.")));
+    let hint = gtk::Label::new(Some(&tr!(
+        "Leave blank to use “{folder_name}”.",
+        folder_name
+    )));
     hint.set_xalign(0.0);
     hint.set_wrap(true);
     hint.add_css_class("dialog-hint");
@@ -813,19 +836,19 @@ fn shortcut_category(id: CommandId) -> &'static str {
                 | "focus-sidebar"
         )
     {
-        "Navigation"
+        tr("Navigation")
     } else if slug.contains("select")
         || slug.contains("filter")
         || slug.contains("search")
         || slug == "clear-layered"
     {
-        "Selection & Search"
+        tr("Selection & Search")
     } else if slug.contains("tab")
         || slug.contains("pane")
         || slug.contains("window")
         || slug.contains("workspace")
     {
-        "Tabs, Panes & Windows"
+        tr("Tabs, Panes & Windows")
     } else if slug.contains("view")
         || slug.contains("sort")
         || slug.contains("hidden")
@@ -837,7 +860,7 @@ fn shortcut_category(id: CommandId) -> &'static str {
         || slug.contains("zoom")
         || slug.contains("terminal")
     {
-        "View & Layout"
+        tr("View & Layout")
     } else if matches!(
         slug,
         "copy"
@@ -862,9 +885,9 @@ fn shortcut_category(id: CommandId) -> &'static str {
             | "permissions"
             | "quick-edit"
     ) {
-        "File Operations"
+        tr("File Operations")
     } else {
-        "Tools & Utilities"
+        tr("Tools & Utilities")
     }
 }
 
@@ -872,12 +895,12 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
     let Some(parent) = relm4::main_application().active_window() else {
         return;
     };
-    let (dialog, view) = utility_dialog("Keyboard Shortcuts", 560, 640, "shortcuts-dialog");
+    let (dialog, view) = utility_dialog(tr("Keyboard Shortcuts"), 560, 640, "shortcuts-dialog");
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let search_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     search_bar.add_css_class("dialog-search-bar");
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Filter shortcuts…"));
+    search.set_placeholder_text(Some(tr("Filter shortcuts…")));
     search.set_hexpand(true);
     search.add_css_class("dialog-search");
     let count_pill = gtk::Label::new(None);
@@ -892,12 +915,12 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
     list_root.add_css_class("shortcut-list");
 
     const CATEGORY_ORDER: &[&str] = &[
-        "Navigation",
-        "File Operations",
-        "Selection & Search",
-        "View & Layout",
-        "Tabs, Panes & Windows",
-        "Tools & Utilities",
+        mark("Navigation"),
+        mark("File Operations"),
+        mark("Selection & Search"),
+        mark("View & Layout"),
+        mark("Tabs, Panes & Windows"),
+        mark("Tools & Utilities"),
     ];
     let mut grouped: Vec<(&'static str, Vec<&CommandDefinition>)> = CATEGORY_ORDER
         .iter()
@@ -920,7 +943,7 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
             continue;
         }
         let section = gtk::Box::new(gtk::Orientation::Vertical, 6);
-        let eyebrow = gtk::Label::new(Some(category));
+        let eyebrow = gtk::Label::new(Some(tr(category)));
         eyebrow.set_xalign(0.0);
         eyebrow.add_css_class("dialog-eyebrow");
         eyebrow.set_margin_top(2);
@@ -934,13 +957,13 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
             let binding_text = keymap.binding_label(definition.id);
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             row.add_css_class("shortcut-row");
-            let label = gtk::Label::new(Some(definition.label));
+            let label = gtk::Label::new(Some(definition.label()));
             label.set_xalign(0.0);
             label.set_hexpand(true);
             label.set_ellipsize(gtk::pango::EllipsizeMode::End);
             row.append(&label);
             if binding_text.is_empty() {
-                let unbound = gtk::Label::new(Some("Not bound"));
+                let unbound = gtk::Label::new(Some(tr("Not bound")));
                 unbound.add_css_class("shortcut-unbound");
                 row.append(&unbound);
             } else {
@@ -949,7 +972,7 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
             card.append(&row);
             section_rows.push((
                 row,
-                definition.label.to_ascii_lowercase(),
+                definition.label().to_lowercase(),
                 binding_text.to_ascii_lowercase(),
             ));
         }
@@ -967,7 +990,7 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
     let empty_icon = gtk::Image::from_icon_name("commander-search-symbolic");
     empty_icon.set_pixel_size(28);
     empty_icon.add_css_class("dim-label");
-    let empty_label = gtk::Label::new(Some("No matching shortcuts."));
+    let empty_label = gtk::Label::new(Some(tr("No matching shortcuts.")));
     empty_label.add_css_class("dim-label");
     empty.append(&empty_icon);
     empty.append(&empty_label);
@@ -996,7 +1019,10 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
             count_pill.set_label(&format!("{visible}"));
             empty.set_visible(visible == 0);
             if visible == 0 {
-                empty_label.set_label(&format!("No shortcuts match “{}”.", search.text().trim()));
+                empty_label.set_label(&tr!(
+                    "No shortcuts match “{query}”.",
+                    query = search.text().trim()
+                ));
             }
         });
     }
@@ -1066,16 +1092,19 @@ pub(super) fn show_new_file_dialog(sender: &ComponentSender<AppModel>) {
     let Some(window) = relm4::main_application().active_window() else {
         return;
     };
-    let dialog = AlertSheet::new(Some("New File"), Some("Create a file in the active pane."));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("create", "Create");
+    let dialog = AlertSheet::new(
+        Some(tr("New File")),
+        Some(tr("Create a file in the active pane.")),
+    );
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("create", tr("Create"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("create"));
     dialog.set_response_appearance("create", adw::ResponseAppearance::Suggested);
     let entry = gtk::Entry::new();
-    entry.set_placeholder_text(Some("untitled.txt"));
-    entry.update_property(&[gtk::accessible::Property::Label("File name")]);
-    entry.set_text("untitled.txt");
+    entry.set_placeholder_text(Some(tr("untitled.txt")));
+    entry.update_property(&[gtk::accessible::Property::Label(tr("File name"))]);
+    entry.set_text(tr("untitled.txt"));
     entry.set_activates_default(true);
     {
         let dialog = dialog.clone();
@@ -1095,7 +1124,10 @@ pub(super) fn show_new_file_dialog(sender: &ComponentSender<AppModel>) {
     dialog.connect_response(Some("create"), move |_, _| {
         let _ = input.send(AppMsg::CreateFile(response_entry.text().to_string()));
     });
-    dialog.focus_entry(&entry, Some(rename_selection_end("untitled.txt", false)));
+    dialog.focus_entry(
+        &entry,
+        Some(rename_selection_end(tr("untitled.txt"), false)),
+    );
     dialog.present(Some(&window));
 }
 
@@ -1103,11 +1135,11 @@ pub(super) fn show_create_archive_dialog(input: relm4::Sender<AppMsg>) {
     let Some(window) = relm4::main_application().active_window() else {
         return;
     };
-    let (dialog, view) = utility_dialog("Create Archive", 470, 0, "create-archive-dialog");
+    let (dialog, view) = utility_dialog(tr("Create Archive"), 470, 0, "create-archive-dialog");
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 12);
     content.add_css_class("dialog-body");
-    let description = gtk::Label::new(Some("Create an archive beside the selected items."));
+    let description = gtk::Label::new(Some(tr("Create an archive beside the selected items.")));
     description.set_xalign(0.0);
     description.add_css_class("dialog-hint");
     content.append(&description);
@@ -1115,17 +1147,17 @@ pub(super) fn show_create_archive_dialog(input: relm4::Sender<AppMsg>) {
     let details_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     details_card.add_css_class("dialog-card");
     let name = gtk::Entry::new();
-    name.set_placeholder_text(Some("Archive name"));
-    name.set_text("Archive");
+    name.set_placeholder_text(Some(tr("Archive name")));
+    name.set_text(tr("Archive"));
     name.set_activates_default(true);
     let format = gtk::DropDown::from_strings(&["ZIP", "7Z", "TAR", "TAR.GZ"]);
-    details_card.append(&form_row("Name", &name));
-    details_card.append(&form_row("Format", &format));
+    details_card.append(&form_row(tr("Name"), &name));
+    details_card.append(&form_row(tr("Format"), &format));
     content.append(&details_card);
 
     let security_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     security_card.add_css_class("dialog-card");
-    let protect = gtk::CheckButton::with_label("Protect with a password");
+    let protect = gtk::CheckButton::with_label(tr("Protect with a password"));
     security_card.append(&protect);
     let password = gtk::PasswordEntry::new();
     password.set_show_peek_icon(true);
@@ -1133,8 +1165,8 @@ pub(super) fn show_create_archive_dialog(input: relm4::Sender<AppMsg>) {
     let confirm = gtk::PasswordEntry::new();
     confirm.set_show_peek_icon(true);
     confirm.set_activates_default(true);
-    let password_row = form_row("Password", &password);
-    let confirm_row = form_row("Confirm", &confirm);
+    let password_row = form_row(tr("Password"), &password);
+    let confirm_row = form_row(tr("Confirm"), &confirm);
     security_card.append(&password_row);
     security_card.append(&confirm_row);
     let help = gtk::Label::new(None);
@@ -1153,9 +1185,9 @@ pub(super) fn show_create_archive_dialog(input: relm4::Sender<AppMsg>) {
     content.append(&validation);
     root.append(&content);
     let actions = dialog_actions();
-    let cancel = gtk::Button::with_label("Cancel");
+    let cancel = gtk::Button::with_label(tr("Cancel"));
     cancel.add_css_class("dialog-button");
-    let create = gtk::Button::with_label("Create");
+    let create = gtk::Button::with_label(tr("Create"));
     create.add_css_class("dialog-button");
     create.add_css_class("suggested-action");
     actions.append(&cancel);
@@ -1194,9 +1226,9 @@ pub(super) fn show_create_archive_dialog(input: relm4::Sender<AppMsg>) {
             password_row.set_visible(protected);
             confirm_row.set_visible(protected);
             help.set_label(match format.selected() {
-                0 => "AES-256 protects file contents. ZIP file names remain visible.",
-                1 => "AES-256 protects file contents and hides file names.",
-                _ => "This format does not support passwords. Choose ZIP or 7Z for encryption.",
+                0 => tr("AES-256 protects file contents. ZIP file names remain visible."),
+                1 => tr("AES-256 protects file contents and hides file names."),
+                _ => tr("This format does not support passwords. Choose ZIP or 7Z for encryption."),
             });
             let name_text = name.text();
             let name_ok = valid_file_name(name_text.trim());
@@ -1213,11 +1245,13 @@ pub(super) fn show_create_archive_dialog(input: relm4::Sender<AppMsg>) {
                 confirm.remove_css_class("error");
             }
             let error_msg = if !name_text.is_empty() && !name_ok {
-                Some("Archive name cannot contain path separators or reserved characters.")
+                Some(tr(
+                    "Archive name cannot contain path separators or reserved characters.",
+                ))
             } else if mismatch {
-                Some("Passwords do not match.")
+                Some(tr("Passwords do not match."))
             } else if protected && password.text().is_empty() {
-                Some("Enter and confirm a password to encrypt the archive.")
+                Some(tr("Enter and confirm a password to encrypt the archive."))
             } else {
                 None
             };
@@ -1310,18 +1344,18 @@ pub(super) fn show_image_conversion_dialog(sender: &ComponentSender<AppModel>) {
         return;
     };
     let dialog = AlertSheet::new(
-        Some("Convert Image"),
-        Some("Create a converted copy next to the source image."),
+        Some(tr("Convert Image")),
+        Some(tr("Create a converted copy next to the source image.")),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("convert", "Convert");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("convert", tr("Convert"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("convert"));
     dialog.set_response_appearance("convert", adw::ResponseAppearance::Suggested);
     let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
     card.add_css_class("dialog-card");
     let format = gtk::DropDown::from_strings(&["PNG", "JPEG", "WebP", "BMP"]);
-    card.append(&form_row("Format", &format));
+    card.append(&form_row(tr("Format"), &format));
     dialog.set_extra_child(Some(&card));
     dialog.focus_widget(&format);
     let input = sender.input_sender().clone();
@@ -1341,15 +1375,17 @@ pub(super) fn show_pdf_tools_dialog(selection_count: usize, sender: &ComponentSe
     let Some(window) = relm4::main_application().active_window() else {
         return;
     };
-    let pdf_noun = if selection_count == 1 { "PDF" } else { "PDFs" };
+
     let dialog = AlertSheet::new(
-        Some("PDF Tools"),
-        Some(&format!(
-            "Process {selection_count} selected {pdf_noun} using native PDF tools."
+        Some(tr("PDF Tools")),
+        Some(&tr_n!(
+            count = selection_count,
+            "Process {count} selected PDF using native PDF tools.",
+            "Process {count} selected PDFs using native PDF tools."
         )),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("run", "Run");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("run", tr("Run"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("run"));
     dialog.set_response_appearance("run", adw::ResponseAppearance::Suggested);
@@ -1358,15 +1394,15 @@ pub(super) fn show_pdf_tools_dialog(selection_count: usize, sender: &ComponentSe
     let card = gtk::Box::new(gtk::Orientation::Vertical, 10);
     card.add_css_class("dialog-card");
     let tool = gtk::DropDown::from_strings(&[
-        "Compress",
-        "Merge",
-        "Extract Pages",
-        "Split into Pages",
-        "Rotate Pages",
-        "Unlock",
+        tr("Compress"),
+        tr("Merge"),
+        tr("Extract Pages"),
+        tr("Split into Pages"),
+        tr("Rotate Pages"),
+        tr("Unlock"),
     ]);
-    card.append(&form_row("Tool", &tool));
-    let hint = gtk::Label::new(Some("Rewrite and compress PDF object streams."));
+    card.append(&form_row(tr("Tool"), &tool));
+    let hint = gtk::Label::new(Some(tr("Rewrite and compress PDF object streams.")));
     hint.set_xalign(0.0);
     hint.set_wrap(true);
     hint.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -1374,25 +1410,25 @@ pub(super) fn show_pdf_tools_dialog(selection_count: usize, sender: &ComponentSe
     card.append(&hint);
 
     let ranges = gtk::Entry::new();
-    ranges.set_placeholder_text(Some("1-3,5 · blank means all for rotate"));
+    ranges.set_placeholder_text(Some(tr("1-3,5 · blank means all for rotate")));
     ranges.set_activates_default(true);
-    let range_row = form_row("Pages", &ranges);
+    let range_row = form_row(tr("Pages"), &ranges);
     range_row.set_visible(false);
     card.append(&range_row);
 
     let rotation = gtk::DropDown::from_strings(&["90°", "180°", "270°"]);
-    let rotation_row = form_row("Rotation", &rotation);
+    let rotation_row = form_row(tr("Rotation"), &rotation);
     rotation_row.set_visible(false);
     card.append(&rotation_row);
 
     let password = gtk::PasswordEntry::new();
     password.set_show_peek_icon(true);
     password.set_activates_default(true);
-    let password_row = form_row("Password", &password);
+    let password_row = form_row(tr("Password"), &password);
     password_row.set_visible(false);
     card.append(&password_row);
 
-    let other_pane = gtk::CheckButton::with_label("Save output in the other pane");
+    let other_pane = gtk::CheckButton::with_label(tr("Save output in the other pane"));
     card.append(&other_pane);
     content.append(&card);
 
@@ -1420,20 +1456,20 @@ pub(super) fn show_pdf_tools_dialog(selection_count: usize, sender: &ComponentSe
             rotation_row.set_visible(selected == 4);
             password_row.set_visible(selected == 5);
             hint.set_label(match selected {
-                0 => "Rewrite and compress PDF object streams.",
-                1 => "Combine selected PDFs in their current selection order.",
-                2 => "Save a page range such as 1-3,5 as a new PDF.",
-                3 => "Create one PDF for every page.",
-                4 => "Rotate all pages, or only the entered page range.",
-                5 => "Remove encryption using a known password.",
-                _ => "PDF tools",
+                0 => tr("Rewrite and compress PDF object streams."),
+                1 => tr("Combine selected PDFs in their current selection order."),
+                2 => tr("Save a page range such as 1-3,5 as a new PDF."),
+                3 => tr("Create one PDF for every page."),
+                4 => tr("Rotate all pages, or only the entered page range."),
+                5 => tr("Remove encryption using a known password."),
+                _ => tr("PDF tools"),
             });
             let error = match selected {
-                1 if selection_count < 2 => Some("Select at least two PDF files to merge."),
+                1 if selection_count < 2 => Some(tr("Select at least two PDF files to merge.")),
                 2 if ranges.text().trim().is_empty() => {
-                    Some("Enter a page range (for example, 1-3,5).")
+                    Some(tr("Enter a page range (for example, 1-3,5)."))
                 }
-                5 if password.text().is_empty() => Some("Enter the PDF password to unlock."),
+                5 if password.text().is_empty() => Some(tr("Enter the PDF password to unlock.")),
                 _ => None,
             };
             if let Some(msg) = error {
@@ -1542,9 +1578,12 @@ pub(super) fn show_rename_dialog(source: VPath, sender: &ComponentSender<AppMode
     let name = source
         .file_name()
         .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let dialog = AlertSheet::new(Some("Rename"), Some("Enter a new name for this item."));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("rename", "Rename");
+    let dialog = AlertSheet::new(
+        Some(tr("Rename")),
+        Some(tr("Enter a new name for this item.")),
+    );
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("rename", tr("Rename"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("rename"));
     dialog.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
@@ -1552,7 +1591,7 @@ pub(super) fn show_rename_dialog(source: VPath, sender: &ComponentSender<AppMode
     let is_dir = source.as_path().is_absolute()
         && std::fs::symlink_metadata(source.as_path()).is_ok_and(|meta| meta.is_dir());
     let entry = gtk::Entry::new();
-    entry.update_property(&[gtk::accessible::Property::Label("New name")]);
+    entry.update_property(&[gtk::accessible::Property::Label(tr("New name"))]);
     entry.set_text(&name);
     entry.set_activates_default(true);
     {
@@ -1628,10 +1667,10 @@ pub(super) fn show_open_with_dialog(path: VPath, kind: EntryKind) {
         .filter(|app| !recommended_ids.contains(&app.id()))
         .collect();
     let file_name = path.file_name().map_or_else(
-        || "this item".to_owned(),
+        || tr("this item").to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
-    let (dialog, view) = utility_dialog("Open With", 440, 540, "open-with-dialog");
+    let (dialog, view) = utility_dialog(tr("Open With"), 440, 540, "open-with-dialog");
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let intro_text = format!(
         "{file_name} · {}",
@@ -1649,7 +1688,7 @@ pub(super) fn show_open_with_dialog(path: VPath, kind: EntryKind) {
     let search_bar = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     search_bar.add_css_class("dialog-search-bar");
     let search = gtk::SearchEntry::new();
-    search.set_placeholder_text(Some("Filter applications…"));
+    search.set_placeholder_text(Some(tr("Filter applications…")));
     search.set_hexpand(true);
     search.add_css_class("dialog-search");
     search_bar.append(&search);
@@ -1658,7 +1697,7 @@ pub(super) fn show_open_with_dialog(path: VPath, kind: EntryKind) {
     let list = gtk::Box::new(gtk::Orientation::Vertical, 6);
     list.add_css_class("open-with-list");
     let filter_sections: OpenWithSections = Rc::default();
-    let empty_filter = gtk::Label::new(Some("No matching applications."));
+    let empty_filter = gtk::Label::new(Some(tr("No matching applications.")));
     empty_filter.add_css_class("open-with-empty");
     empty_filter.set_visible(false);
 
@@ -1687,11 +1726,11 @@ pub(super) fn show_open_with_dialog(path: VPath, kind: EntryKind) {
     if recommended.is_empty() && others.is_empty() {
         let all = more_applications(gio::AppInfo::all(), &[]);
         if all.is_empty() {
-            open_with_empty(&list, "No applications are available.");
+            open_with_empty(&list, tr("No applications are available."));
         } else {
             open_with_section(
                 &list,
-                "All applications",
+                tr("All applications"),
                 &all,
                 &path,
                 &dialog,
@@ -1703,7 +1742,7 @@ pub(super) fn show_open_with_dialog(path: VPath, kind: EntryKind) {
         let listed: Vec<_> = recommended.iter().chain(&others).cloned().collect();
         open_with_section(
             &list,
-            "Recommended",
+            tr("Recommended"),
             &recommended,
             &path,
             &dialog,
@@ -1712,7 +1751,7 @@ pub(super) fn show_open_with_dialog(path: VPath, kind: EntryKind) {
         );
         open_with_section(
             &list,
-            "Other applications",
+            tr("Other applications"),
             &others,
             &path,
             &dialog,
@@ -1721,7 +1760,7 @@ pub(super) fn show_open_with_dialog(path: VPath, kind: EntryKind) {
         );
         // Applications that did not register for this type can usually still
         // open it, like a code editor for a folder.
-        let more = gtk::Button::with_label("Show all applications");
+        let more = gtk::Button::with_label(tr("Show all applications"));
         more.add_css_class("flat");
         more.add_css_class("open-with-more");
         more.set_halign(gtk::Align::Start);
@@ -1744,10 +1783,10 @@ pub(super) fn show_open_with_dialog(path: VPath, kind: EntryKind) {
                 list.remove(more);
                 let all = more_applications(gio::AppInfo::all(), &listed);
                 if all.is_empty() {
-                    open_with_empty(&list, "No other applications are available.");
+                    open_with_empty(&list, tr("No other applications are available."));
                 } else if let Some(first) = open_with_section(
                     &list,
-                    "All applications",
+                    tr("All applications"),
                     &all,
                     &path,
                     &dialog,
@@ -1890,7 +1929,7 @@ fn open_with_row(
     name.add_css_class("open-with-name");
     title_row.append(&name);
     if is_default {
-        let badge = gtk::Label::new(Some("Default"));
+        let badge = gtk::Label::new(Some(tr("Default")));
         badge.add_css_class("dialog-pill");
         badge.add_css_class("dialog-pill-accent");
         badge.set_valign(gtk::Align::Center);
@@ -1916,9 +1955,10 @@ fn open_with_row(
                 app.launch(std::slice::from_ref(&file), None::<&gio::AppLaunchContext>)
             {
                 tracing::warn!(%error, "could not launch application");
-                notifications::error(&format!(
-                    "Could not open with {}: {error}",
-                    app.display_name()
+                notifications::error(&tr!(
+                    "Could not open with {name}: {error}",
+                    name = app.display_name(),
+                    error
                 ));
             }
             dialog.close();
@@ -1971,16 +2011,16 @@ fn conflict_side_card(
     card.append(&location);
 
     let modified_text = modified.map_or_else(
-        || "Modified unknown".to_owned(),
-        |value| format_timestamp(value.seconds),
+        || tr("Modified unknown").to_owned(),
+        |value| format_moment(value.seconds),
     );
-    let meta = gtk::Label::new(Some(&format!(
-        "{} · {modified_text}",
-        format_size(size, kind)
-    )));
-    meta.set_xalign(0.0);
-    meta.add_css_class("dialog-hint");
-    card.append(&meta);
+    for fact in [format_size(size, kind), modified_text] {
+        let fact = gtk::Label::new(Some(&fact));
+        fact.set_xalign(0.0);
+        fact.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        fact.add_css_class("dialog-hint");
+        card.append(&fact);
+    }
     card
 }
 
@@ -1995,50 +2035,59 @@ pub(super) fn show_conflict_dialog(
         return;
     };
     let name = conflict.destination.file_name().map_or_else(
-        || "item".to_owned(),
+        || tr("item").to_owned(),
         |name| name.to_string_lossy().into_owned(),
     );
+    let folder = conflict.destination.parent().map_or_else(
+        || tr("The destination folder").to_owned(),
+        |parent| quoted_name(&parent),
+    );
     let dialog = AlertSheet::new(
-        Some("Resolve File Conflict"),
-        Some(&format!(
-            "“{name}” already exists in the destination folder."
+        Some(&tr!("“{name}” already exists", name)),
+        Some(&tr!(
+            "{folder} already has an item with this name. Choose which one to keep.",
+            folder
         )),
     );
-    dialog.add_response("keep", "Keep Both");
-    dialog.add_response("newer", "Replace if Newer");
-    dialog.add_response("compare", "Compare Checksums & Replace if Different");
-    dialog.add_response("replace", "Replace");
-    dialog.add_response("skip", "Skip");
+    dialog.add_menu_response("newer", tr("Replace if Newer"));
+    // Comparing contents answers for this one file, whatever the checkbox says.
+    dialog.add_menu_response("compare", tr("Replace if Contents Differ (This File Only)"));
+    dialog.add_response("skip", tr("Skip"));
+    dialog.add_response("replace", tr("Replace"));
+    dialog.add_response("keep", tr("Keep Both"));
     dialog.set_close_response("skip");
     dialog.set_default_response(Some("keep"));
     dialog.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
     dialog.set_response_appearance("keep", adw::ResponseAppearance::Suggested);
 
-    let extra = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let extra = gtk::Box::new(gtk::Orientation::Vertical, 12);
+    // Side by side, so size and date can be compared at a glance.
+    let sides = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    sides.set_homogeneous(true);
     let src_newer = match (
         conflict.source_metadata.modified,
         conflict.destination_metadata.modified,
     ) {
-        (Some(s), Some(d)) if s.seconds > d.seconds => Some(("Newer", "dialog-pill-accent")),
+        (Some(s), Some(d)) if s.seconds > d.seconds => Some((tr("Newer"), "dialog-pill-accent")),
         _ => None,
     };
     let dst_newer = match (
         conflict.source_metadata.modified,
         conflict.destination_metadata.modified,
     ) {
-        (Some(s), Some(d)) if d.seconds > s.seconds => Some(("Newer", "dialog-pill-warning")),
+        (Some(s), Some(d)) if d.seconds > s.seconds => Some((tr("Newer"), "dialog-pill-accent")),
         _ => None,
     };
-    extra.append(&conflict_side_card(
-        "Source (Incoming)",
+    sides.append(&conflict_side_card(
+        tr("New item"),
         &conflict.source,
         conflict.source_metadata.size,
         conflict.source_metadata.kind,
         conflict.source_metadata.modified,
         src_newer,
     ));
-    extra.append(&conflict_side_card(
-        "Existing (Destination)",
+    sides.append(&conflict_side_card(
+        tr("Already there"),
         &conflict.destination,
         conflict.destination_metadata.size,
         conflict.destination_metadata.kind,
@@ -2046,9 +2095,9 @@ pub(super) fn show_conflict_dialog(
         dst_newer,
     ));
 
-    let apply_to_all = gtk::CheckButton::with_label(
-        "Apply this decision to all remaining conflicts (except checksum compare)",
-    );
+    extra.append(&sides);
+
+    let apply_to_all = gtk::CheckButton::with_label(tr("Do the same for all remaining conflicts"));
     extra.append(&apply_to_all);
     dialog.set_extra_child(Some(&extra));
 
@@ -2082,22 +2131,64 @@ pub(super) fn show_conflict_dialog(
     dialog.present(Some(&window));
 }
 
+/// What the permissions dialog shows before anything is changed.
+#[derive(Clone, Debug)]
+pub(crate) struct CurrentPermissions {
+    mode: u32,
+    directory: bool,
+    /// Owner and group names, where the storage has owners.
+    accounts: Option<(String, String)>,
+}
+
+impl CurrentPermissions {
+    pub(super) fn read(path: &VPath, metadata: &dualpane_core::Metadata) -> Result<Self, String> {
+        use crate::features::accounts::Accounts;
+        let mode = metadata
+            .mode
+            .ok_or_else(|| tr("Permissions are unavailable").to_owned())?;
+        Ok(Self {
+            mode,
+            directory: metadata.kind == EntryKind::Directory,
+            accounts: match (metadata.owner, metadata.group) {
+                // Servers map their accounts to local numbers, if at all.
+                (Some(owner), Some(group)) if !crate::gvfs_fs::under_gvfs(path) => {
+                    Some((Accounts::Users.name(owner), Accounts::Groups.name(group)))
+                }
+                _ => None,
+            },
+        })
+    }
+}
+
 pub(super) fn show_permissions_dialog(
     path: VPath,
-    initial_mode: u32,
+    current: CurrentPermissions,
     sender: &ComponentSender<AppModel>,
 ) {
     let Some(window) = relm4::main_application().active_window() else {
         return;
     };
-    let is_dir = path.as_path().is_absolute()
-        && std::fs::symlink_metadata(path.as_path()).is_ok_and(|m| m.is_dir());
+    let CurrentPermissions {
+        mode: initial_mode,
+        directory: is_dir,
+        accounts,
+    } = current;
     let dialog = AlertSheet::new(
-        Some("Permissions"),
-        Some(&format!("Change Unix permissions for {path}.")),
+        Some(tr("Permissions")),
+        Some(&if is_dir {
+            tr!(
+                "Choose who can read, change or open {name}.",
+                name = quoted_name(&path)
+            )
+        } else {
+            tr!(
+                "Choose who can read, change or run {name}.",
+                name = quoted_name(&path)
+            )
+        }),
     );
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("apply", "Apply");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("apply", tr("Apply"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("apply"));
     dialog.set_response_appearance("apply", adw::ResponseAppearance::Suggested);
@@ -2109,7 +2200,7 @@ pub(super) fn show_permissions_dialog(
     let grid = gtk::Grid::new();
     grid.set_row_spacing(6);
     grid.set_column_spacing(18);
-    let col_names = ["Read", "Write", "Execute"];
+    let col_names = [tr("Read"), tr("Write"), tr("Execute")];
     for (column, label) in col_names.iter().enumerate() {
         let heading = gtk::Label::new(Some(label));
         heading.add_css_class("permissions-heading");
@@ -2117,9 +2208,9 @@ pub(super) fn show_permissions_dialog(
         grid.attach(&heading, i32::try_from(column + 1).unwrap_or(0), 0, 1, 1);
     }
     let specs = [
-        ("Owner", [0o400, 0o200, 0o100]),
-        ("Group", [0o040, 0o020, 0o010]),
-        ("Others", [0o004, 0o002, 0o001]),
+        (tr("Owner"), [0o400, 0o200, 0o100]),
+        (tr("Group"), [0o040, 0o020, 0o010]),
+        (tr("Others"), [0o004, 0o002, 0o001]),
     ];
     let mut toggles = Vec::new();
     for (row, (row_name, bits)) in specs.iter().enumerate() {
@@ -2151,17 +2242,17 @@ pub(super) fn show_permissions_dialog(
         (
             "setuid",
             0o4000,
-            "Execute with the file owner’s privileges (4000)",
+            tr("Execute with the file owner’s privileges (4000)"),
         ),
         (
             "setgid",
             0o2000,
-            "Execute with the file group’s privileges or inherit group on folders (2000)",
+            tr("Execute with the file group’s privileges or inherit group on folders (2000)"),
         ),
         (
             "sticky",
             0o1000,
-            "Restrict deleting files in a shared folder to their owner (1000)",
+            tr("Restrict deleting files in a shared folder to their owner (1000)"),
         ),
     ] {
         let toggle = gtk::CheckButton::with_label(label);
@@ -2177,7 +2268,7 @@ pub(super) fn show_permissions_dialog(
     let octal_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
     octal_card.add_css_class("dialog-card");
     let octal_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-    let octal_label = gtk::Label::new(Some("Octal"));
+    let octal_label = gtk::Label::new(Some(tr("Octal")));
     let octal = gtk::Entry::new();
     octal.set_width_chars(6);
     octal.set_text(&format!("{:04o}", initial_mode & 0o7777));
@@ -2197,14 +2288,14 @@ pub(super) fn show_permissions_dialog(
     octal_card.append(&octal_row);
 
     let presets = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let presets_label = gtk::Label::new(Some("Presets"));
+    let presets_label = gtk::Label::new(Some(tr("Presets")));
     presets_label.add_css_class("dialog-hint");
     presets.append(&presets_label);
     for (code, tip) in [
-        ("0644", "Readable by everyone, writable by owner"),
-        ("0755", "Executable / standard folder permissions"),
-        ("0600", "Private file (owner read/write only)"),
-        ("0700", "Private executable or folder (owner only)"),
+        ("0644", tr("Readable by everyone, writable by owner")),
+        ("0755", tr("Executable / standard folder permissions")),
+        ("0600", tr("Private file (owner read/write only)")),
+        ("0700", tr("Private executable or folder (owner only)")),
     ] {
         let chip = gtk::Button::with_label(code);
         chip.add_css_class("flat");
@@ -2218,14 +2309,60 @@ pub(super) fn show_permissions_dialog(
     }
     octal_card.append(&presets);
 
-    let octal_error = gtk::Label::new(Some("Enter an octal value between 0000 and 7777."));
+    let octal_error = gtk::Label::new(Some(tr("Enter an octal value between 0000 and 7777.")));
     octal_error.set_xalign(0.0);
     octal_error.add_css_class("error");
     octal_error.set_visible(false);
     octal_card.append(&octal_error);
     content.append(&octal_card);
 
-    let recursive = gtk::CheckButton::with_label("Apply recursively to folder contents");
+    // `None` until the user types something, so that applying a mode to a whole
+    // folder never changes who owns its contents.
+    let owner = Rc::new(RefCell::new(None::<String>));
+    let group = Rc::new(RefCell::new(None::<String>));
+    if let Some((owner_name, group_name)) = accounts {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        card.add_css_class("dialog-card");
+        let fields = gtk::Grid::new();
+        fields.set_row_spacing(6);
+        fields.set_column_spacing(10);
+        for (row, (title, name, value)) in [
+            (tr("Owner"), owner_name, &owner),
+            (tr("Group"), group_name, &group),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = i32::try_from(row).unwrap_or(0);
+            let label = gtk::Label::new(Some(title));
+            label.set_xalign(0.0);
+            let entry = gtk::Entry::new();
+            entry.set_text(&name);
+            entry.set_hexpand(true);
+            entry.set_activates_default(true);
+            entry.set_widget_name(&format!("permissions-{}", title.to_lowercase()));
+            entry.set_tooltip_text(Some(tr("A name or number")));
+            label.set_mnemonic_widget(Some(&entry));
+            entry.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
+            let value = Rc::clone(value);
+            entry.connect_changed(move |entry| {
+                *value.borrow_mut() = Some(entry.text().trim().to_owned());
+            });
+            fields.attach(&label, 0, row, 1, 1);
+            fields.attach(&entry, 1, row, 1, 1);
+        }
+        card.append(&fields);
+        let hint = gtk::Label::new(Some(tr(
+            "Changing the owner needs administrator permission.",
+        )));
+        hint.set_xalign(0.0);
+        hint.set_wrap(true);
+        hint.add_css_class("dialog-hint");
+        card.append(&hint);
+        content.append(&card);
+    }
+
+    let recursive = gtk::CheckButton::with_label(tr("Apply recursively to folder contents"));
     recursive.set_visible(is_dir);
     content.append(&recursive);
     dialog.set_extra_child(Some(&content));
@@ -2295,71 +2432,17 @@ pub(super) fn show_permissions_dialog(
     }
     let input = sender.input_sender().clone();
     dialog.connect_response(Some("apply"), move |_, _| {
-        let _ = input.send(AppMsg::ApplyPermissions {
-            path: path.clone(),
-            mode: mode.get(),
-            recursive: is_dir && recursive.is_active(),
-        });
-    });
-    dialog.present(Some(&window));
-}
-
-pub(super) fn show_elevated_permissions_dialog(
-    path: VPath,
-    mode: u32,
-    recursive: bool,
-    error: &str,
-    sender: &ComponentSender<AppModel>,
-) {
-    let Some(window) = relm4::main_application().active_window() else {
-        return;
-    };
-    let dialog = AlertSheet::new(
-        Some("Administrator Permission Required"),
-        Some(
-            "The standard permission change was denied. Retry through the system authorization prompt?",
-        ),
-    );
-    let extra = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    let summary_card = gtk::Box::new(gtk::Orientation::Vertical, 4);
-    summary_card.add_css_class("dialog-card");
-    let target_label = gtk::Label::new(Some(&path.to_string()));
-    target_label.set_xalign(0.0);
-    target_label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-    target_label.set_tooltip_text(Some(&path.to_string()));
-    target_label.add_css_class("compare-endpoint-path");
-    let scope = if recursive { " (recursive)" } else { "" };
-    let mode_label = gtk::Label::new(Some(&format!(
-        "Requested mode: {:04o} ({}){scope}",
-        mode & 0o7777,
-        format_mode(mode)
-    )));
-    mode_label.set_xalign(0.0);
-    mode_label.add_css_class("dialog-hint");
-    mode_label.add_css_class("monospace");
-    summary_card.append(&target_label);
-    summary_card.append(&mode_label);
-    extra.append(&summary_card);
-    if !error.trim().is_empty() {
-        extra.append(&dialog_banner(
-            "commander-triangle-alert-symbolic",
-            error.trim(),
-            "dialog-banner-error",
-        ));
-    }
-    dialog.set_extra_child(Some(&extra));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("retry", "Retry as Administrator");
-    dialog.set_close_response("cancel");
-    dialog.set_default_response(Some("retry"));
-    dialog.set_response_appearance("retry", adw::ResponseAppearance::Suggested);
-    let input = sender.input_sender().clone();
-    dialog.connect_response(Some("retry"), move |_, _| {
-        let _ = input.send(AppMsg::ApplyElevatedPermissions {
+        let (owner, group) = (owner.borrow().clone(), group.borrow().clone());
+        // Someone who only gives a folder to another user keeps its modes.
+        let untouched = mode.get() == initial_mode & 0o7777;
+        let mode = (!untouched || (owner.is_none() && group.is_none())).then(|| mode.get());
+        let _ = input.send(AppMsg::ApplyPermissions(fileops::PermissionChange {
             path: path.clone(),
             mode,
-            recursive,
-        });
+            owner,
+            group,
+            recursive: is_dir && recursive.is_active(),
+        }));
     });
     dialog.present(Some(&window));
 }
@@ -2383,20 +2466,20 @@ fn checksum_card(path: Option<&VPath>, hash: &str) -> gtk::Box {
     value.set_wrap_mode(gtk::pango::WrapMode::Char);
     value.set_selectable(true);
     value.add_css_class("monospace");
-    let copy = gtk::Button::with_label("Copy");
+    let copy = gtk::Button::with_label(tr("Copy"));
     copy.add_css_class("flat");
     copy.add_css_class("dialog-preset-chip");
     copy.set_valign(gtk::Align::Start);
-    copy.set_tooltip_text(Some("Copy SHA-256 hash to clipboard"));
+    copy.set_tooltip_text(Some(tr("Copy SHA-256 hash to clipboard")));
     let hash_owned = hash.to_owned();
     copy.connect_clicked(move |button| {
         if let Some(display) = gdk::Display::default() {
             display.clipboard().set_text(&hash_owned);
-            button.set_label("Copied");
+            button.set_label(tr("Copied"));
             let weak = button.downgrade();
             glib::timeout_add_local_once(std::time::Duration::from_millis(1400), move || {
                 if let Some(button) = weak.upgrade() {
-                    button.set_label("Copy");
+                    button.set_label(tr("Copy"));
                 }
             });
         }
@@ -2413,16 +2496,16 @@ pub(super) fn show_checksum_result(path: &VPath, result: Result<String, String>)
     };
     let dialog = match result {
         Ok(checksum) => {
-            let dialog = AlertSheet::new(Some("SHA-256 Checksum"), Some(&format!("{path}")));
+            let dialog = AlertSheet::new(Some(tr("SHA-256 Checksum")), Some(&format!("{path}")));
             dialog.set_extra_child(Some(&checksum_card(None, &checksum)));
             dialog
         }
         Err(error) => {
-            notifications::error(&format!("Checksum failed: {error}"));
+            notifications::error(&tr!("Checksum failed: {error}", error));
             return;
         }
     };
-    dialog.add_response("close", "Close");
+    dialog.add_response("close", tr("Close"));
     dialog.set_close_response("close");
     dialog.set_default_response(Some("close"));
     dialog.present(Some(&window));
@@ -2441,22 +2524,22 @@ pub(super) fn show_checksum_comparison(
             let matches = left_hash == right_hash;
             let dialog = AlertSheet::new(
                 Some(if matches {
-                    "Checksums Match"
+                    tr("Checksums Match")
                 } else {
-                    "Checksums Differ"
+                    tr("Checksums Differ")
                 }),
                 Some(if matches {
-                    "The two files are byte-for-byte identical."
+                    tr("The two files are byte-for-byte identical.")
                 } else {
-                    "The files have different SHA-256 fingerprints."
+                    tr("The files have different SHA-256 fingerprints.")
                 }),
             );
             let values = gtk::Box::new(gtk::Orientation::Vertical, 8);
             let status_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let pill = gtk::Label::new(Some(if matches {
-                "SHA-256 Match"
+                tr("SHA-256 Match")
             } else {
-                "SHA-256 Mismatch"
+                tr("SHA-256 Mismatch")
             }));
             pill.add_css_class("dialog-pill");
             pill.add_css_class(if matches {
@@ -2472,11 +2555,11 @@ pub(super) fn show_checksum_comparison(
             dialog
         }
         Err(error) => {
-            notifications::error(&format!("Checksum comparison failed: {error}"));
+            notifications::error(&tr!("Checksum comparison failed: {error}", error));
             return;
         }
     };
-    dialog.add_response("close", "Close");
+    dialog.add_response("close", tr("Close"));
     dialog.set_close_response("close");
     dialog.set_default_response(Some("close"));
     dialog.present(Some(&window));
@@ -2495,9 +2578,10 @@ pub(super) fn build_item_list_card(items: &[String], max_shown: usize) -> gtk::B
     }
     if items.len() > max_shown {
         let remaining = items.len() - max_shown;
-        let more = gtk::Label::new(Some(&format!(
-            "…and {remaining} more {}",
-            if remaining == 1 { "item" } else { "items" }
+        let more = gtk::Label::new(Some(&tr_n!(
+            count = remaining,
+            "…and {count} more item",
+            "…and {count} more items"
         )));
         more.set_xalign(0.0);
         more.add_css_class("dialog-hint");
@@ -2510,28 +2594,28 @@ pub(super) fn build_permanent_delete_sheet(
     sources: &[VPath],
     trash_unavailable: bool,
 ) -> AlertSheet {
-    let count = sources.len();
-    let prompt = if count == 1 {
-        "Permanently delete this item? This action cannot be undone.".to_owned()
-    } else {
-        format!("Permanently delete {count} selected items? This action cannot be undone.")
+    let heading = match sources {
+        [only] => tr!("Delete {name} permanently?", name = quoted_name(only)),
+        _ => tr_n!(
+            count = sources.len(),
+            "Delete {count} item permanently?",
+            "Delete {count} items permanently?"
+        ),
     };
-    let dialog = AlertSheet::new(Some("Delete Permanently?"), Some(&prompt));
+    let body = if trash_unavailable {
+        tr("Trash isn’t available here, so you can’t undo this.")
+    } else {
+        tr("This skips Trash, so you can’t undo it.")
+    };
+    let dialog = AlertSheet::new(Some(&heading), Some(body));
     let extra = gtk::Box::new(gtk::Orientation::Vertical, 8);
-    if trash_unavailable {
-        extra.append(&dialog_banner(
-            "commander-info-symbolic",
-            "Trash is not available for one or more selected remote items.",
-            "dialog-banner-warning",
-        ));
-    }
     let items: Vec<String> = sources.iter().map(ToString::to_string).collect();
     if !items.is_empty() {
         extra.append(&build_item_list_card(&items, 6));
     }
     dialog.set_extra_child(Some(&extra));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("delete", "Delete");
+    dialog.add_response("cancel", tr("Cancel"));
+    dialog.add_response("delete", tr("Delete"));
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("cancel"));
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);

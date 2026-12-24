@@ -2,6 +2,7 @@
 Type=Application
 Name=Commander
 Comment=Fast native dual-pane file manager
+Comment[de]=Schnelle native Dateiverwaltung mit zwei Bereichen
 Exec=commander %U
 TryExec=commander
 Icon=com.agentejo.Commander
@@ -9,10 +10,12 @@ Terminal=false
 Categories=System;FileTools;FileManager;
 MimeType=inode/directory;
 Keywords=files;folders;dual-pane;commander;
+Keywords[de]=Dateien;Ordner;Dateimanager;Dateiverwaltung;commander;
 StartupNotify=true
 StartupWMClass=com.agentejo.Commander
 Actions=new-window;
 
 [Desktop Action new-window]
 Name=New Window
+Name[de]=Neues Fenster
 Exec=commander --new-window

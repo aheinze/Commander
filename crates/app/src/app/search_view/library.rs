@@ -22,7 +22,7 @@ impl Library {
     ) -> Self {
         let button = gtk::MenuButton::builder()
             .icon_name("commander-rotate-ccw-clock-symbolic")
-            .tooltip_text("Saved searches and history")
+            .tooltip_text(tr("Saved searches and history"))
             .valign(gtk::Align::Center)
             .build();
         let popup = gtk::Popover::new();
@@ -45,10 +45,10 @@ impl Library {
             outer.set_margin_end(6);
             let name = gtk::Entry::builder()
                 .hexpand(true)
-                .placeholder_text("Name this search")
+                .placeholder_text(tr("Name this search"))
                 .max_length(80)
                 .build();
-            let save = gtk::Button::with_label("Save");
+            let save = gtk::Button::with_label(tr("Save"));
             save.add_css_class("suggested-action");
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             line.append(&name);
@@ -59,7 +59,7 @@ impl Library {
             feedback.set_wrap(true);
             feedback.set_max_width_chars(40);
             feedback.add_css_class("dim-label");
-            feedback.set_text("Run a search in the active folder");
+            feedback.set_text(tr("Run a search in the active folder"));
             outer.append(&feedback);
             let snapshot = current.borrow().clone();
             {
@@ -72,11 +72,11 @@ impl Library {
                     let options = capture();
                     let key = name.text().trim().to_owned();
                     let error = if key.is_empty() {
-                        Some("Enter a search name.")
+                        Some(tr("Enter a search name."))
                     } else if current.borrow().saved.contains_key(&key) {
-                        Some("That name is already saved.")
+                        Some(tr("That name is already saved."))
                     } else if options.query.trim().is_empty() && options.tag.is_none() {
-                        Some("Enter a query or choose a tag first.")
+                        Some(tr("Enter a query or choose a tag first."))
                     } else {
                         None
                     };
@@ -90,7 +90,7 @@ impl Library {
                             &message
                                 .lines()
                                 .next()
-                                .unwrap_or("Check the search filters.")
+                                .unwrap_or(tr("Check the search filters."))
                                 .chars()
                                 .take(100)
                                 .collect::<String>(),
@@ -119,7 +119,7 @@ impl Library {
                 .build();
             outer.append(&scroll);
             for saved in [true, false] {
-                let section = gtk::Label::new(Some(if saved { "Saved" } else { "Recent" }));
+                let section = gtk::Label::new(Some(if saved { tr("Saved") } else { tr("Recent") }));
                 section.set_xalign(0.0);
                 section.add_css_class("heading");
                 list.append(&section);
@@ -134,11 +134,11 @@ impl Library {
                 };
                 if items.is_empty() {
                     let empty = gtk::Label::new(Some(if saved {
-                        "No saved searches"
+                        tr("No saved searches")
                     } else if enabled.get() {
-                        "No recent searches"
+                        tr("No recent searches")
                     } else {
-                        "History is off in Settings"
+                        tr("History is off in Settings")
                     }));
                     empty.set_xalign(0.0);
                     empty.add_css_class("dim-label");
@@ -173,7 +173,7 @@ impl Library {
                     });
                     line.append(&run);
                     if let Some(title) = title {
-                        let remove = icon_button("commander-x-symbolic", "Remove saved search");
+                        let remove = icon_button("commander-x-symbolic", tr("Remove saved search"));
                         remove.add_css_class("flat");
                         let send = input.clone();
                         let name = title.clone();
@@ -190,7 +190,7 @@ impl Library {
                 }
             }
             if !snapshot.recent.is_empty() {
-                let clear = gtk::Button::with_label("Clear search history");
+                let clear = gtk::Button::with_label(tr("Clear search history"));
                 let input = input.clone();
                 let pop = popup.downgrade();
                 clear.connect_clicked(move |_| {

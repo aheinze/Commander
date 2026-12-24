@@ -74,7 +74,7 @@ impl AppModel {
             Err(error) => {
                 self.search_loading = false;
                 self.search_cancel = None;
-                self.search_error = Some(format!("Could not start search: {error}"));
+                self.search_error = Some(tr!("Could not start search: {error}", error));
             }
         }
     }
@@ -107,7 +107,7 @@ impl AppModel {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.search_loading = false;
-                self.search_error = Some(format!("Could not load tagged files: {error}"));
+                self.search_error = Some(tr!("Could not load tagged files: {error}", error));
             }
         }
     }
@@ -127,12 +127,12 @@ impl AppModel {
         let paths = self.operation_sources(self.active_pane);
         let Some(path) = paths.first().cloned() else {
             self.pane_mut(self.active_pane).error =
-                Some("Focus a file before computing its checksum".to_owned());
+                Some(tr("Focus a file before computing its checksum").to_owned());
             return;
         };
         if paths.len() > 2 {
             self.pane_mut(self.active_pane).error =
-                Some("Select one file to calculate or two files to compare".to_owned());
+                Some(tr("Select one file to calculate or two files to compare").to_owned());
             return;
         }
         if let Some(cancel) = self.tool_cancel.take() {
@@ -165,16 +165,15 @@ impl AppModel {
             Err(error) => {
                 self.tool_cancel = None;
                 self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not start checksum: {error}"));
+                    Some(tr!("Could not start checksum: {error}", error));
             }
         }
     }
 
     pub(super) fn start_permissions(
         &mut self,
-        path: VPath,
-        mode: u32,
-        recursive: bool,
+        change: fileops::PermissionChange,
+        access: Access,
         sender: &ComponentSender<Self>,
     ) {
         if let Some(cancel) = self.tool_cancel.take() {
@@ -182,57 +181,13 @@ impl AppModel {
         }
         let cancel = CancelToken::new();
         self.tool_cancel = Some(cancel.clone());
-        let vfs = Arc::clone(&self.vfs);
-        let input = sender.input_sender().clone();
-        let worker_path = path.clone();
-        match thread::Builder::new()
-            .name("dualpane-permissions".to_owned())
-            .spawn(move || {
-                let result = set_mode_tree(vfs.as_ref(), worker_path, mode, recursive, &cancel);
-                let _ = input.send(AppMsg::PermissionsReady {
-                    path,
-                    mode,
-                    recursive,
-                    result,
-                });
-            }) {
-            Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => {
-                self.tool_cancel = None;
-                self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not start permissions update: {error}"));
-            }
-        }
-    }
-
-    pub(super) fn start_elevated_permissions(
-        &mut self,
-        path: VPath,
-        mode: u32,
-        recursive: bool,
-        sender: &ComponentSender<Self>,
-    ) {
-        if let Some(cancel) = self.tool_cancel.take() {
-            cancel.cancel();
-        }
-        let cancel = CancelToken::new();
-        self.tool_cancel = Some(cancel.clone());
-        let input = sender.input_sender().clone();
-        match thread::Builder::new()
-            .name("dualpane-elevated-permissions".to_owned())
-            .spawn(move || {
-                let result =
-                    dualpane_platform::set_mode_elevated(path.as_path(), mode, recursive, &cancel)
-                        .map_err(|error| error.to_string());
-                let _ = input.send(AppMsg::ElevatedPermissionsReady(result));
-            }) {
-            Ok(worker) => self.aux_workers.push(worker),
-            Err(error) => {
-                self.tool_cancel = None;
-                self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not start administrator retry: {error}"));
-            }
-        }
+        self.run_protected(
+            "dualpane-permissions",
+            (access, AdminAction::Permissions(change.clone())),
+            sender,
+            move |vfs| change_permissions(vfs, &change, &cancel),
+            AppMsg::PermissionsReady,
+        );
     }
 
     pub(super) fn start_create_archive(
@@ -244,7 +199,8 @@ impl AppModel {
     ) {
         let name = name.trim();
         if !valid_file_name(name) {
-            self.pane_mut(self.active_pane).error = Some("Enter a valid archive name".to_owned());
+            self.pane_mut(self.active_pane).error =
+                Some(tr("Enter a valid archive name").to_owned());
             return;
         }
         let sources = self.operation_sources(self.active_pane);
@@ -259,7 +215,7 @@ impl AppModel {
         };
         let Some(parent) = sources[0].parent() else {
             self.pane_mut(self.active_pane).error =
-                Some("Cannot archive the filesystem root".to_owned());
+                Some(tr("Cannot archive the filesystem root").to_owned());
             return;
         };
         let destination = parent.join_name(OsStr::new(&file_name));
@@ -277,7 +233,8 @@ impl AppModel {
 
     pub(super) fn start_extract_archive(&mut self, sender: &ComponentSender<Self>) {
         let Some(source) = self.focused_path(self.active_pane) else {
-            self.pane_mut(self.active_pane).error = Some("Focus an archive to extract".to_owned());
+            self.pane_mut(self.active_pane).error =
+                Some(tr("Focus an archive to extract").to_owned());
             return;
         };
         let destination = self
@@ -306,11 +263,11 @@ impl AppModel {
         };
         if !supports_image_conversion(&source, kind) {
             self.pane_mut(self.active_pane).error =
-                Some("Focus a supported image file to convert".to_owned());
+                Some(tr("Focus a supported image file to convert").to_owned());
             return;
         }
         let Some(parent) = source.parent() else {
-            self.pane_mut(self.active_pane).error = Some("Cannot convert this path".to_owned());
+            self.pane_mut(self.active_pane).error = Some(tr("Cannot convert this path").to_owned());
             return;
         };
         let mut name = source
@@ -338,7 +295,7 @@ impl AppModel {
             Err(error) => {
                 self.tool_cancel = None;
                 self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not start image conversion: {error}"));
+                    Some(tr!("Could not start image conversion: {error}", error));
             }
         }
     }
@@ -360,7 +317,7 @@ impl AppModel {
             })
             .collect::<Vec<_>>();
         if sources.is_empty() {
-            self.pane_mut(self.active_pane).error = Some("Select one or more PDFs".to_owned());
+            self.pane_mut(self.active_pane).error = Some(tr("Select one or more PDFs").to_owned());
             return;
         }
         let destination = if other_pane {
@@ -387,7 +344,7 @@ impl AppModel {
             Err(error) => {
                 self.tool_cancel = None;
                 self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not start PDF tool: {error}"));
+                    Some(tr!("Could not start PDF tool: {error}", error));
             }
         }
     }
@@ -438,7 +395,7 @@ impl AppModel {
                     tab.exited = true;
                     tab.screen
                         .borrow_mut()
-                        .process(format!("Could not start terminal: {error}\r\n").as_bytes());
+                        .process(tr!("Could not start terminal: {error}\r\n", error).as_bytes());
                 }
                 self.terminal_revision = self.terminal_revision.wrapping_add(1);
             }
@@ -491,7 +448,7 @@ impl AppModel {
                     tab.exited = true;
                     tab.screen
                         .borrow_mut()
-                        .process(format!("Could not monitor terminal: {error}\r\n").as_bytes());
+                        .process(tr!("Could not monitor terminal: {error}\r\n", error).as_bytes());
                 }
                 self.terminal_revision = self.terminal_revision.wrapping_add(1);
             }
@@ -509,19 +466,22 @@ impl AppModel {
             .cloned()
             .filter(|tool| tool.enabled)
         else {
-            self.pane_mut(self.active_pane).error = Some("Custom tool is unavailable".to_owned());
+            self.pane_mut(self.active_pane).error =
+                Some(tr("Custom tool is unavailable").to_owned());
             return;
         };
         let Some((focused, kind)) = self.focused_item(self.active_pane) else {
             self.pane_mut(self.active_pane).error =
-                Some("Focus an item before running a custom tool".to_owned());
+                Some(tr("Focus an item before running a custom tool").to_owned());
             return;
         };
         if (tool.applies_to == "files" && kind != EntryKind::File)
             || (tool.applies_to == "folders" && kind != EntryKind::Directory)
         {
-            self.pane_mut(self.active_pane).error =
-                Some(format!("{} does not apply to this item type", tool.name));
+            self.pane_mut(self.active_pane).error = Some(tr!(
+                "{name} does not apply to this item type",
+                name = tool.name
+            ));
             return;
         }
         if !tool.extensions.trim().is_empty() && kind == EntryKind::File {
@@ -536,9 +496,10 @@ impl AppModel {
                 .filter(|value| !value.is_empty())
                 .any(|value| extension.eq_ignore_ascii_case(value.trim_start_matches('.')));
             if !allowed {
-                self.pane_mut(self.active_pane).error = Some(format!(
-                    "{} does not apply to .{extension} files",
-                    tool.name
+                self.pane_mut(self.active_pane).error = Some(tr!(
+                    "{name} does not apply to .{extension} files",
+                    name = tool.name,
+                    extension
                 ));
                 return;
             }
@@ -554,7 +515,7 @@ impl AppModel {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
                 self.pane_mut(self.active_pane).error =
-                    Some(format!("Could not start custom tool: {error}"));
+                    Some(tr!("Could not start custom tool: {error}", error));
             }
         }
     }
@@ -569,7 +530,7 @@ impl AppModel {
         self.search_generation = self.search_generation.wrapping_add(1);
         if let Some(cancel) = self.search_cancel.take() {
             cancel.cancel();
-            self.search_error = Some("Search stopped".to_owned());
+            self.search_error = Some(tr("Search stopped").to_owned());
         }
         self.search_loading = false;
     }
@@ -613,9 +574,15 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         match result {
-            Ok(count) => {
-                self.push_operation_log(format!("Folder synchronization applied {count} change(s)"))
-            }
+            Ok(count) => self.push_operation_log(
+                OperationLogTopic::Files,
+                OperationLogStatus::Success,
+                tr_n!(
+                    count,
+                    "Folder synchronization applied {count} change",
+                    "Folder synchronization applied {count} changes"
+                ),
+            ),
             Err(error) => self.pane_mut(self.active_pane).error = Some(error),
         }
         self.start_listing(PaneId::Left, sender);
@@ -634,43 +601,20 @@ impl AppModel {
 
     pub(super) fn on_permissions_ready(
         &mut self,
-        path: VPath,
-        mode: u32,
-        recursive: bool,
         result: Result<usize, String>,
         sender: &ComponentSender<Self>,
     ) {
         self.tool_cancel = None;
         match result {
             Ok(count) => {
-                self.push_operation_log(format!("Updated permissions on {count} item(s)"));
-                self.start_listing(PaneId::Left, sender);
-                self.start_listing(PaneId::Right, sender);
-            }
-            Err(error) => {
-                let permission_error = error.to_ascii_lowercase().contains("permission")
-                    || error
-                        .to_ascii_lowercase()
-                        .contains("operation not permitted");
-                if permission_error {
-                    show_elevated_permissions_dialog(path, mode, recursive, &error, sender);
-                } else {
-                    self.pane_mut(self.active_pane).error = Some(error);
-                }
-            }
-        }
-    }
-
-    pub(super) fn on_elevated_permissions_ready(
-        &mut self,
-        result: Result<(), String>,
-        sender: &ComponentSender<Self>,
-    ) {
-        self.tool_cancel = None;
-        match result {
-            Ok(()) => {
                 self.push_operation_log(
-                    "Updated permissions with administrator authorization".to_owned(),
+                    OperationLogTopic::Permissions,
+                    OperationLogStatus::Success,
+                    tr_n!(
+                        count,
+                        "Updated permissions on {count} item",
+                        "Updated permissions on {count} items"
+                    ),
                 );
                 self.start_listing(PaneId::Left, sender);
                 self.start_listing(PaneId::Right, sender);
@@ -687,7 +631,11 @@ impl AppModel {
         self.tool_cancel = None;
         match result {
             Ok(path) => {
-                self.push_operation_log(format!("Created converted image {path}"));
+                self.push_operation_log(
+                    OperationLogTopic::Image,
+                    OperationLogStatus::Success,
+                    tr!("Created converted image {path}", path),
+                );
                 self.start_listing(self.active_pane, sender);
             }
             Err(error) => self.pane_mut(self.active_pane).error = Some(error),
@@ -725,7 +673,7 @@ impl AppModel {
                     tab.exited = true;
                     tab.screen
                         .borrow_mut()
-                        .process(format!("\r\nCould not open terminal: {error}\r\n").as_bytes());
+                        .process(tr!("\r\nCould not open terminal: {error}\r\n", error).as_bytes());
                     self.terminal_revision = self.terminal_revision.wrapping_add(1);
                 }
             }

@@ -22,18 +22,18 @@ impl Comparison {
         content.set_width_request(330);
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let name = gtk::Entry::builder()
-            .placeholder_text("Profile name")
+            .placeholder_text(tr("Profile name"))
             .hexpand(true)
             .max_length(80)
             .build();
-        let save = power_tools::button("Save");
+        let save = power_tools::button(tr("Save"));
         save.add_css_class("suggested-action");
         line.append(&name);
         line.append(&save);
         content.append(&line);
-        let hint = power_tools::summary(Some(
+        let hint = power_tools::summary(Some(tr(
             "Save both folders, direction, verification, mirror and exclusions. Loading compares again.",
-        ));
+        )));
         hint.set_max_width_chars(40);
         content.append(&hint);
         let context = Rc::downgrade(self);
@@ -45,11 +45,11 @@ impl Comparison {
             };
             let key = entry.text().trim().to_owned();
             let error = if key.is_empty() {
-                Some("Enter a name for this profile.")
+                Some(tr("Enter a name for this profile."))
             } else if state.profiles.borrow().contains_key(&key) {
-                Some("That profile name is already in use.")
+                Some(tr("That profile name is already in use."))
             } else if Exclusions::parse(&state.exclude.text()).is_err() {
-                Some("Check the exclusion patterns.")
+                Some(tr("Check the exclusion patterns."))
             } else {
                 None
             };
@@ -96,10 +96,14 @@ impl Comparison {
             let left = VPath::from_storage_string(&profile.left);
             let right = VPath::from_storage_string(&profile.right);
             let arrow = if profile.reverse { "←" } else { "→" };
-            let mode = if profile.mirror { "Mirror" } else { "Update" };
+            let mode = if profile.mirror {
+                tr("Mirror")
+            } else {
+                tr("Update")
+            };
             load.set_tooltip_text(Some(&format!("{mode} · {left} {arrow} {right}")));
             load.set_child(Some(&title));
-            let remove = icon_button("commander-x-symbolic", "Remove saved profile");
+            let remove = icon_button("commander-x-symbolic", tr("Remove saved profile"));
             remove.set_widget_name("remove-sync-profile");
             remove.add_css_class("flat");
             row.append(&load);
@@ -129,7 +133,7 @@ impl Comparison {
                 if !left.as_path().is_absolute() || !right.as_path().is_absolute() {
                     state
                         .status
-                        .error("This profile needs two absolute folder paths.");
+                        .error(tr("This profile needs two absolute folder paths."));
                     return;
                 }
                 state.updating.set(true);

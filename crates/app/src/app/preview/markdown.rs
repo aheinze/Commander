@@ -58,12 +58,14 @@ impl MarkdownView {
         };
         renderer.append_nodes(&self.content, &document.nodes[0].children);
         if self.content.first_child().is_none() {
-            let empty = gtk::Label::new(Some("This Markdown file is empty."));
+            let empty = gtk::Label::new(Some(tr("This Markdown file is empty.")));
             empty.add_css_class("dim-label");
             self.content.append(&empty);
         }
         if truncated {
-            notifications::info("Preview truncated. Open the file to read the complete document.");
+            notifications::info(tr(
+                "Preview truncated. Open the file to read the complete document.",
+            ));
         }
         self.root.vadjustment().set_value(0.0);
     }
@@ -258,9 +260,9 @@ impl Renderer<'_> {
                     return String::new();
                 }
                 let alt = self.document.plain_text(index);
-                escape(&format!(
-                    "[Image: {}]",
-                    if alt.is_empty() {
+                escape(&tr!(
+                    "[Image: {alt}]",
+                    alt = if alt.is_empty() {
                         dest_url.as_ref()
                     } else {
                         &alt

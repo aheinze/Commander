@@ -34,7 +34,7 @@ pub(super) fn show(
         return;
     };
 
-    let (dialog, view) = dialogs::utility_dialog("S3 / Object Storage", 820, 620, "s3-dialog");
+    let (dialog, view) = dialogs::utility_dialog(tr("S3 / Object Storage"), 820, 620, "s3-dialog");
     let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     root.add_css_class("dialog-body");
@@ -51,7 +51,7 @@ pub(super) fn show(
     conn_grid.set_column_spacing(10);
 
     let endpoint = gtk::Entry::new();
-    endpoint.set_placeholder_text(Some("Blank for AWS S3, or https://…"));
+    endpoint.set_placeholder_text(Some(tr("Blank for AWS S3, or https://…")));
     endpoint.set_text(&defaults.endpoint);
     endpoint.set_hexpand(true);
     endpoint.set_activates_default(true);
@@ -68,19 +68,19 @@ pub(super) fn show(
     region.set_activates_default(true);
 
     let access_key = gtk::Entry::new();
-    access_key.set_placeholder_text(Some("Access Key ID"));
+    access_key.set_placeholder_text(Some(tr("Access Key ID")));
     access_key.set_text(&defaults.access_key);
     access_key.set_hexpand(true);
     access_key.set_activates_default(true);
 
     let secret_key = gtk::PasswordEntry::new();
-    secret_key.set_placeholder_text(Some("Secret Access Key"));
+    secret_key.set_placeholder_text(Some(tr("Secret Access Key")));
     secret_key.set_show_peek_icon(true);
     secret_key.set_text(&defaults.secret_key);
     secret_key.set_hexpand(true);
     secret_key.set_activates_default(true);
 
-    let connect_btn = gtk::Button::with_label("Browse");
+    let connect_btn = gtk::Button::with_label(tr("Browse"));
     connect_btn.add_css_class("dialog-button");
     connect_btn.add_css_class("suggested-action");
     connect_btn.set_valign(gtk::Align::End);
@@ -99,14 +99,14 @@ pub(super) fn show(
         field
     }
 
-    let endpoint_field = make_field("Endpoint", &endpoint);
+    let endpoint_field = make_field(tr("Endpoint"), &endpoint);
     endpoint_field.set_hexpand(true);
-    let bucket_field = make_field("Bucket", &bucket);
+    let bucket_field = make_field(tr("Bucket"), &bucket);
     bucket_field.set_hexpand(true);
-    let region_field = make_field("Region", &region);
-    let access_field = make_field("Access Key ID", &access_key);
+    let region_field = make_field(tr("Region"), &region);
+    let access_field = make_field(tr("Access Key ID"), &access_key);
     access_field.set_hexpand(true);
-    let secret_field = make_field("Secret Access Key", &secret_key);
+    let secret_field = make_field(tr("Secret Access Key"), &secret_key);
     secret_field.set_hexpand(true);
 
     conn_grid.attach(&endpoint_field, 0, 0, 2, 1);
@@ -123,12 +123,12 @@ pub(super) fn show(
     let up_btn = gtk::Button::from_icon_name("commander-arrow-up-symbolic");
     up_btn.add_css_class("flat");
     up_btn.add_css_class("disk-usage-up");
-    up_btn.set_tooltip_text(Some("Parent prefix"));
+    up_btn.set_tooltip_text(Some(tr("Parent prefix")));
     up_btn.set_sensitive(false);
     let refresh_btn = gtk::Button::from_icon_name("commander-refresh-cw-symbolic");
     refresh_btn.add_css_class("flat");
     refresh_btn.add_css_class("disk-usage-up");
-    refresh_btn.set_tooltip_text(Some("Refresh prefix"));
+    refresh_btn.set_tooltip_text(Some(tr("Refresh prefix")));
     refresh_btn.set_sensitive(false);
 
     let breadcrumbs = gtk::Box::new(gtk::Orientation::Horizontal, 4);
@@ -140,7 +140,7 @@ pub(super) fn show(
 
     let spinner = gtk::Spinner::new();
     spinner.set_visible(false);
-    let count_label = gtk::Label::new(Some("Not connected"));
+    let count_label = gtk::Label::new(Some(tr("Not connected")));
     count_label.add_css_class("dialog-hint");
 
     nav.append(&up_btn);
@@ -180,7 +180,7 @@ pub(super) fn show(
     let empty_icon = gtk::Image::from_icon_name("commander-cloud-symbolic");
     empty_icon.set_pixel_size(32);
     empty_icon.add_css_class("dim-label");
-    let empty_title = gtk::Label::new(Some("Enter bucket details and click Browse"));
+    let empty_title = gtk::Label::new(Some(tr("Enter bucket details and click Browse")));
     empty_title.add_css_class("dim-label");
     empty_box.append(&empty_icon);
     empty_box.append(&empty_title);
@@ -216,24 +216,26 @@ pub(super) fn show(
         .filter(|p| p.as_path().is_file())
         .collect();
     let upload_label = if uploadable_files.is_empty() {
-        "Upload Selected".to_owned()
-    } else if uploadable_files.len() == 1 {
-        "Upload 1 File".to_owned()
+        tr("Upload Selected").to_owned()
     } else {
-        format!("Upload {} Files", uploadable_files.len())
+        tr_n!(
+            count = uploadable_files.len(),
+            "Upload {count} File",
+            "Upload {count} Files"
+        )
     };
     let actions = dialogs::dialog_actions();
     let upload_btn = gtk::Button::with_label(&upload_label);
     upload_btn.add_css_class("dialog-button");
     upload_btn.set_sensitive(false);
-    let download_btn = gtk::Button::with_label("Download");
+    let download_btn = gtk::Button::with_label(tr("Download"));
     download_btn.add_css_class("dialog-button");
     download_btn.set_sensitive(false);
-    let delete_btn = gtk::Button::with_label("Delete");
+    let delete_btn = gtk::Button::with_label(tr("Delete"));
     delete_btn.add_css_class("dialog-button");
     delete_btn.add_css_class("destructive-action");
     delete_btn.set_sensitive(false);
-    let close_btn = gtk::Button::with_label("Close");
+    let close_btn = gtk::Button::with_label(tr("Close"));
     close_btn.add_css_class("dialog-button");
     actions.prepend(&delete_btn);
     actions.prepend(&download_btn);
@@ -330,7 +332,7 @@ pub(super) fn show(
         move |prefix: String| {
             let cfg = read_config();
             if cfg.bucket.trim().is_empty() {
-                error_label.set_label("Enter a bucket name before browsing.");
+                error_label.set_label(tr("Enter a bucket name before browsing."));
                 error_banner.set_visible(true);
                 return;
             }
@@ -342,7 +344,7 @@ pub(super) fn show(
             *active_cancel.borrow_mut() = Some(cancel.clone());
             busy.set(true);
             sync_sensitivity();
-            count_label.set_label("Loading…");
+            count_label.set_label(tr("Loading…"));
             let tx = tx.clone();
             let _ = thread::Builder::new()
                 .name("commander-s3-list".to_owned())
@@ -438,17 +440,17 @@ pub(super) fn show(
             *active_cancel.borrow_mut() = Some(cancel.clone());
             busy.set(true);
             sync_sensitivity();
-            count_label.set_label(&format!("Downloading {}…", entry.name));
+            count_label.set_label(&tr!("Downloading {name}…", name = entry.name));
             let tx = tx.clone();
             let _ = thread::Builder::new()
                 .name("commander-s3-download".to_owned())
                 .spawn(move || {
                     let message =
                         s3::download_object(&cfg, &entry.key, &destination, &cancel).map(|bytes| {
-                            format!(
-                                "Downloaded {} ({})",
-                                entry.name,
-                                format_size(bytes, EntryKind::File)
+                            tr!(
+                                "Downloaded {name} ({size})",
+                                name = entry.name,
+                                size = format_size(bytes, EntryKind::File)
                             )
                         });
                     let _ = tx.send(S3Reply::Action {
@@ -480,8 +482,11 @@ pub(super) fn show(
             *active_cancel.borrow_mut() = Some(cancel.clone());
             busy.set(true);
             sync_sensitivity();
-            let noun = if files.len() == 1 { "file" } else { "files" };
-            count_label.set_label(&format!("Uploading {} {noun}…", files.len()));
+            count_label.set_label(&tr_n!(
+                count = files.len(),
+                "Uploading {count} file…",
+                "Uploading {count} files…"
+            ));
             let tx = tx.clone();
             let _ = thread::Builder::new()
                 .name("commander-s3-upload".to_owned())
@@ -503,10 +508,11 @@ pub(super) fn show(
                     }
                     let message = match failure {
                         Some(error) => Err(error),
-                        None => {
-                            let noun = if uploaded == 1 { "file" } else { "files" };
-                            Ok(format!("Uploaded {uploaded} {noun} to S3"))
-                        }
+                        None => Ok(tr_n!(
+                            count = uploaded,
+                            "Uploaded {count} file to S3",
+                            "Uploaded {count} files to S3"
+                        )),
                     };
                     let _ = tx.send(S3Reply::Action {
                         message,
@@ -545,17 +551,17 @@ pub(super) fn show(
             }
             let cfg = read_config();
             let confirm = AlertSheet::new(
-                Some("Delete Object from S3?"),
-                Some(
+                Some(tr("Delete Object from S3?")),
+                Some(tr(
                     "Permanently delete this remote object from the bucket? This cannot be undone.",
-                ),
+                )),
             );
             confirm.set_extra_child(Some(&dialogs::build_item_list_card(
                 &[format!("s3://{}/{}", cfg.bucket.trim(), entry.key)],
                 1,
             )));
-            confirm.add_response("cancel", "Cancel");
-            confirm.add_response("delete", "Delete");
+            confirm.add_response("cancel", tr("Cancel"));
+            confirm.add_response("delete", tr("Delete"));
             confirm.set_close_response("cancel");
             confirm.set_default_response(Some("cancel"));
             confirm.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
@@ -572,7 +578,7 @@ pub(super) fn show(
                 *active_cancel.borrow_mut() = Some(cancel.clone());
                 busy.set(true);
                 sync_sensitivity();
-                count_label.set_label(&format!("Deleting {}…", entry.name));
+                count_label.set_label(&tr!("Deleting {name}…", name = entry.name));
                 let tx = tx.clone();
                 let cfg = cfg.clone();
                 let entry = entry.clone();
@@ -580,7 +586,7 @@ pub(super) fn show(
                     .name("commander-s3-delete".to_owned())
                     .spawn(move || {
                         let message = s3::delete_object(&cfg, &entry.key, &cancel)
-                            .map(|()| format!("Deleted {}", entry.name));
+                            .map(|()| tr!("Deleted {name}", name = entry.name));
                         let _ = tx.send(S3Reply::Action {
                             message,
                             refresh_s3: true,
@@ -651,10 +657,9 @@ pub(super) fn show(
                         while let Some(child) = list_box.first_child() {
                             list_box.remove(&child);
                         }
-                        let noun = if items.len() == 1 { "item" } else { "items" };
-                        count_label.set_label(&format!("{} {noun}", items.len()));
+                        count_label.set_label(&item_count(items.len()));
                         if items.is_empty() {
-                            empty_title.set_label("This prefix is empty.");
+                            empty_title.set_label(tr("This prefix is empty."));
                             list_stack.set_visible_child_name("empty");
                         } else {
                             for entry in &items {
@@ -674,7 +679,7 @@ pub(super) fn show(
                                 name.set_hexpand(true);
                                 name.set_ellipsize(gtk::pango::EllipsizeMode::End);
                                 let meta_text = if entry.is_folder {
-                                    "Folder".to_owned()
+                                    tr("Folder").to_owned()
                                 } else if entry.last_modified.is_empty() {
                                     format_size(entry.size, EntryKind::File)
                                 } else {
@@ -697,8 +702,8 @@ pub(super) fn show(
                         *entries_state.borrow_mut() = items;
                     }
                     Err(error) => {
-                        count_label.set_label("Connection error");
-                        error_label.set_label(&error);
+                        count_label.set_label(tr("Connection error"));
+                        problem::explain(&error).show_in(&error_label);
                         error_banner.set_visible(true);
                     }
                 },
@@ -714,7 +719,7 @@ pub(super) fn show(
                             notifications::success(&text);
                         }
                         Err(error) => {
-                            error_label.set_label(&error);
+                            problem::explain(&error).show_in(&error_label);
                             error_banner.set_visible(true);
                         }
                     }

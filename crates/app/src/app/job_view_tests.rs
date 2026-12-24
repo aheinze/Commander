@@ -335,8 +335,10 @@ fn gtk_activity_controls_and_rows_survive_progress_updates() {
         assert!(card.error.is_mapped());
         assert_eq!(
             card.error.label(),
-            "Could not write report.pdf: No space left on device"
+            "Could not write report.pdf\nNo space left on device."
         );
+        // Nothing is left out here, so there is nothing more to open.
+        assert!(!card.details.is_visible());
         assert_eq!(card.source.label(), "/source/report.pdf");
         assert_eq!(card.destination.label(), "/destination");
         assert_eq!(card.retry.label().as_deref(), Some("Retry"));
@@ -666,7 +668,11 @@ fn gtk_jobs_and_work_group_rows_and_clear_only_reviewed_finished_jobs() {
             (complete, operation(JobState::Done)),
             (failed, failure),
         ]);
-        model.push_operation_log("Test operation completed".into());
+        model.push_operation_log(
+            OperationLogTopic::Files,
+            OperationLogStatus::Success,
+            "Test operation completed".into(),
+        );
         model.undo_stack.push(HistoryEntry::Move {
             records: Vec::new(),
         });

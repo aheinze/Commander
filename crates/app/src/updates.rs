@@ -6,6 +6,7 @@ mod installation;
 #[cfg(test)]
 mod tests;
 
+use dualpane_core::tr;
 use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -45,7 +46,7 @@ impl Failure {
 
 impl From<std::io::Error> for Failure {
     fn from(error: std::io::Error) -> Self {
-        Self::new(format!("Could not read or save the update: {error}"))
+        Self::new(tr!("Could not read or save the update: {error}", error))
     }
 }
 
@@ -62,9 +63,9 @@ impl Format {
     pub fn label(self) -> &'static str {
         match self {
             Self::AppImage => "AppImage",
-            Self::Deb => "Debian / Ubuntu package",
-            Self::Rpm => "Fedora / RPM package",
-            Self::Arch => "Arch Linux package",
+            Self::Deb => tr("Debian / Ubuntu package"),
+            Self::Rpm => tr("Fedora / RPM package"),
+            Self::Arch => tr("Arch Linux package"),
         }
     }
 
@@ -153,11 +154,11 @@ impl Cache {
     pub fn save(&self, path: &Path) -> Result<()> {
         let parent = path
             .parent()
-            .ok_or_else(|| Failure::new("Update state has no directory."))?;
+            .ok_or_else(|| Failure::new(tr("Update state has no directory.")))?;
         std::fs::create_dir_all(parent)?;
         let mut file = tempfile::NamedTempFile::new_in(parent)?;
-        let bytes =
-            serde_json::to_vec(self).map_err(|_| Failure::new("Could not save update state."))?;
+        let bytes = serde_json::to_vec(self)
+            .map_err(|_| Failure::new(tr("Could not save update state.")))?;
         file.write_all(&bytes)?;
         file.as_file().sync_all()?;
         file.persist(path)
@@ -176,26 +177,26 @@ pub(crate) fn now() -> u64 {
 fn check_cancel(cancel: &CancelToken) -> Result<()> {
     cancel
         .check()
-        .map_err(|_| Failure::new("Update cancelled."))
+        .map_err(|_| Failure::new(tr("Update cancelled.")))
 }
 
 fn read_bounded(reader: impl Read, maximum: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
     reader.take(maximum + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > maximum {
-        return Err(Failure::new("The update response is too large."));
+        return Err(Failure::new(tr("The update response is too large.")));
     }
     Ok(bytes)
 }
 
 fn hex<const N: usize>(text: &str) -> Result<[u8; N]> {
     if text.len() != N * 2 || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return Err(Failure::new("The update verification data is invalid."));
+        return Err(Failure::new(tr("The update verification data is invalid.")));
     }
     let mut bytes = [0; N];
     for (index, byte) in bytes.iter_mut().enumerate() {
         *byte = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
-            .map_err(|_| Failure::new("The update verification data is invalid."))?;
+            .map_err(|_| Failure::new(tr("The update verification data is invalid.")))?;
     }
     Ok(bytes)
 }
@@ -216,17 +217,21 @@ fn verified_manifest(
     version: &Version,
 ) -> Result<Manifest> {
     if bytes.len() > MAX_METADATA as usize {
-        return Err(Failure::new("The update manifest is too large."));
+        return Err(Failure::new(tr("The update manifest is too large.")));
     }
     let key = VerifyingKey::from_bytes(&hex(key)?)
-        .map_err(|_| Failure::new("The release signing key is invalid."))?;
+        .map_err(|_| Failure::new(tr("The release signing key is invalid.")))?;
     let signature = Signature::from_slice(signature)
-        .map_err(|_| Failure::new("The update signature is invalid."))?;
+        .map_err(|_| Failure::new(tr("The update signature is invalid.")))?;
     key.verify_strict(bytes, &signature).map_err(|_| {
-        Failure::new("Update verification failed. The release signature does not match.")
+        Failure::new(tr(
+            "Update verification failed. The release signature does not match.",
+        ))
     })?;
     let manifest: Manifest = serde_json::from_slice(bytes).map_err(|_| {
-        Failure::new("The update manifest is not supported by this version of Commander.")
+        Failure::new(tr(
+            "The update manifest is not supported by this version of Commander.",
+        ))
     })?;
     if manifest.schema != 1
         || manifest.repository != REPOSITORY
@@ -237,9 +242,9 @@ fn verified_manifest(
         || manifest.assets.is_empty()
         || manifest.assets.len() > 16
     {
-        return Err(Failure::new(
+        return Err(Failure::new(tr(
             "The update manifest does not match this release.",
-        ));
+        )));
     }
     let mut names = HashSet::new();
     let mut targets = HashSet::new();
@@ -254,9 +259,9 @@ fn verified_manifest(
             || !names.insert(&asset.name)
             || !targets.insert((&asset.architecture, asset.format))
         {
-            return Err(Failure::new(
+            return Err(Failure::new(tr(
                 "The update manifest contains an invalid or duplicate package.",
-            ));
+            )));
         }
     }
     Ok(manifest)

@@ -40,20 +40,20 @@ pub(super) fn supported(command: CommandId) -> bool {
 pub(super) fn selection_reason(command: CommandId, hits: &[SearchHit]) -> Option<&'static str> {
     use CommandId::*;
     if hits.is_empty() {
-        return Some("Select one or more results first");
+        return Some(tr("Select one or more results first"));
     }
     if matches!(
         command,
         Open | OpenWith | Reveal | OpenInNewTab | OpenOtherPane | Rename | Paste
     ) && hits.len() != 1
     {
-        return Some("Select exactly one result");
+        return Some(tr("Select exactly one result"));
     }
     if command == Paste && !hits[0].kind.is_directory() {
-        return Some("Select a folder to paste into");
+        return Some(tr("Select a folder to paste into"));
     }
     if command == OpenInNewTab && !hits[0].kind.is_directory() && !is_archive_path(&hits[0].path) {
-        return Some("Select a folder or archive to open in a new tab");
+        return Some(tr("Select a folder or archive to open in a new tab"));
     }
     None
 }

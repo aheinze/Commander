@@ -12,10 +12,10 @@ pub(super) fn publish(
         .source
         .as_path()
         .parent()
-        .ok_or("Archive has no parent folder")?;
+        .ok_or(tr("Archive has no parent folder"))?;
     task.finishing()?;
     task.check()
-        .map_err(|_| "Archive save cancelled".to_owned())?;
+        .map_err(|_| tr("Archive save cancelled").to_owned())?;
     let permissions = writable_permissions(&snapshot.source)?;
     output
         .as_file()
@@ -42,10 +42,10 @@ pub(super) fn publish(
     if crate::features::sha256(&LocalFs, &VPath::from(backup.path()), cancel)? != snapshot.digest
         || crate::features::sha256(&LocalFs, &snapshot.source, cancel)? != snapshot.digest
     {
-        return Err("Archive changed during save. Original archive was not replaced.".into());
+        return Err(tr("Archive changed during save. Original archive was not replaced.").into());
     }
     task.check()
-        .map_err(|_| "Archive save cancelled".to_owned())?;
+        .map_err(|_| tr("Archive save cancelled").to_owned())?;
     writable_permissions(&snapshot.source)?;
     let (_, backup_path) = backup.keep().map_err(|e| e.to_string())?;
     let change = ArchiveChange {
@@ -82,25 +82,27 @@ pub(super) fn publish(
         .transpose()?;
     // Hashing and journaling can take time: check the current source again before publication.
     if crate::features::sha256(&LocalFs, &snapshot.source, cancel)? != snapshot.digest {
-        return Err(format!(
-            "Archive changed before publication. Recovery copy: {}",
-            backup_path.display()
+        return Err(tr!(
+            "Archive changed before publication. Recovery copy: {path}",
+            path = backup_path.display()
         ));
     }
     task.check()
-        .map_err(|_| "Archive update cancelled".to_owned())?;
+        .map_err(|_| tr("Archive update cancelled").to_owned())?;
     output.persist(snapshot.source.as_path()).map_err(|e| {
-        format!(
-            "Could not publish archive: {e}. Recovery copy: {}",
-            backup_path.display()
+        tr!(
+            "Could not publish archive: {e}. Recovery copy: {path}",
+            e,
+            path = backup_path.display()
         )
     })?;
     File::open(parent)
         .and_then(|file| file.sync_all())
         .map_err(|e| {
-            format!(
-                "Archive saved, but folder sync failed: {e}. Recovery copy: {}",
-                backup_path.display()
+            tr!(
+                "Archive saved, but folder sync failed: {e}. Recovery copy: {path}",
+                e,
+                path = backup_path.display()
             )
         })?;
     if let Some((journal, sequence)) = journal {
@@ -118,19 +120,19 @@ pub fn restore(
         .map_err(|e| e.to_string())?
         .is_file()
     {
-        return Err("The archive recovery copy is not a regular file.".into());
+        return Err(tr("The archive recovery copy is not a regular file.").into());
     }
     if crate::features::sha256(&LocalFs, &change.source, &task.cancel)? != change.after {
-        return Err("The archive changed after this operation. It was not replaced. Inspect the recovery copy before restoring it.".into());
+        return Err(tr("The archive changed after this operation. It was not replaced. Inspect the recovery copy before restoring it.").into());
     }
     if crate::features::sha256(&LocalFs, &change.backup, &task.cancel)? != change.before {
-        return Err("The archive recovery copy changed. Nothing was restored.".into());
+        return Err(tr("The archive recovery copy changed. Nothing was restored.").into());
     }
     let parent = change
         .source
         .as_path()
         .parent()
-        .ok_or("Archive has no parent folder")?;
+        .ok_or(tr("Archive has no parent folder"))?;
     let mut output = tempfile::Builder::new()
         .prefix(".commander-archive-restore-")
         .tempfile_in(parent)
@@ -144,7 +146,7 @@ pub fn restore(
     if crate::features::sha256(&LocalFs, &VPath::from(output.path()), &task.cancel)?
         != change.before
     {
-        return Err("The recovery copy changed while reading it. Nothing was restored.".into());
+        return Err(tr("The recovery copy changed while reading it. Nothing was restored.").into());
     }
     publish(
         &Snapshot {

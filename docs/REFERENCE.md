@@ -24,6 +24,7 @@ and tested without a display server.
 cargo fmt --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+cargo xtask i18n
 cargo xtask gen-fixtures
 cargo xtask check-m1-budgets
 cargo run --release --package dualpane-app
@@ -37,6 +38,9 @@ dependencies, performance gates, and the installation/remote checks needed befor
 For everyday development, `./dev.sh` launches the current working tree using the
 fast debug profile. Use `./dev.sh --release` for realistic performance, or place
 Commander arguments after `--`, such as `./dev.sh -- --left /tmp`.
+
+`cargo xtask i18n` collects the texts of the program for [translation](../po/README.md).
+Run it after adding or changing a text.
 
 `cargo xtask gen-fixtures` creates `target/fixtures/large-tree` atomically. Pass
 `--root`, `--files`, `--files-per-directory`, or `--payload-bytes` to override its
@@ -73,6 +77,31 @@ state, bookmarks, workspaces, and operation recovery are separate. Disabling tab
 restoration starts in Home on the next launch; explicit `--left` and `--right`
 paths take precedence.
 
+### Language
+
+Commander speaks English and German. It follows the language of the desktop, with
+`LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, and `LANG` read as in other Linux programs. English
+is used when there is no matching translation. Settings → Appearance → Language chooses
+a fixed language instead. The choice takes effect the next time Commander starts.
+
+Numbers and times follow the region of the desktop, not the language. An English
+Commander on a system with German number formats shows 2,3 GiB. Names of months and
+the order of a date belong to the language.
+
+These texts stay as they are in every language:
+
+- command-line help and command-line errors
+- log files and the details copied from the About page
+- the technical message of the system, such as the text under **Details** in an error
+- names of formats, protocols, and commands
+
+A few texts come from GTK itself, such as the menu of a text field. They follow the
+desktop, not the setting. The translations are part of the program, so no language
+package is needed. [Translations](../po/README.md) explains how to improve one or add
+a language.
+
+### Applying changes
+
 Settings changes are staged until Apply. Cancel or closing the dialog discards them.
 About shows the app version, creator profile, license, platform and runtime versions,
 source/issue links, and a Copy details button that excludes paths and personal data.
@@ -106,6 +135,13 @@ mark files for batch operations. Marks stay in place as focus moves, even when
 only one marked file remains. A plain click returns to ordinary selection.
 Drag files to move or copy them. Dragging across rows or tiles in a file pane
 or across search results does not draw a selection rectangle.
+
+Hold dragged files still over a folder, tab, breadcrumb, or sidebar place for
+0.8 seconds to open it, then continue to a folder inside or drop them there. Move
+the pointer a little before the next folder can open. The dragged folders
+themselves never open. A sidebar place opens in the active pane. Cancelling the
+drag leaves the pane in the folder that opened. Only the place that would
+receive the files is highlighted.
 
 Each pane's status bar shows its item count, the number selected or marked,
 and their total size. Click the summary to review the selection in display order.
@@ -188,9 +224,12 @@ shells that ignore the initial hangup signal, without blocking the window.
 
 Errors, information, and completion feedback appear as dismissible toasts above
 the main window or active dialog. Errors stay for 10 seconds; information and
-success for 5 seconds. Action toasts stay for 10 seconds. **Copy** preserves the
-full diagnostic, **Undo** restores a removed custom action, and **Options** opens
-remote connection recovery choices. Long text wraps and has a full-message tooltip.
+success for 5 seconds. Action toasts stay for 10 seconds. An error first says what
+did not work, then why and what to try. **Details** appears when a toast leaves
+something out: it opens the original message, with **Copy Details** for bug reports.
+**Undo** restores a removed custom action, and **Options** opens remote connection
+recovery choices. Long text wraps and has a full-message tooltip. Jobs, folders that
+can't be opened, and dialogs describe errors the same way.
 
 The shared queue retains at most four toasts and protects errors from information
 traffic. Repeated messages and unchanged model state do not flood the screen.
@@ -228,7 +267,12 @@ a command to see all its bindings.
 The sort button beside the breadcrumbs offers Name, Size, Modified, Type, and
 a Descending toggle. In List view, click a column header to sort or click it
 again to reverse the order. The sort menu keeps Type available even when its
-column is hidden.
+column is hidden. Sorting by Size or Modified reads the details of every file in
+the folder first, so large remote folders take longer to open in these orders.
+
+Dates show the time where it tells files apart: **Today, 14:32** for today, day
+and time for about the last half year, and day and year for anything older.
+Hover over a date in the list to see it in full.
 
 The docked inspector narrows automatically to leave room for file panes.
 Widening the window restores your preferred divider position. Drag the divider
@@ -387,7 +431,9 @@ most one update worker, and event overflow requests a single fresh listing.
 Only visible folders are monitored; reopening a hidden pane or tab refreshes its
 contents. Remote folders and folders without native monitoring are checked every
 five seconds while visible, without repeatedly retrying unsupported monitoring.
-Idle native watches do not poll.
+A check that finds no changes leaves the view alone, and one that does keeps
+expanded folders, the selection, and the scroll position. Idle native watches do
+not poll.
 
 Folder listings that make no progress for 30 seconds stop with a message to refresh
 or reconnect. Navigating away cancels the listing without waiting for a stalled
@@ -506,10 +552,22 @@ panes, even when the inspector is hidden. The strip shows progress and controls
 for pausing, resuming, and cancelling. When space permits, it also shows the
 transfer speed and estimated time remaining. Hover over the status for details.
 
+A finished copy, move, Trash, or archive job offers **Undo** in the strip and on
+its card in Jobs, for as long as it is the newest change that can be undone and no
+other job is running. The job then reads **Undone**. Renaming shows a message with
+**Undo** instead. Both do the same as the Undo command.
+
+While no Commander window is in front, the desktop shows a notification when a job
+fails, when it needs a decision about a name conflict or low disk space, and when a
+job of at least five seconds finishes. Click it to return to Commander. Returning
+removes the notifications. Cancelled jobs send none. The desktop's own settings
+control whether notifications appear.
+
 Open **Jobs** (labeled **Recent** when nothing is active) or the inspector's
 **Work** tab to see active operations above finished ones. Each transfer shows
 the source and destination on separate lines. Hover over a shortened path to
-see it in full. You can select and copy an error message directly from the card.
+see it in full. **Details** on a failed job opens the original error message, where you
+can copy it.
 
 Commander keeps the latest 20 completed, cancelled, or failed jobs. Dismiss
 one with its close button or choose **Clear finished** to dismiss the finished
@@ -575,7 +633,15 @@ its job record identifies what completed.
 Recursive permission changes skip symbolic links and finish children before
 changing each directory, so removing directory access does not strand its children.
 Selecting a symbolic link itself for a permission change is rejected; select its
-target explicitly instead.
+target explicitly instead. The dialog also changes the owner and group, by name or
+number. A field you don't edit stays as it is, so applying a mode to a whole folder
+never changes who owns its contents. A recursive owner change includes the links
+themselves, never the files they lead to.
+
+When a name is already taken, the dialog shows both items side by side with their
+size and time. **Keep Both**, **Replace** and **Skip** answer directly; **More** also
+offers **Replace if Newer** and **Replace if Contents Differ**, which compares
+checksums and always answers for that one file only.
 
 Keep Both selects a distinct name for every conflict. Batch rename, undo, and redo
 stage overlapping names and refuse unexpected destination collisions. Failed
@@ -647,15 +713,15 @@ More → Recovery and saved operations opens durable operation records. A journa
 before publication, source removal, and other transfer mutations. If it cannot be
 created, the operation fails before changing files. Interrupted jobs are surfaced on
 startup; live jobs owned by another Commander instance are excluded. Recovery shows
-completed destinations, uncertain steps, and retained originals. **Restore missing
-originals** fills only absent paths and refuses changed backups. Existing destinations
+completed destinations, uncertain steps, and retained originals; **Full record** lists
+every step. **Restore originals** fills only absent paths and refuses changed backups. Existing destinations
 are never overwritten by that recovery action. Archive operation details also offer
 **Restore archive**, which restores the retained version only when the current
 archive still matches that saved operation. It keeps the current version as another
 recovery copy and adds an Undo entry. Retained originals and temporary outputs
 are not automatically deleted. Inspect the listed locations before removing them.
-Interrupted, failed, or cancelled copy and move records offer **Retry remaining
-items…**. Review the original sources and destination, reconnect remote locations
+Interrupted, failed, or cancelled copy and move records offer **Retry remaining…**.
+Review the original sources and destination, reconnect remote locations
 if needed, then confirm. Commander rereads and locks the record before starting,
 rescans sources, and verifies saved destinations before reusing completed files.
 Cross-filesystem moves save content fingerprints before removing sources. After
@@ -671,6 +737,9 @@ not create a new Undo entry; retained originals remain available in Recovery.
 An interrupted undo/redo is archived for review and its history is not automatically
 replayed. Records live in the application's XDG state directory (`dualpane/jobs` and
 `dualpane/history.json`).
+
+Cut files look faded in every view until they are pasted or something else is
+copied, here or in another application.
 
 File copy/cut/paste uses the desktop clipboard, including URI lists and GNOME/KDE cut
 markers. Local files from other applications can be pasted into the visible folder.
@@ -691,6 +760,41 @@ Regression coverage includes skipped moves, renamed destinations, conditional
 conflicts, overlapping renames, rollback failures, directory aliases, cancellation,
 and undo/redo preservation. Run `cargo test --workspace --locked` and
 `cargo clippy --workspace --all-targets --locked -- -D warnings` before release.
+
+## Working with protected files
+
+Commander always tries with your own rights first. If the system refuses, it shows
+what it was about to do and offers **Continue as Administrator**. The system then
+asks for confirmation in its own prompt; Commander never sees a password. This
+covers copying, moving, creating files, folders and symbolic links, templates,
+renaming (batch rename included), deleting, permissions, owner and group, undo and
+redo, and saving in Quick Edit. A failed job keeps the offer on its card in the
+Inspector.
+
+Each approval covers one action, and only the steps your account can't do itself
+run as administrator. A folder you can't open offers **Open as Administrator…**.
+It is then readable, but every change in it asks again. PolicyKit normally remembers
+a confirmation for about five minutes. After that a folder may close when it is
+refreshed, and a long job may ask once more. Dismissing that prompt stops the job
+and leaves the finished items in place.
+
+- New files belong to the owner of the folder they are created in and never gain
+  set-user-ID or set-group-ID rights. Files copied into your own folders are yours.
+- Replaced and edited files keep their owner, mode, access list and security label.
+  A copy that replaces a file drops set-user-ID, set-group-ID and capabilities.
+  Moved files keep everything, special rights included.
+- Protected items can't go to your trash. Commander asks before deleting them
+  permanently instead.
+- Files replaced as administrator can't be restored by undo, because Commander
+  leaves no hidden originals in protected folders. Undoing a copy deletes it.
+- Hard links, archive editing and secure deletion are not available as administrator.
+- Copied symbolic links get a new modification time.
+- Work as administrator uses paths. In a folder that other people can change, someone
+  could swap an item for a link in the moment before a step. Check such folders first.
+
+This needs GVfs with its `admin` backend and a PolicyKit agent, which desktops
+normally include. Without them, inside Flatpak, and for files on servers, refused
+actions only explain why they failed.
 
 ## Native application
 
@@ -776,6 +880,11 @@ Commander watches for changes to the file's identity, size, and modification
 time and checks again on save. If another program has changed the file,
 copy any edits you want to keep before reloading. Reloading a modified draft
 requires confirmation.
+
+Protected files can be opened and saved [as administrator](#working-with-protected-files).
+The window title then says **Administrator** until you close the editor. Commander
+writes a complete copy next to the file and swaps it in, so the file is never half
+written.
 
 ### Actionable search results
 

@@ -1,5 +1,6 @@
 //! Native XDG Trash browsing, restoration, and emptying.
 
+use dualpane_core::tr;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -33,11 +34,13 @@ pub fn trash_files_dir() -> Option<VPath> {
 /// Ensures the user's XDG Trash `files/` and `info/` directories exist and
 /// returns the `files/` path for browsing.
 pub fn ensure_trash_files_dir() -> Result<VPath, String> {
-    let root = trash_root().ok_or_else(|| "Could not determine XDG Trash directory".to_owned())?;
+    let root =
+        trash_root().ok_or_else(|| tr("Could not determine XDG Trash directory").to_owned())?;
     let files = root.join("files");
     let info = root.join("info");
-    fs::create_dir_all(&files).map_err(|error| format!("Could not prepare Trash: {error}"))?;
-    fs::create_dir_all(&info).map_err(|error| format!("Could not prepare Trash info: {error}"))?;
+    fs::create_dir_all(&files).map_err(|error| tr!("Could not prepare Trash: {error}", error))?;
+    fs::create_dir_all(&info)
+        .map_err(|error| tr!("Could not prepare Trash info: {error}", error))?;
     Ok(VPath::from(files))
 }
 
@@ -135,27 +138,29 @@ pub fn restore_from_trash(vfs: &dyn Vfs, items: &[VPath]) -> Result<usize, Strin
     let mut restored = 0;
     for item in items {
         let info = read_trash_info(item).ok_or_else(|| {
-            format!(
-                "No .trashinfo metadata found for {}",
-                item.as_path().display()
+            tr!(
+                "No .trashinfo metadata found for {path}",
+                path = item.as_path().display()
             )
         })?;
         if let Some(parent) = info.original_path.parent()
             && !parent.as_path().exists()
         {
             fs::create_dir_all(parent.as_path()).map_err(|error| {
-                format!(
-                    "Could not recreate parent folder {}: {error}",
-                    parent.as_path().display()
+                tr!(
+                    "Could not recreate parent folder {path}: {error}",
+                    path = parent.as_path().display(),
+                    error
                 )
             })?;
         }
         vfs.rename_noreplace(item, &info.original_path)
             .map_err(|error| {
-                format!(
-                    "Could not restore {} to {}: {error}",
-                    item.as_path().display(),
-                    info.original_path.as_path().display()
+                tr!(
+                    "Could not restore {path} to {path2}: {error}",
+                    path = item.as_path().display(),
+                    path2 = info.original_path.as_path().display(),
+                    error
                 )
             })?;
         let _ = vfs.remove(&info.info_path, EntryKind::File);
@@ -217,7 +222,8 @@ pub fn empty_trash_at(vfs: &dyn Vfs, root: &Path) -> Result<usize, String> {
 
 /// Empties the user's XDG Trash.
 pub fn empty_trash(vfs: &dyn Vfs) -> Result<usize, String> {
-    let root = trash_root().ok_or_else(|| "Could not determine XDG Trash directory".to_owned())?;
+    let root =
+        trash_root().ok_or_else(|| tr("Could not determine XDG Trash directory").to_owned())?;
     empty_trash_at(vfs, &root)
 }
 

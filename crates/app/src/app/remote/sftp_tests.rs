@@ -839,3 +839,202 @@ fn sftp_replace_merge_undo_and_delete_nested_trees() {
         })
         .unwrap();
 }
+
+/// Runs against the loopback fixture without a window, as the app reads folders.
+fn with_mounted_folder(
+    served: &tempfile::TempDir,
+    test: impl FnOnce(&VPath, &Arc<dyn Vfs>, &RemoteActivity),
+) {
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            context.block_on(async {
+                let mounted = mount_test()
+                    .await
+                    .join_name(served.path().file_name().unwrap());
+                assert!(!gio::File::for_path(mounted.as_path()).is_native());
+                let fs = GvfsFs::default();
+                let activity = fs.activity();
+                let vfs: Arc<dyn Vfs> = Arc::new(fs);
+                test(&mounted, &vfs, &activity);
+                unmount_test().await;
+            })
+        })
+        .unwrap();
+}
+
+fn listed(vfs: &Arc<dyn Vfs>, path: &VPath, key: SortKey) -> Arc<Listing> {
+    let request = ListingRequest {
+        path: path.clone(),
+        sort: SortSpec {
+            key,
+            direction: SortDirection::Descending,
+            directories_first: true,
+        },
+    };
+    ListingTask::spawn(Arc::clone(vfs), request)
+        .unwrap()
+        .wait_complete()
+        .unwrap()
+        .0
+}
+
+fn relisted(vfs: &Arc<dyn Vfs>, previous: &Arc<Listing>) -> Arc<Listing> {
+    ListingTask::spawn_refresh(Arc::clone(vfs), Arc::clone(previous), true)
+        .unwrap()
+        .wait_complete()
+        .unwrap()
+        .0
+}
+
+#[test]
+#[ignore = "requires the isolated OpenSSH/GVfs fixture from scripts/test-sftp.py"]
+fn sftp_selecting_one_file_of_a_large_folder_selects_only_that_file() {
+    let served = tempfile::tempdir_in(backing()).unwrap();
+    let backing = served.path();
+    for index in 0..120 {
+        std::fs::write(backing.join(format!("f{index:03}.txt")), b"x").unwrap();
+    }
+    with_mounted_folder(&served, |mounted, vfs, _| {
+        // The FUSE bridge stops numbering files after the first few dozen.
+        for _ in 0..2 {
+            let listing = listed(vfs, mounted, SortKey::Name);
+            assert_eq!(listing.len(), 120);
+            for clicked in listing.rows() {
+                let mut selection = Selection::new();
+                selection.replace([SelectionKey::for_entry(mounted, clicked)]);
+                let selected: Vec<_> = listing
+                    .rows()
+                    .filter(|entry| selection.contains(&SelectionKey::for_entry(mounted, entry)))
+                    .map(|entry| entry.name())
+                    .collect();
+                assert_eq!(selected, [clicked.name()]);
+            }
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires the isolated OpenSSH/GVfs fixture from scripts/test-sftp.py"]
+fn sftp_sorting_by_size_and_date_covers_a_large_folder() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let served = tempfile::tempdir_in(backing()).unwrap();
+    let backing = served.path();
+    for index in 0..900 {
+        std::fs::write(
+            backing.join(format!("f{index:03}.txt")),
+            vec![b'x'; index + 1],
+        )
+        .unwrap();
+    }
+    std::fs::File::options()
+        .write(true)
+        .open(backing.join("f450.txt"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + Duration::from_secs(3_600))
+        .unwrap();
+    std::fs::create_dir(backing.join("folder")).unwrap();
+    std::fs::set_permissions(
+        backing.join("f000.txt"),
+        std::fs::Permissions::from_mode(0o640),
+    )
+    .unwrap();
+    symlink("folder", backing.join("link-folder")).unwrap();
+    symlink("f001.txt", backing.join("link-file")).unwrap();
+    symlink("missing", backing.join("link-broken")).unwrap();
+    with_mounted_folder(&served, |mounted, vfs, activity| {
+        let requests = || {
+            activity
+                .folder_details
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        let listing = listed(vfs, mounted, SortKey::Size);
+        assert_eq!(requests(), 1, "one request instead of one per file");
+        let files: Vec<_> = listing
+            .rows()
+            .filter(|entry| entry.kind() == EntryKind::File)
+            .map(|entry| entry.name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with('f'))
+            .collect();
+        let expected: Vec<_> = (0..900)
+            .rev()
+            .map(|index| format!("f{index:03}.txt"))
+            .collect();
+        assert_eq!(files, expected);
+
+        let newest = listed(vfs, mounted, SortKey::Modified);
+        let first = newest
+            .rows()
+            .find(|entry| entry.kind() == EntryKind::File)
+            .unwrap();
+        assert_eq!(first.name(), "f450.txt");
+
+        // Both ways to read details must agree, or refreshes would see changes.
+        for index in 0..listing.source_len() as u32 {
+            let entry = listing.entry(index).unwrap();
+            let details = listing.metadata(index).expect("details of every entry");
+            let stat = vfs.stat(&mounted.join_name(entry.name()), false).unwrap();
+            assert!(
+                details.same_details(&stat),
+                "{:?}: {details:?} differs from {stat:?}",
+                entry.name()
+            );
+            assert_eq!(details.kind, entry.kind(), "{:?}", entry.name());
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires the isolated OpenSSH/GVfs fixture from scripts/test-sftp.py"]
+fn sftp_refreshing_an_idle_folder_reports_no_change() {
+    let served = tempfile::tempdir_in(backing()).unwrap();
+    let backing = served.path();
+    for index in 0..60 {
+        std::fs::write(
+            backing.join(format!("f{index:02}.txt")),
+            vec![b'x'; index + 1],
+        )
+        .unwrap();
+    }
+    std::fs::create_dir(backing.join("folder")).unwrap();
+    with_mounted_folder(&served, |mounted, vfs, activity| {
+        for key in [SortKey::Name, SortKey::Size] {
+            let listing = listed(vfs, mounted, key);
+            // The rows on screen have details, read one by one or all at once.
+            for rows in [0..4, 0..61] {
+                let listing =
+                    hydrate_metadata_rows(vfs.as_ref(), &listing, &CancelToken::new(), rows)
+                        .unwrap()
+                        .listing;
+                for _ in 0..3 {
+                    assert!(
+                        Arc::ptr_eq(&relisted(vfs, &listing), &listing),
+                        "nothing changed on the server ({key:?})"
+                    );
+                }
+            }
+        }
+        assert!(
+            activity
+                .folder_details
+                .load(std::sync::atomic::Ordering::Relaxed)
+                > 0
+        );
+
+        let listing = listed(vfs, mounted, SortKey::Size);
+        std::fs::write(backing.join("f59.txt"), vec![b'y'; 500]).unwrap();
+        let grown = relisted(vfs, &listing);
+        assert!(grown.shares_rows_with(&listing), "only its size changed");
+        assert_eq!(
+            grown
+                .changed_since(&listing)
+                .map(|entry| entry.name().to_owned())
+                .collect::<Vec<_>>(),
+            ["f59.txt"]
+        );
+        std::fs::write(backing.join("new.txt"), vec![b'y'; 900]).unwrap();
+        let added = relisted(vfs, &grown);
+        assert_eq!(added.len(), 62);
+        assert!(added.rows().any(|entry| entry.name() == "new.txt"));
+    });
+}

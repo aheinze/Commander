@@ -56,7 +56,8 @@ fn encrypted(vfs: &dyn Vfs, source: &VPath, task: &ArchiveTask<'_>) -> Result<bo
         let mut archive = ZipArchive::new(vfs.open_read(source).map_err(|e| e.to_string())?)
             .map_err(|e| e.to_string())?;
         for index in 0..archive.len() {
-            task.check().map_err(|_| "Archive operation cancelled")?;
+            task.check()
+                .map_err(|_| tr("Archive operation cancelled"))?;
             if archive
                 .by_index_raw(index)
                 .map_err(|e| e.to_string())?
@@ -121,7 +122,10 @@ fn drain(reader: &mut dyn Read, task: &ArchiveTask<'_>) -> io::Result<()> {
     let mut buffer = [0; BUFFER_SIZE];
     loop {
         task.check().map_err(|_| {
-            io::Error::new(io::ErrorKind::Interrupted, "Archive operation cancelled")
+            io::Error::new(
+                io::ErrorKind::Interrupted,
+                tr("Archive operation cancelled"),
+            )
         })?;
         if reader.read(&mut buffer)? == 0 {
             return Ok(());
@@ -173,7 +177,8 @@ pub(super) fn unlock(
     }
     let mut incorrect = false;
     loop {
-        task.check().map_err(|_| "Archive operation cancelled")?;
+        task.check()
+            .map_err(|_| tr("Archive operation cancelled"))?;
         if let Some(password) = &task.password {
             match validate(vfs, source, password, task) {
                 Ok(()) => return Ok(()),
@@ -184,19 +189,20 @@ pub(super) fn unlock(
                 Err(ValidationError::Other(error)) => return Err(error),
             }
         }
-        task.check().map_err(|_| "Archive operation cancelled")?;
+        task.check()
+            .map_err(|_| tr("Archive operation cancelled"))?;
         let Some(prompt) = task.password_prompt.as_mut() else {
             return Err(if incorrect {
-                "The password is incorrect, or the archive is damaged"
+                tr("The password is incorrect, or the archive is damaged")
             } else {
-                "This archive requires a password"
+                tr("This archive requires a password")
             }
             .into());
         };
         task.password = prompt(source, incorrect);
         if task.password.is_none() {
             task.cancel.cancel();
-            return Err("Opening encrypted archive cancelled".into());
+            return Err(tr("Opening encrypted archive cancelled").into());
         }
     }
 }

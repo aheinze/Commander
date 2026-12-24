@@ -31,7 +31,7 @@ pub fn apply(
     // Bind the operation to the archive the user actually browsed.
     if crate::features::sha256(&LocalFs, &snapshot.source, &task.cancel)? != snapshot.digest {
         return Err(
-            "Archive changed since opening. Refresh it before changing its contents.".into(),
+            tr("Archive changed since opening. Refresh it before changing its contents.").into(),
         );
     }
     let staging = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -51,7 +51,7 @@ pub fn apply(
         {
             plan.entries
                 .entry(checked_name(
-                    parent.to_str().ok_or("Invalid archive path")?,
+                    parent.to_str().ok_or(tr("Invalid archive path"))?,
                 )?)
                 .or_insert(true);
         }
@@ -61,16 +61,17 @@ pub fn apply(
             if !directory.is_empty() {
                 checked_name(directory)?;
                 if plan.entries.get(directory) != Some(&true) {
-                    return Err(
-                        "The destination folder is no longer available in the archive.".into(),
-                    );
+                    return Err(tr(
+                        "The destination folder is no longer available in the archive.",
+                    )
+                    .into());
                 }
             }
             for source in sources {
                 let leaf = source
                     .file_name()
                     .and_then(OsStr::to_str)
-                    .ok_or("Archive entries require a UTF-8 file name")?;
+                    .ok_or(tr("Archive entries require a UTF-8 file name"))?;
                 let name = if directory.is_empty() {
                     leaf.to_owned()
                 } else {
@@ -78,7 +79,7 @@ pub fn apply(
                 };
                 let destination = root.join(&name);
                 if destination == source.as_path() || destination.starts_with(source.as_path()) {
-                    return Err("Cannot copy an archive entry into itself.".into());
+                    return Err(tr("Cannot copy an archive entry into itself.").into());
                 }
                 plan.copy(source, &name, 0, task, &mut conflict)?;
             }
@@ -93,14 +94,15 @@ pub fn apply(
                 return Ok(None);
             }
             if !plan.entries.contains_key(source) {
-                return Err("The selected archive entry is no longer available.".into());
+                return Err(tr("The selected archive entry is no longer available.").into());
             }
             if destination.starts_with(&format!("{source}/")) {
-                return Err("Cannot move an archive folder into itself.".into());
+                return Err(tr("Cannot move an archive folder into itself.").into());
             }
             if plan.entries.contains_key(destination) {
-                return Err(format!(
-                    "An archive entry named “{destination}” already exists."
+                return Err(tr!(
+                    "An archive entry named “{destination}” already exists.",
+                    destination
                 ));
             }
             plan.changes
@@ -111,7 +113,7 @@ pub fn apply(
             for path in paths {
                 checked_name(path)?;
                 if !plan.entries.contains_key(path) {
-                    return Err("The selected archive entry is no longer available.".into());
+                    return Err(tr("The selected archive entry is no longer available.").into());
                 }
                 plan.changes.removed.insert(path.clone());
             }
@@ -119,7 +121,7 @@ pub fn apply(
         Action::Create { path, directory } => {
             checked_name(path)?;
             if plan.entries.contains_key(path) {
-                return Err(format!("An archive entry named “{path}” already exists."));
+                return Err(tr!("An archive entry named “{path}” already exists.", path));
             }
             if *directory {
                 plan.changes.directories.insert(path.clone());
@@ -154,15 +156,17 @@ impl Plan<'_> {
         conflict: &mut impl FnMut(Conflict) -> Result<ConflictPolicy, String>,
     ) -> Result<(), String> {
         task.check()
-            .map_err(|_| "Archive update cancelled".to_owned())?;
+            .map_err(|_| tr("Archive update cancelled").to_owned())?;
         self.copied += 1;
         if depth > 128 || self.copied > 100_000 {
-            return Err("Archive update exceeds the folder depth or 100,000-entry limit.".into());
+            return Err(
+                tr("Archive update exceeds the folder depth or 100,000-entry limit.").into(),
+            );
         }
         let mut name = checked_name(name)?;
         let metadata = LocalFs.stat(source, false).map_err(|e| e.to_string())?;
         if !matches!(metadata.kind, EntryKind::File | EntryKind::Directory) {
-            return Err("Only regular files and folders can be copied into an archive. Symbolic links and special files are not supported.".into());
+            return Err(tr("Only regular files and folders can be copied into an archive. Symbolic links and special files are not supported.").into());
         }
         let directory = metadata.kind == EntryKind::Directory;
         let existed = self.entries.get(&name).copied();
@@ -205,7 +209,7 @@ impl Plan<'_> {
                             .strip_prefix(self.root)
                             .map_err(|e| e.to_string())?
                             .to_str()
-                            .ok_or("Invalid archive path")?,
+                            .ok_or(tr("Invalid archive path"))?,
                     )?;
                 }
                 ConflictPolicy::Overwrite | ConflictPolicy::OverwriteIfNewer => {
@@ -222,7 +226,7 @@ impl Plan<'_> {
                         fs::remove_file(&staged).map_err(|e| e.to_string())?;
                     }
                 }
-                _ => return Err("Unsupported archive conflict decision".into()),
+                _ => return Err(tr("Unsupported archive conflict decision").into()),
             }
         }
         let staged = self.staging.join(&name);
@@ -239,7 +243,7 @@ impl Plan<'_> {
                 let leaf = entry
                     .name()
                     .to_str()
-                    .ok_or("Archive entries require UTF-8 file names")?;
+                    .ok_or(tr("Archive entries require UTF-8 file names"))?;
                 self.copy(
                     &source.join_name(entry.name()),
                     &format!("{name}/{leaf}"),
@@ -249,7 +253,7 @@ impl Plan<'_> {
                 )?;
             }
         } else {
-            fs::create_dir_all(staged.parent().ok_or("Invalid archive destination")?)
+            fs::create_dir_all(staged.parent().ok_or(tr("Invalid archive destination"))?)
                 .map_err(|e| e.to_string())?;
             task.begin(source);
             let mut output = File::create(&staged).map_err(|e| e.to_string())?;
@@ -265,8 +269,9 @@ impl Plan<'_> {
                 || after.modified != metadata.modified
                 || after.kind != metadata.kind
             {
-                return Err(format!(
-                    "{source} changed while reading it. The archive was not changed."
+                return Err(tr!(
+                    "{source} changed while reading it. The archive was not changed.",
+                    source
                 ));
             }
             output

@@ -76,7 +76,7 @@ fn show_password_dialog(source: VPath, request: Request) {
         return;
     };
     let (dialog, view) =
-        dialogs::utility_dialog("Unlock Archive", 460, 0, "archive-password-dialog");
+        dialogs::utility_dialog(tr("Unlock Archive"), 460, 0, "archive-password-dialog");
     let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let body = gtk::Box::new(gtk::Orientation::Vertical, 12);
     body.add_css_class("dialog-body");
@@ -112,7 +112,7 @@ fn show_password_dialog(source: VPath, request: Request) {
     if request.incorrect {
         body.append(&dialogs::dialog_banner(
             "commander-triangle-alert-symbolic",
-            "The password was not accepted, or the archive is damaged. Try again.",
+            tr("The password was not accepted, or the archive is damaged. Try again."),
             "dialog-banner-error",
         ));
     }
@@ -120,15 +120,15 @@ fn show_password_dialog(source: VPath, request: Request) {
     let password = gtk::PasswordEntry::new();
     password.set_show_peek_icon(true);
     password.set_activates_default(true);
-    password.set_tooltip_text(Some("Archive password"));
+    password.set_tooltip_text(Some(tr("Archive password")));
     if request.incorrect {
         password.add_css_class("error");
     }
-    body.append(&dialogs::form_row("Password", &password));
+    body.append(&dialogs::form_row(tr("Password"), &password));
 
     let caps_banner = dialogs::dialog_banner(
         "commander-triangle-alert-symbolic",
-        "Caps Lock is on.",
+        tr("Caps Lock is on."),
         "dialog-banner-warning",
     );
     let caps_locked = || {
@@ -148,9 +148,9 @@ fn show_password_dialog(source: VPath, request: Request) {
         password.add_controller(key_ctrl);
     }
 
-    let hint = gtk::Label::new(Some(
+    let hint = gtk::Label::new(Some(tr(
         "Kept in memory for this session only. Never saved to settings.",
-    ));
+    )));
     hint.add_css_class("dialog-hint");
     hint.set_xalign(0.0);
     hint.set_wrap(true);
@@ -158,9 +158,9 @@ fn show_password_dialog(source: VPath, request: Request) {
     body.append(&hint);
     root.append(&body);
     let actions = dialogs::dialog_actions();
-    let cancel = gtk::Button::with_label("Cancel");
+    let cancel = gtk::Button::with_label(tr("Cancel"));
     cancel.add_css_class("dialog-button");
-    let unlock = gtk::Button::with_label("Unlock");
+    let unlock = gtk::Button::with_label(tr("Unlock"));
     unlock.add_css_class("dialog-button");
     unlock.add_css_class("suggested-action");
     unlock.set_sensitive(false);

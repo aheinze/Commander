@@ -48,13 +48,13 @@ impl Panel {
         let labels = gtk::Box::new(gtk::Orientation::Vertical, 4);
         labels.set_hexpand(true);
         let status = notifications::Feedback::default();
-        let title = label("Updates");
+        let title = label(tr("Updates"));
         title.add_css_class("settings-row-title");
-        let checked = label("Checks run only when you request them.");
+        let checked = label(tr("Checks run only when you request them."));
         checked.add_css_class("settings-description");
         labels.append(&title);
         labels.append(&checked);
-        let check = gtk::Button::with_label("Check for updates");
+        let check = gtk::Button::with_label(tr("Check for updates"));
         check.add_css_class("settings-row-action");
         check.set_valign(gtk::Align::Center);
         check.set_sensitive(false);
@@ -67,11 +67,13 @@ impl Panel {
         description.add_css_class("settings-description");
         details.append(&description);
         let formats = gtk::DropDown::from_strings(&[]);
-        formats.update_property(&[gtk::accessible::Property::Label("Update package format")]);
+        formats.update_property(&[gtk::accessible::Property::Label(tr(
+            "Update package format",
+        ))]);
         details.append(&formats);
         let notes = label("");
         notes.set_selectable(true);
-        let expander = gtk::Expander::new(Some("Release notes"));
+        let expander = gtk::Expander::new(Some(tr("Release notes")));
         let notes_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .min_content_height(140)
@@ -82,12 +84,12 @@ impl Panel {
         expander.set_child(Some(&notes_scroll));
         details.append(&expander);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let release = gtk::LinkButton::with_label(updater::RELEASES_URL, "View release");
+        let release = gtk::LinkButton::with_label(updater::RELEASES_URL, tr("View release"));
         release.add_css_class("settings-link-pill");
-        let download = gtk::Button::with_label("Download…");
+        let download = gtk::Button::with_label(tr("Download…"));
         download.add_css_class("suggested-action");
         download.add_css_class("settings-row-action");
-        let skip = gtk::Button::with_label("Skip this version");
+        let skip = gtk::Button::with_label(tr("Skip this version"));
         skip.add_css_class("settings-row-action");
         actions.append(&release);
         actions.append(&download);
@@ -97,13 +99,15 @@ impl Panel {
         let progress = gtk::ProgressBar::new();
         progress.set_show_text(true);
         progress.set_visible(false);
-        progress.update_property(&[gtk::accessible::Property::Label("Update download progress")]);
+        progress.update_property(&[gtk::accessible::Property::Label(tr(
+            "Update download progress",
+        ))]);
         root.append(&progress);
-        let stop = gtk::Button::with_label("Cancel download");
+        let stop = gtk::Button::with_label(tr("Cancel download"));
         stop.set_halign(gtk::Align::Start);
         stop.set_visible(false);
         root.append(&stop);
-        let reveal = gtk::Button::with_label("Show download in folder");
+        let reveal = gtk::Button::with_label(tr("Show download in folder"));
         reveal.set_halign(gtk::Align::Start);
         reveal.set_visible(false);
         root.append(&reveal);
@@ -153,7 +157,7 @@ impl Panel {
                 if let Some(panel) = weak.upgrade() {
                     panel.cancel.borrow().cancel();
                     button.set_sensitive(false);
-                    panel.status.info("Cancelling download…");
+                    panel.status.info(tr("Cancelling download…"));
                 }
             }
         });
@@ -168,7 +172,7 @@ impl Panel {
                         .map(|update| update.version.to_string());
                     panel.cache.borrow_mut().skipped = version;
                     panel.show_cached_status();
-                    panel.status.info("This version will be skipped");
+                    panel.status.info(tr("This version will be skipped"));
                     panel.details.set_visible(false);
                     let cache = panel.cache.borrow().clone();
                     let send = panel.send.clone();
@@ -222,7 +226,7 @@ impl Panel {
         {
             self.set_busy(false);
             self.status
-                .error(&format!("Could not start the update worker: {error}"));
+                .error(&tr!("Could not start the update worker: {error}", error));
         }
     }
 
@@ -236,13 +240,10 @@ impl Panel {
 
     fn show_cached_status(&self) {
         let cache = self.cache.borrow();
-        let checked = cache
-            .checked_at
-            .and_then(|time| glib::DateTime::from_unix_local(time as i64).ok())
-            .and_then(|date| date.format("%x %X").ok());
+        let checked = cache.checked_at.map(|time| format_moment(time as i64));
         self.checked.set_text(&checked.map_or_else(
-            || "Checks run only when you request them.".into(),
-            |date| format!("Last checked {date} · Stable releases"),
+            || tr("Checks run only when you request them.").into(),
+            |date| tr!("Last checked {date} · Stable releases", date),
         ));
     }
 
@@ -254,7 +255,7 @@ impl Panel {
         self.details.set_visible(false);
         self.reveal.set_visible(false);
         self.progress.set_visible(false);
-        self.status.info("Checking GitHub Releases…");
+        self.status.info(tr("Checking GitHub Releases…"));
         let cancel = CancelToken::new();
         *self.cancel.borrow_mut() = cancel.clone();
         let mut cache = self.cache.borrow().clone();
@@ -273,8 +274,10 @@ impl Panel {
     }
 
     fn show_available(&self, update: Available) {
-        self.status
-            .info(&format!("Commander {} is available", update.version));
+        self.status.info(&tr!(
+            "Commander {version} is available",
+            version = update.version
+        ));
         let text = if update.notice.is_empty() {
             update.installation.description.clone()
         } else {
@@ -282,7 +285,7 @@ impl Panel {
         };
         self.description.set_text(&text);
         self.notes.set_text(if update.notes.is_empty() {
-            "No release notes were provided. See the release page for details."
+            tr("No release notes were provided. See the release page for details.")
         } else {
             &update.notes
         });
@@ -327,9 +330,9 @@ impl Panel {
             return;
         };
         let chooser = gtk::FileDialog::builder()
-            .title("Save Commander update")
+            .title(tr("Save Commander update"))
             .initial_name(&asset.name)
-            .accept_label("Download")
+            .accept_label(tr("Download"))
             .build();
         self.set_busy(true);
         glib::spawn_future_local({
@@ -349,9 +352,10 @@ impl Panel {
                         if !error.matches(gtk::DialogError::Dismissed)
                             && !error.matches(gtk::DialogError::Cancelled)
                         {
-                            panel
-                                .status
-                                .error(&format!("Could not choose a download location: {error}"));
+                            panel.status.error(&tr!(
+                                "Could not choose a download location: {error}",
+                                error
+                            ));
                         }
                         return;
                     }
@@ -360,12 +364,12 @@ impl Panel {
                     panel.set_busy(false);
                     panel
                         .status
-                        .error("Choose a local folder for the download.");
+                        .error(tr("Choose a local folder for the download."));
                     return;
                 };
-                panel.status.info("Downloading update…");
+                panel.status.info(tr("Downloading update…"));
                 panel.progress.set_fraction(0.0);
-                panel.progress.set_text(Some("Starting download…"));
+                panel.progress.set_text(Some(tr("Starting download…")));
                 panel.progress.set_visible(true);
                 panel.stop.set_sensitive(true);
                 panel.stop.set_visible(true);
@@ -401,13 +405,13 @@ impl Panel {
                 self.set_busy(false);
                 self.show_cached_status();
                 match *result {
-                    Ok(Outcome::Current) => self.status.info("Commander is up to date"),
-                    Ok(Outcome::NoRelease) => self.status.info("No stable release is published yet"),
+                    Ok(Outcome::Current) => self.status.info(tr("Commander is up to date")),
+                    Ok(Outcome::NoRelease) => self.status.info(tr("No stable release is published yet")),
                     Ok(Outcome::Available(update)) => self.show_available(update),
                     Err(error) => {
                         let retry = error.retry_at.and_then(|time| glib::DateTime::from_unix_local(time as i64).ok())
                             .and_then(|date| date.format("%H:%M:%S").ok());
-                        self.status.error(&retry.map_or(error.message.clone(), |time| format!("{} Retry after {time}.", error.message)));
+                        self.status.error(&retry.map_or(error.message.clone(), |time| tr!("{error} Retry after {time}.", error = error.message, time)));
                     }
                 }
             }
@@ -415,7 +419,7 @@ impl Panel {
                 if let Some(update) = self.available.borrow().as_ref()
                     && let Some(asset) = update.assets.get(self.formats.selected() as usize) {
                     self.progress.set_fraction((received as f64 / asset.size as f64).clamp(0.0, 1.0));
-                    self.progress.set_text(Some(&format!("{} of {}", format_size(received, EntryKind::File), format_size(asset.size, EntryKind::File))));
+                    self.progress.set_text(Some(&tr!("{size} of {size2}", size = format_size(received, EntryKind::File), size2 = format_size(asset.size, EntryKind::File))));
                 }
             }
             Event::Downloaded(result) => {
@@ -424,14 +428,14 @@ impl Panel {
                 self.progress.set_visible(false);
                 match result {
                     Ok(path) => {
-                        self.status.success("Download verified and saved. Install the downloaded package manually.");
+                        self.status.success(tr("Download verified and saved. Install the downloaded package manually."));
                         *self.destination.borrow_mut() = Some(path);
                         self.reveal.set_visible(true);
                     }
                     Err(error) => self.status.error(&error.message),
                 }
             }
-            Event::SaveFailed => self.status.error("Could not save update preferences. This check still applies to the current session."),
+            Event::SaveFailed => self.status.error(tr("Could not save update preferences. This check still applies to the current session.")),
         }
     }
 }

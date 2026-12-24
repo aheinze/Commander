@@ -2,6 +2,7 @@
 //! Paths are sorted component-wise, so a directory and all its descendants
 //! occupy a contiguous range even when the view is filtered.
 use super::*;
+use dualpane_core::mark;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ReviewKind {
@@ -18,14 +19,14 @@ pub enum ReviewKind {
 impl ReviewKind {
     pub fn label(self) -> &'static str {
         match self {
-            Self::New => "Copy new",
-            Self::Create => "Create folder",
-            Self::Modified => "Replace",
-            Self::Identical => "Identical",
-            Self::Folder => "Folder",
-            Self::Conflict => "Conflict",
-            Self::DestinationOnly => "Keep",
-            Self::Trash => "Move to Trash",
+            Self::New => tr("Copy new"),
+            Self::Create => tr("Create folder"),
+            Self::Modified => tr("Replace"),
+            Self::Identical => tr("Identical"),
+            Self::Folder => tr("Folder"),
+            Self::Conflict => tr("Conflict"),
+            Self::DestinationOnly => tr("Keep"),
+            Self::Trash => tr("Move to Trash"),
         }
     }
 
@@ -70,13 +71,13 @@ pub enum Filter {
 }
 impl Filter {
     pub const OPTIONS: [(Self, &'static str); 7] = [
-        (Self::Changes, "Changes"),
-        (Self::All, "All items"),
-        (Self::New, "New"),
-        (Self::Modified, "Modified"),
-        (Self::Identical, "Identical"),
-        (Self::Conflicts, "Conflicts"),
-        (Self::DestinationOnly, "Destination only"),
+        (Self::Changes, mark("Changes")),
+        (Self::All, mark("All items")),
+        (Self::New, mark("New")),
+        (Self::Modified, mark("Modified")),
+        (Self::Identical, mark("Identical")),
+        (Self::Conflicts, mark("Conflicts")),
+        (Self::DestinationOnly, mark("Destination only")),
     ];
     pub fn includes(self, row: &Row) -> bool {
         use ReviewKind::*;
@@ -150,7 +151,7 @@ impl Review {
                     .components()
                     .any(|c| !matches!(c, Component::Normal(_)))
             {
-                return Err("Comparison contains an invalid relative path".into());
+                return Err(tr("Comparison contains an invalid relative path").into());
             }
             while let Some(&j) = stack.last() {
                 if path.starts_with(&entries[j].relative_path) {

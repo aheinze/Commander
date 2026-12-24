@@ -47,9 +47,9 @@ pub(super) fn agent(seconds: u64) -> ureq::Agent {
 
 pub(super) fn response_failure(status: u16, retry_at: Option<u64>) -> Failure {
     let message = match status {
-        403 | 429 => "GitHub is limiting update requests. Please try again later.",
-        404 => "This release download is no longer available. Check for updates again.",
-        _ => "GitHub could not complete the update request. Please try again later.",
+        403 | 429 => tr("GitHub is limiting update requests. Please try again later."),
+        404 => tr("This release download is no longer available. Check for updates again."),
+        _ => tr("GitHub could not complete the update request. Please try again later."),
     };
     Failure {
         message: message.into(),
@@ -72,7 +72,9 @@ impl Transport for Github {
             request = request.header("If-None-Match", etag);
         }
         let response = request.call().map_err(|_| {
-            Failure::new("Could not reach GitHub. Check your connection and try again.")
+            Failure::new(tr(
+                "Could not reach GitHub. Check your connection and try again.",
+            ))
         })?;
         let status = response.status().as_u16();
         let etag = response
@@ -144,7 +146,7 @@ pub(super) fn check_with(
     check_cancel(cancel)?;
     if let Some(retry_at) = cache.retry_at.filter(|time| *time > now()) {
         return Err(Failure {
-            message: "Please wait before checking again.".into(),
+            message: tr("Please wait before checking again.").into(),
             retry_at: Some(retry_at),
         });
     }
@@ -186,11 +188,10 @@ fn check_release(
     check_cancel(cancel)?;
     let body = match response.status {
         200 => String::from_utf8(response.body)
-            .map_err(|_| Failure::new("GitHub returned invalid release information."))?,
-        304 => cache
-            .release
-            .clone()
-            .ok_or_else(|| Failure::new("The update cache is incomplete. Please check again."))?,
+            .map_err(|_| Failure::new(tr("GitHub returned invalid release information.")))?,
+        304 => cache.release.clone().ok_or_else(|| {
+            Failure::new(tr("The update cache is incomplete. Please check again."))
+        })?,
         404 => {
             cache.etag = None;
             cache.release = None;
@@ -199,23 +200,23 @@ fn check_release(
         status => return Err(response_failure(status, response.retry_at)),
     };
     let release: Release = serde_json::from_str(&body)
-        .map_err(|_| Failure::new("GitHub returned invalid release information."))?;
+        .map_err(|_| Failure::new(tr("GitHub returned invalid release information.")))?;
     let version = release
         .tag_name
         .strip_prefix('v')
         .and_then(|text| Version::parse(text).ok())
-        .ok_or_else(|| Failure::new("The release has an unsupported version number."))?;
+        .ok_or_else(|| Failure::new(tr("The release has an unsupported version number.")))?;
     let current = Version::parse(current)
-        .map_err(|_| Failure::new("This build has an unsupported version number."))?;
+        .map_err(|_| Failure::new(tr("This build has an unsupported version number.")))?;
     if release.draft
         || release.prerelease
         || !version.pre.is_empty()
         || !version.build.is_empty()
         || release.assets.len() > 64
     {
-        return Err(Failure::new(
+        return Err(Failure::new(tr(
             "GitHub did not return a supported stable release.",
-        ));
+        )));
     }
     if response.status == 200 {
         cache.etag = response.etag;
@@ -237,9 +238,10 @@ fn check_release(
         installation,
     };
     let Some(key) = key else {
-        available.notice =
-            "This build has no release verification key. View the release on GitHub for downloads."
-                .into();
+        available.notice = tr(
+            "This build has no release verification key. View the release on GitHub for downloads.",
+        )
+        .into();
         return Ok(Outcome::Available(available));
     };
     let has = |name: &str| {
@@ -251,9 +253,10 @@ fn check_release(
             == 1
     };
     if !has("update.json") || !has("update.json.sig") {
-        available.notice =
-            "This release has no signed update metadata. View the release on GitHub for downloads."
-                .into();
+        available.notice = tr(
+            "This release has no signed update metadata. View the release on GitHub for downloads.",
+        )
+        .into();
         return Ok(Outcome::Available(available));
     }
     let prefix = format!("{RELEASES_URL}/download/{}", release.tag_name);
@@ -278,9 +281,9 @@ fn check_release(
             .count()
             != 1
         {
-            return Err(Failure::new(
+            return Err(Failure::new(tr(
                 "The signed package list does not match the GitHub release.",
-            ));
+            )));
         }
     }
     available.assets = manifest
@@ -294,7 +297,7 @@ fn check_release(
         })
         .collect();
     if available.assets.is_empty() {
-        available.notice = "No verified package matches this computer’s architecture and glibc version. See the release requirements on GitHub.".into();
+        available.notice = tr("No verified package matches this computer’s architecture and glibc version. See the release requirements on GitHub.").into();
     }
     Ok(Outcome::Available(available))
 }

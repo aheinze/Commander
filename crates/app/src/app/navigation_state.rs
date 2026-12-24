@@ -43,7 +43,7 @@ impl PaneState {
             .enumerate()
             .find(|(_, entry)| Some(entry.name()) == target.file_name())
         else {
-            self.error = Some("The search result is no longer in this folder.".to_owned());
+            self.error = Some(tr("The search result is no longer in this folder.").to_owned());
             return;
         };
         self.cursor_row = row as u32;
@@ -225,6 +225,7 @@ impl PaneState {
             .map(VPath::from_storage_string);
         self.miller_scroll_x = navigation.horizontal_scroll;
         self.scroll_restore_epoch = self.scroll_restore_epoch.wrapping_add(1);
+        self.scroll_hold = false;
         if self.view_mode == PaneViewMode::Columns {
             let mut paths = vec![root];
             for path in navigation

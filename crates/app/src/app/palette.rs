@@ -29,6 +29,7 @@ pub(super) fn folder_items(
                 action: PaletteAction::Navigate(path.clone()),
                 label: format!("{name} · {label}"),
                 binding: String::new(),
+                recent: false,
             },
         ));
     }
@@ -106,7 +107,10 @@ pub(super) fn matching_commands(query: &str) -> Vec<&'static CommandDefinition> 
             if !definition.available {
                 return None;
             }
-            let score = palette_match_score(query, &[definition.label, definition.id.as_str()])?;
+            let score = palette_match_score(
+                query,
+                &[definition.label(), definition.label, definition.id.as_str()],
+            )?;
             Some((score, index, definition))
         })
         .collect();

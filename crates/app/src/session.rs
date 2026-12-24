@@ -1,3 +1,4 @@
+use dualpane_core::tr;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -289,6 +290,9 @@ pub struct SessionState {
     /// Saved remote address → the local folder GVfs last mounted it at.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub remote_mounts: BTreeMap<String, String>,
+    /// The language chosen in Settings, or nothing to follow the desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     #[serde(default)]
     pub appearance: AppearanceMode,
     #[serde(default)]
@@ -335,6 +339,7 @@ impl Default for SessionState {
             remote_uris: Vec::new(),
             remote_names: BTreeMap::new(),
             remote_mounts: BTreeMap::new(),
+            language: None,
             appearance: AppearanceMode::default(),
             color_theme: ColorTheme::default(),
             parallel_transfers: default_parallel_transfers(),
@@ -470,7 +475,7 @@ impl SessionWorker {
             .send(SessionCommand::Keymap(overrides, Box::new(reply)))
             && let SessionCommand::Keymap(_, reply) = error.0
         {
-            reply(Err("The settings worker has stopped".to_owned()));
+            reply(Err(tr("The settings worker has stopped").to_owned()));
         }
     }
 }
@@ -497,10 +502,10 @@ impl HistoryWriter {
         let (send, receive) = mpsc::sync_channel(1);
         self.0
             .send(SessionCommand::History(Box::new(state), Some(send)))
-            .map_err(|_| "History worker stopped".to_owned())?;
+            .map_err(|_| tr("History worker stopped").to_owned())?;
         receive
             .recv()
-            .map_err(|_| "History worker stopped".to_owned())?
+            .map_err(|_| tr("History worker stopped").to_owned())?
     }
 }
 
@@ -519,6 +524,15 @@ fn session_loop(
     initial_sender: mpsc::SyncSender<StartupState>,
 ) {
     let path = session_path();
+    let session_read_path = path
+        .clone()
+        .filter(|path| path.exists())
+        .or_else(legacy_session_path);
+    let session = session_read_path.as_deref().and_then(load_session);
+    // Before anything here puts a message for the user into words.
+    if let Some(language) = session.as_ref().and_then(|state| state.language.as_deref()) {
+        dualpane_core::i18n::use_language(language);
+    }
     let history_read_path = crate::history_store::path()
         .filter(|path| path.exists())
         .or_else(|| legacy_state_directory().map(|directory| directory.join("history.json")));
@@ -526,17 +540,13 @@ fn session_loop(
         .as_deref()
         .map(crate::history_store::load)
         .unwrap_or_default();
-    let session_read_path = path
-        .clone()
-        .filter(|path| path.exists())
-        .or_else(legacy_session_path);
     let keymap_read_path = keymap_path()
         .filter(|path| path.exists())
         .or_else(legacy_keymap_path);
     let initial = StartupState {
         history,
         history_warning,
-        session: session_read_path.as_deref().and_then(load_session),
+        session,
         keymap_overrides: keymap_read_path
             .as_deref()
             .and_then(load_keymap_overrides)
@@ -548,7 +558,7 @@ fn session_loop(
         match command {
             SessionCommand::Keymap(overrides, reply) => {
                 let result = keymap_path()
-                    .ok_or_else(|| "No configuration directory is available".to_owned())
+                    .ok_or_else(|| tr("No configuration directory is available").to_owned())
                     .and_then(|path| {
                         let contents = toml_edit::ser::to_string_pretty(&overrides)
                             .map_err(|error| error.to_string())?;
@@ -566,7 +576,7 @@ fn session_loop(
             }
             SessionCommand::History(state, acknowledgement) => {
                 let result = crate::history_store::path()
-                    .ok_or_else(|| "No history state directory is available".to_owned())
+                    .ok_or_else(|| tr("No history state directory is available").to_owned())
                     .and_then(|path| crate::history_store::save(&path, &state));
                 if let Err(error) = &result {
                     tracing::error!(%error, "failed to persist undo history");
@@ -778,6 +788,7 @@ mod tests {
                 "sftp://example.com".to_owned(),
                 "/run/user/1000/gvfs/sftp:host=example.com".to_owned(),
             )]),
+            language: Some("de".to_owned()),
             appearance: AppearanceMode::System,
             color_theme: ColorTheme::Forest,
             parallel_transfers: false,

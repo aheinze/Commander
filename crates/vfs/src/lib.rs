@@ -2,6 +2,7 @@
 
 //! Virtual filesystem abstractions and the local filesystem backend.
 
+use std::ffi::OsString;
 use std::io::{Read, Seek, Write};
 use std::path::PathBuf;
 
@@ -81,6 +82,17 @@ pub trait Vfs: Send + Sync + 'static {
     ) -> Result<Box<dyn Iterator<Item = Result<Entry>> + Send>>;
 
     fn stat(&self, path: &VPath, follow: bool) -> Result<Metadata>;
+
+    /// Metadata of every child of `path` in one request, where that is far
+    /// cheaper than one [`Vfs::stat`] per child. `None` keeps callers on `stat`.
+    fn read_dir_metadata(
+        &self,
+        path: &VPath,
+        cancel: &CancelToken,
+    ) -> Result<Option<Vec<(OsString, Metadata)>>> {
+        let _ = (path, cancel);
+        Ok(None)
+    }
 
     fn open_read(&self, path: &VPath) -> Result<Box<dyn ReadSeek>>;
 
@@ -174,6 +186,18 @@ pub trait Vfs: Send + Sync + 'static {
     fn set_mode(&self, path: &VPath, mode: u32) -> Result<()> {
         let _ = mode;
         Err(unsupported("change permissions", path))
+    }
+
+    /// Gives `path` itself, never a link's target, to another user and group.
+    fn set_owner(&self, path: &VPath, owner: u32, group: u32) -> Result<()> {
+        let _ = (owner, group);
+        Err(unsupported("change owner", path))
+    }
+
+    /// Whether replaced and undone files may stay behind, as hidden backups or
+    /// in the trash, so that the change can be reversed later.
+    fn keeps_undo_copies(&self) -> bool {
+        true
     }
 
     fn allocate_range(&self, path: &VPath, offset: u64, length: u64) -> Result<()> {
@@ -350,6 +374,11 @@ impl Vfs for LocalFs {
     fn set_mode(&self, path: &VPath, mode: u32) -> Result<()> {
         dualpane_platform::set_mode(path.as_path(), mode)
             .map_err(|source| io_error("change permissions", path, source))
+    }
+
+    fn set_owner(&self, path: &VPath, owner: u32, group: u32) -> Result<()> {
+        dualpane_platform::set_owner(path.as_path(), owner, group)
+            .map_err(|source| io_error("change owner", path, source))
     }
 
     fn allocate_range(&self, path: &VPath, offset: u64, length: u64) -> Result<()> {

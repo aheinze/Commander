@@ -226,7 +226,7 @@ pub(super) fn context_menu_tool_row(
             popover.popdown();
         }
     });
-    (button, format!("{label} custom tool").to_lowercase())
+    (button, tr!("{label} custom tool", label).to_lowercase())
 }
 
 /// A compact action menu using the same container and row styling as file menus.
@@ -316,7 +316,7 @@ pub(super) fn context_menu_tag_row(
 ) -> gtk::Box {
     let tags = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     tags.add_css_class("context-tag-row");
-    let tag_label = gtk::Label::new(Some("Tag"));
+    let tag_label = gtk::Label::new(Some(tr("Tag")));
     tag_label.set_hexpand(true);
     tag_label.set_xalign(0.0);
     tags.append(&tag_label);
@@ -337,9 +337,10 @@ pub(super) fn context_menu_tag_row(
         button.set_size_request(20, 20);
         button.set_halign(gtk::Align::Center);
         button.set_valign(gtk::Align::Center);
-        button.set_tooltip_text(Some(&format!("Set {color} tag")));
-        button.update_property(&[gtk::accessible::Property::Label(&format!(
-            "Set {color} tag"
+        button.set_tooltip_text(Some(&tr!("Set {color} tag", color = tag_name(color))));
+        button.update_property(&[gtk::accessible::Property::Label(&tr!(
+            "Set {color} tag",
+            color = tag_name(color)
         ))]);
         let input = input.clone();
         let popover = popover.downgrade();
@@ -351,10 +352,10 @@ pub(super) fn context_menu_tag_row(
         });
         tags.append(&button);
     }
-    let clear = icon_button("commander-x-symbolic", "Clear tag");
+    let clear = icon_button("commander-x-symbolic", tr("Clear tag"));
     clear.add_css_class("flat");
     clear.add_css_class("context-tag-clear");
-    clear.set_tooltip_text(Some("Clear tag"));
+    clear.set_tooltip_text(Some(tr("Clear tag")));
     let input = input.clone();
     let popover = popover.downgrade();
     clear.connect_clicked(move |_| {

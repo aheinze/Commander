@@ -1,4 +1,7 @@
+use super::job_history::UndoMark;
 use super::*;
+
+const RUNNING: &str = mark("In progress");
 
 impl OperationStatus {
     pub(super) fn is_active(&self) -> bool {
@@ -112,6 +115,9 @@ struct JobPresentation {
     can_pause: bool,
     can_cancel: bool,
     can_retry: bool,
+    can_undo: bool,
+    /// Offers to finish the job with administrator access.
+    administrator: Option<&'static str>,
     low_space: bool,
     checking_space: bool,
     finished: bool,
@@ -122,6 +128,12 @@ impl JobPresentation {
         let active = operation.is_active();
         let finished = operation.is_finished();
         let finalizing = !active && !finished;
+        let undo = if finished {
+            operation.recovery.undo
+        } else {
+            UndoMark::None
+        };
+        let replaying = matches!(undo, UndoMark::Undoing | UndoMark::Redoing);
         let cancelling = active && operation.control.cancel_token().is_cancelled();
         let paused = active && operation.control.is_paused();
         let space = operation.control.space_issue().filter(|_| active);
@@ -136,7 +148,9 @@ impl JobPresentation {
         } else {
             (values.items_done, values.items_total)
         };
-        let fraction = if operation.state == JobState::Done {
+        let fraction = if replaying {
+            None
+        } else if operation.state == JobState::Done {
             Some(1.0)
         } else if operation.state == JobState::Scanning || total == 0 {
             None
@@ -144,57 +158,64 @@ impl JobPresentation {
             Some((done as f64 / total as f64).clamp(0.0, 1.0))
         };
         let status = if finalizing {
-            "Finishing…"
+            tr("Finishing…")
         } else if cancelling {
-            "Cancelling…"
+            tr("Cancelling…")
         } else if active && operation.waiting_for_conflict {
-            "Needs a decision"
+            tr("Needs a decision")
         } else if let Some(space) = &space {
             if space.checking {
-                "Checking free space…"
+                tr("Checking free space…")
             } else if space.available_bytes.is_none() {
-                "Free space unavailable"
+                tr("Free space unavailable")
             } else {
-                "Not enough space"
+                tr("Not enough space")
             }
         } else if paused {
-            "Paused"
+            tr("Paused")
         } else {
             match operation.state {
-                JobState::Scanning => "Preparing…",
+                JobState::Scanning => tr("Preparing…"),
                 JobState::Running | JobState::Paused => match operation.phase {
-                    JobPhase::Verifying => "Verifying…",
-                    JobPhase::Finishing => "Finishing…",
-                    _ if fraction == Some(1.0) => "Finishing…",
-                    _ => "In progress",
+                    JobPhase::Verifying => tr("Verifying…"),
+                    JobPhase::Finishing => tr("Finishing…"),
+                    _ if fraction == Some(1.0) => tr("Finishing…"),
+                    _ => tr(RUNNING),
                 },
-                JobState::Done => "Completed",
-                JobState::Cancelled => "Cancelled",
-                JobState::Failed => "Failed",
+                JobState::Done => match undo {
+                    UndoMark::Undoing => tr("Undoing…"),
+                    UndoMark::Redoing => tr("Redoing…"),
+                    UndoMark::Undone => tr("Undone"),
+                    UndoMark::None | UndoMark::Offered => tr("Completed"),
+                },
+                JobState::Cancelled => tr("Cancelled"),
+                JobState::Failed => tr("Failed"),
             }
         };
+        let running = status == tr(RUNNING);
         let verb = match operation.kind {
-            OperationKind::Files(JobKind::Copy) => "Copying",
-            OperationKind::Files(JobKind::Move) => "Moving",
-            OperationKind::Files(JobKind::Trash) => "Moving to Trash",
-            OperationKind::Files(JobKind::DeletePermanent) => "Deleting",
-            OperationKind::CreateArchive => "Creating archive",
-            OperationKind::ExtractArchive => "Extracting archive",
-            OperationKind::UpdateArchive => "Updating archive",
-            OperationKind::SecureDelete => "Overwriting files",
+            OperationKind::Files(JobKind::Copy) => tr("Copying"),
+            OperationKind::Files(JobKind::Move) => tr("Moving"),
+            OperationKind::Files(JobKind::Trash) => tr("Moving to Trash"),
+            OperationKind::Files(JobKind::DeletePermanent) => tr("Deleting"),
+            OperationKind::CreateArchive => tr("Creating archive"),
+            OperationKind::ExtractArchive => tr("Extracting archive"),
+            OperationKind::UpdateArchive => tr("Updating archive"),
+            OperationKind::SecureDelete => tr("Overwriting files"),
         };
-        let title = if status == "In progress" {
+        let title = if running {
             verb.to_owned()
         } else {
             format!("{} · {status}", operation.kind.label())
         };
         let mut detail = if operation.state == JobState::Scanning {
-            "Counting files and folders…".to_owned()
+            tr("Counting files and folders…").to_owned()
         } else if operation.kind.is_archive() {
-            format!(
-                "{} items · {} processed",
-                values.items_done,
-                format_size(values.bytes_done, EntryKind::File)
+            tr_n!(
+                count = values.items_done,
+                "{count} item · {size} processed",
+                "{count} items · {size} processed",
+                size = format_size(values.bytes_done, EntryKind::File)
             )
         } else if use_bytes {
             format!(
@@ -203,12 +224,17 @@ impl JobPresentation {
                 format_size(values.bytes_total, EntryKind::File)
             )
         } else if total > 0 {
-            format!("{done} / {total} items")
+            tr_n!(
+                total,
+                "{done} / {total} item",
+                "{done} / {total} items",
+                done
+            )
         } else {
             status.to_owned()
         };
         let mut timing = String::new();
-        if status == "In progress"
+        if running
             && use_bytes
             && values.throughput_bytes_per_second.is_finite()
             && values.throughput_bytes_per_second > 0.0
@@ -218,17 +244,17 @@ impl JobPresentation {
                 format_size(values.throughput_bytes_per_second as u64, EntryKind::File)
             );
             if let Some(eta) = values.eta {
-                timing.push_str(&format!(" · {} remaining", format_eta(eta)));
+                timing.push_str(&tr!(" · {eta} remaining", eta = format_eta(eta)));
             }
             detail.push_str(" · ");
             detail.push_str(&timing);
         }
         if let Some(space) = &space {
-            detail = format!(
-                "{} needed · {} available",
-                format_size(space.required_bytes, EntryKind::File),
-                space.available_bytes.map_or_else(
-                    || "Unknown".into(),
+            detail = tr!(
+                "{size} needed · {size2} available",
+                size = format_size(space.required_bytes, EntryKind::File),
+                size2 = space.available_bytes.map_or_else(
+                    || tr("Unknown").into(),
                     |bytes| format_size(bytes, EntryKind::File)
                 )
             );
@@ -241,6 +267,10 @@ impl JobPresentation {
             _ if finalizing => ("job-running", "commander-refresh-cw-symbolic"),
             JobState::Failed => ("job-failed", "commander-triangle-alert-symbolic"),
             JobState::Cancelled => ("job-cancelled", "commander-circle-x-symbolic"),
+            JobState::Done if replaying => ("job-running", "commander-refresh-cw-symbolic"),
+            JobState::Done if undo == UndoMark::Undone => {
+                ("job-cancelled", "commander-undo-2-symbolic")
+            }
             JobState::Done => ("job-done", "commander-circle-check-symbolic"),
             _ if cancelling => ("job-cancelled", "commander-circle-x-symbolic"),
             _ if operation.waiting_for_conflict || space.is_some() => {
@@ -272,11 +302,13 @@ impl JobPresentation {
             low_space: space.is_some(),
             checking_space: space.as_ref().is_some_and(|space| space.checking),
             busy: finalizing
+                || replaying
                 || space.as_ref().is_some_and(|space| space.checking)
                 || (active && !paused && !operation.waiting_for_conflict),
             paused,
             can_pause: operation.can_control() && !operation.waiting_for_conflict,
             can_cancel: operation.can_control(),
+            can_undo: undo == UndoMark::Offered,
             can_retry: matches!(operation.state, JobState::Cancelled | JobState::Failed)
                 && !operation.recovery.retried
                 && finished
@@ -286,6 +318,13 @@ impl JobPresentation {
                         | OperationKind::SecureDelete
                         | OperationKind::UpdateArchive
                 ),
+            administrator: (finished && operation.recovery.denied && !operation.recovery.retried)
+                .then_some(match operation.retry {
+                    OperationRetry::Trash { .. } | OperationRetry::Delete { .. } => {
+                        tr("Delete as Administrator…")
+                    }
+                    _ => tr("Continue as Administrator…"),
+                }),
             finished,
         }
     }
@@ -303,7 +342,7 @@ impl JobPresentation {
 
     fn percentage(&self) -> Option<String> {
         self.fraction
-            .filter(|_| self.status == "In progress")
+            .filter(|_| self.status == tr(RUNNING))
             .map(|value| format!("{:.0}%", (value * 100.0).floor()))
     }
 
@@ -313,16 +352,16 @@ impl JobPresentation {
         pause.set_visible(!self.finished);
         pause.set_sensitive(self.can_pause);
         let label = if self.low_space {
-            if pause.label().as_deref() != Some("Resume anyway") {
-                pause.set_label("Resume anyway");
+            if pause.label().as_deref() != Some(tr("Resume anyway")) {
+                pause.set_label(tr("Resume anyway"));
             }
-            "Resume anyway"
+            tr("Resume anyway")
         } else if self.paused {
             pause.set_icon_name("commander-play-symbolic");
-            "Resume operation"
+            tr("Resume operation")
         } else {
             pause.set_icon_name("commander-pause-symbolic");
-            "Pause operation"
+            tr("Pause operation")
         };
         pause.set_tooltip_text(Some(label));
         pause.update_property(&[gtk::accessible::Property::Label(label)]);
@@ -334,11 +373,19 @@ impl JobPresentation {
 fn format_eta(eta: Duration) -> String {
     let seconds = eta.as_secs();
     if seconds < 60 {
-        format!("{}s", seconds.max(1))
+        tr!("{seconds}s", seconds = seconds.max(1))
     } else if seconds < 3600 {
-        format!("{}m {}s", seconds / 60, seconds % 60)
+        tr!(
+            "{minutes}m {seconds}s",
+            minutes = seconds / 60,
+            seconds = seconds % 60
+        )
     } else {
-        format!("{}h {}m", seconds / 3600, seconds % 3600 / 60)
+        tr!(
+            "{hours}h {minutes}m",
+            hours = seconds / 3600,
+            minutes = seconds % 3600 / 60
+        )
     }
 }
 
@@ -421,6 +468,10 @@ struct JobRowWidgets {
     pause: gtk::Button,
     cancel: gtk::Button,
     retry: gtk::Button,
+    undo: gtk::Button,
+    administrator: gtk::Button,
+    details: gtk::Button,
+    failure: Rc<RefCell<Option<problem::Problem>>>,
     dismiss: gtk::Button,
     rendered: Option<JobPresentation>,
 }
@@ -444,15 +495,18 @@ impl JobRowWidgets {
 
         let controls = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         controls.set_halign(gtk::Align::End);
-        let recheck = gtk::Button::with_label("Recheck space");
+        let recheck = gtk::Button::with_label(tr("Recheck space"));
         recheck.add_css_class("operation-recheck");
-        let pause = icon_button("commander-pause-symbolic", "Pause operation");
-        let cancel = icon_button("commander-circle-x-symbolic", "Cancel operation");
-        let retry = gtk::Button::with_label("Retry");
-        retry.set_tooltip_text(Some("Retry unfinished items"));
-        retry.update_property(&[gtk::accessible::Property::Label("Retry unfinished items")]);
+        let pause = icon_button("commander-pause-symbolic", tr("Pause operation"));
+        let cancel = icon_button("commander-circle-x-symbolic", tr("Cancel operation"));
+        let retry = gtk::Button::with_label(tr("Retry"));
+        retry.set_tooltip_text(Some(tr("Retry unfinished items")));
+        retry.update_property(&[gtk::accessible::Property::Label(tr(
+            "Retry unfinished items",
+        ))]);
         retry.add_css_class("operation-retry");
-        let dismiss = icon_button("commander-x-symbolic", "Dismiss finished operation");
+        let undo = undo_button();
+        let dismiss = icon_button("commander-x-symbolic", tr("Dismiss finished operation"));
         for (button, message) in [
             (
                 &recheck,
@@ -461,6 +515,7 @@ impl JobRowWidgets {
             (&pause, AppMsg::TogglePauseOperation),
             (&cancel, AppMsg::CancelOperation),
             (&retry, AppMsg::RetryOperation),
+            (&undo, AppMsg::UndoOperation),
             (&dismiss, AppMsg::DismissOperation),
         ] {
             button.add_css_class("flat");
@@ -474,6 +529,7 @@ impl JobRowWidgets {
         header.append(&controls);
         header.append(&cancel);
         header.append(&retry);
+        header.append(&undo);
         header.append(&dismiss);
         root.append(&header);
 
@@ -496,13 +552,37 @@ impl JobRowWidgets {
                 | OperationRetry::Move { .. }
                 | OperationRetry::Archive { .. }
         );
-        let (source_line, source) = path_line(if transfer { "From" } else { "Item" });
-        let (destination_line, destination) = path_line("To");
+        let (source_line, source) = path_line(if transfer { tr("From") } else { tr("Item") });
+        let (destination_line, destination) = path_line(tr("To"));
         root.append(&source_line);
         root.append(&destination_line);
         let error = wrapping_label("operation-message");
         error.set_selectable(true);
         root.append(&error);
+        let failure_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let administrator = gtk::Button::new();
+        administrator.add_css_class("operation-retry");
+        administrator.add_css_class("operation-administrator");
+        administrator.set_visible(false);
+        connect_job_button(&administrator, sender, id, AppMsg::OfferJobAdministrator);
+        failure_actions.append(&administrator);
+        let details = gtk::Button::with_label(tr("Details"));
+        details.add_css_class("flat");
+        details.add_css_class("operation-details");
+        details.set_visible(false);
+        let failure = Rc::new(RefCell::new(None::<problem::Problem>));
+        details.connect_clicked({
+            let failure = failure.clone();
+            move |button| {
+                if let Some(failure) = failure.borrow().as_ref()
+                    && let Some(window) = button.root()
+                {
+                    failure.show_details(None, &window);
+                }
+            }
+        });
+        failure_actions.append(&details);
+        root.append(&failure_actions);
         Self {
             root,
             header,
@@ -522,6 +602,10 @@ impl JobRowWidgets {
             pause,
             cancel,
             retry,
+            undo,
+            administrator,
+            details,
+            failure,
             dismiss,
             rendered: None,
         }
@@ -565,17 +649,35 @@ impl JobRowWidgets {
             self.destination.set_label(destination);
             self.destination.set_tooltip_text(Some(destination));
         }
-        let message = view.error.as_deref().unwrap_or_default();
-        if self.error.text() != message {
-            self.error.set_label(message);
+        let failure = view.error.as_deref().map(problem::explain);
+        if *self.failure.borrow() != failure {
+            if let Some(failure) = &failure {
+                failure.show_in(&self.error);
+            }
+            self.details
+                .set_visible(failure.as_ref().is_some_and(|it| it.details.is_some()));
+            self.failure.replace(failure);
         }
-        self.error.set_visible(!message.is_empty());
+        self.error.set_visible(view.error.is_some());
         view.render_controls(&self.recheck, &self.pause, &self.cancel);
         self.retry.set_visible(view.can_retry);
+        self.undo.set_visible(view.can_undo);
+        self.administrator.set_visible(view.administrator.is_some());
+        self.administrator
+            .set_label(view.administrator.unwrap_or_default());
         self.dismiss.set_visible(view.finished);
         render_progress(&self.progress, &view);
         self.rendered = Some(view);
     }
+}
+
+fn undo_button() -> gtk::Button {
+    let undo = gtk::Button::with_label(tr("Undo"));
+    undo.set_tooltip_text(Some(tr("Undo this operation")));
+    undo.update_property(&[gtk::accessible::Property::Label(tr("Undo this operation"))]);
+    undo.add_css_class("operation-undo");
+    undo.set_visible(false);
+    undo
 }
 
 fn section_title() -> gtk::Label {
@@ -605,10 +707,10 @@ impl JobListWidgets {
         let finished_header = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let finished = section_title();
         finished_header.append(&finished);
-        let clear = gtk::Button::with_label("Clear finished");
+        let clear = gtk::Button::with_label(tr("Clear finished"));
         clear.add_css_class("flat");
         clear.add_css_class("operation-clear");
-        clear.set_tooltip_text(Some("Dismiss completed, cancelled and failed jobs"));
+        clear.set_tooltip_text(Some(tr("Dismiss completed, cancelled and failed jobs")));
         finished_header.append(&clear);
         root.append(&finished_header);
         let rows = Rc::new(RefCell::new(BTreeMap::<JobId, JobRowWidgets>::new()));
@@ -672,10 +774,11 @@ impl JobListWidgets {
         }
         let finished_count = operations.len() - active_count;
         self.active.set_visible(active_count > 0);
-        self.active.set_label(&format!("Active ({active_count})"));
+        self.active
+            .set_label(&tr!("Active ({active_count})", active_count));
         self.finished_header.set_visible(finished_count > 0);
         self.finished
-            .set_label(&format!("Finished ({finished_count})"));
+            .set_label(&tr!("Finished ({finished_count})", finished_count));
         active_count
     }
 }
@@ -690,6 +793,7 @@ pub(super) struct JobActivityWidgets {
     recheck: gtk::Button,
     pause: gtk::Button,
     cancel: gtk::Button,
+    undo: gtk::Button,
     dismiss: gtk::Button,
     menu: gtk::MenuButton,
     list: JobListWidgets,
@@ -742,11 +846,12 @@ impl JobActivityWidgets {
         progress.set_valign(gtk::Align::Center);
         root.append(&progress);
         let featured = Rc::new(Cell::new(None));
-        let recheck = gtk::Button::with_label("Recheck space");
+        let recheck = gtk::Button::with_label(tr("Recheck space"));
         recheck.add_css_class("operation-recheck");
-        let pause = icon_button("commander-pause-symbolic", "Pause operation");
-        let cancel = icon_button("commander-circle-x-symbolic", "Cancel operation");
-        let dismiss = icon_button("commander-x-symbolic", "Dismiss finished operation");
+        let pause = icon_button("commander-pause-symbolic", tr("Pause operation"));
+        let cancel = icon_button("commander-circle-x-symbolic", tr("Cancel operation"));
+        let undo = undo_button();
+        let dismiss = icon_button("commander-x-symbolic", tr("Dismiss finished operation"));
         for (button, message) in [
             (
                 &recheck,
@@ -754,6 +859,7 @@ impl JobActivityWidgets {
             ),
             (&pause, AppMsg::TogglePauseOperation),
             (&cancel, AppMsg::CancelOperation),
+            (&undo, AppMsg::UndoOperation),
             (&dismiss, AppMsg::DismissOperation),
         ] {
             button.add_css_class("flat");
@@ -786,9 +892,9 @@ impl JobActivityWidgets {
         let menu = gtk::MenuButton::new();
         menu.add_css_class("job-activity-menu");
         menu.set_valign(gtk::Align::Center);
-        menu.set_label("Jobs");
-        menu.set_tooltip_text(Some("Show active and recent file operations"));
-        menu.update_property(&[gtk::accessible::Property::Label("File operations")]);
+        menu.set_label(tr("Jobs"));
+        menu.set_tooltip_text(Some(tr("Show active and recent file operations")));
+        menu.update_property(&[gtk::accessible::Property::Label(tr("File operations"))]);
         menu.set_popover(Some(&popover));
         root.append(&menu);
         Self {
@@ -801,6 +907,7 @@ impl JobActivityWidgets {
             recheck,
             pause,
             cancel,
+            undo,
             dismiss,
             menu,
             list,
@@ -829,8 +936,11 @@ impl JobActivityWidgets {
             view.title.clone()
         };
         self.title.set_label(&title);
-        let detail = view.error.as_deref().unwrap_or(&view.timing);
-        self.metrics.set_label(detail);
+        let detail = view.error.as_deref().map_or_else(
+            || view.timing.clone(),
+            |error| problem::explain(error).text(),
+        );
+        self.metrics.set_label(&detail);
         self.metrics.set_visible(!detail.is_empty());
         let tooltip = view.tooltip();
         self.title
@@ -842,11 +952,12 @@ impl JobActivityWidgets {
             self.root.set_css_classes(&["job-activity", view.tone]);
         }
         view.render_controls(&self.recheck, &self.pause, &self.cancel);
+        self.undo.set_visible(view.can_undo);
         self.dismiss.set_visible(view.finished);
         self.menu.set_label(&if active > 0 {
-            format!("Jobs ({active})")
+            tr!("Jobs ({active})", active)
         } else {
-            format!("Recent ({})", operations.len())
+            tr!("Recent ({count})", count = operations.len())
         });
         render_progress(&self.progress, view);
     }
