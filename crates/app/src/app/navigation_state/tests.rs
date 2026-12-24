@@ -2,6 +2,20 @@ use super::*;
 use relm4::{Component, ComponentController};
 
 #[test]
+fn going_to_the_same_folder_adds_no_step_back() {
+    let mut tab = TabState::new(VPath::from("/a"));
+    tab.navigate(VPath::from("/b"));
+    tab.navigate(VPath::from("/b"));
+    assert!(tab.back());
+    assert_eq!(tab.path, VPath::from("/a"));
+    assert!(!tab.back());
+    // Nor does it lose the way forward.
+    tab.navigate(VPath::from("/a"));
+    assert!(tab.forward());
+    assert_eq!(tab.path, VPath::from("/b"));
+}
+
+#[test]
 #[ignore = "requires an isolated GTK display; run in the native suite"]
 fn gtk_fresh_folder_navigation_clears_selection_but_history_restores_it() {
     assert_eq!(std::env::var("COMMANDER_ISOLATED_TEST").as_deref(), Ok("1"));

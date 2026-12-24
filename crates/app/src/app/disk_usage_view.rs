@@ -205,9 +205,12 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
         let trash_btn = trash_btn.clone();
         let chart = chart.clone();
         let hovered_segment = Rc::clone(&hovered_segment);
+        let segments = Rc::clone(&segments);
         let render_ref = Rc::clone(&render_ref);
         Rc::new(move || {
             hovered_segment.set(None);
+            // Those of the previous folder must not answer until the next drawing.
+            segments.borrow_mut().clear();
             while let Some(child) = list_box.first_child() {
                 list_box.remove(&child);
             }
@@ -250,12 +253,23 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
             let Some(current) = stack.last() else {
                 return;
             };
-            summary.set_text(&tr_n!(
+            let mut totals = tr_n!(
                 count = current.item_count,
                 "{size} · {count} item",
                 "{size} · {count} items",
                 size = format_size(current.bytes, EntryKind::File)
-            ));
+            );
+            if current.unread > 0 {
+                totals = format!(
+                    "{totals} · {}",
+                    tr_n!(
+                        count = current.unread,
+                        "{count} item could not be read",
+                        "{count} items could not be read"
+                    )
+                );
+            }
+            summary.set_text(&totals);
             hover_caption.set_text(tr(
                 "Click a folder bar or row to drill down · Hover a segment to inspect",
             ));
@@ -335,7 +349,7 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
                             "{} — {} ({}%){hint}",
                             seg.name,
                             format_size(seg.bytes, EntryKind::File),
-                            seg.pct
+                            i18n::decimal(seg.pct)
                         ));
                     } else {
                         hover_caption.set_text(tr(
@@ -463,20 +477,10 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
             };
             let removed = {
                 let mut stack = stack_state.borrow_mut();
-                let Some(current) = stack.last_mut() else {
+                let Some(removed) = disk_usage::remove_child(&mut stack, idx) else {
                     return;
                 };
-                if idx >= current.children.len() {
-                    return;
-                }
-                let child = current.children.remove(idx);
-                let delta_bytes = child.bytes;
-                let delta_items = child.item_count.max(1);
-                for ancestor in stack.iter_mut() {
-                    ancestor.bytes = ancestor.bytes.saturating_sub(delta_bytes);
-                    ancestor.item_count = ancestor.item_count.saturating_sub(delta_items);
-                }
-                child
+                removed
             };
             let hit = SearchHit {
                 path: removed.path.clone(),
@@ -541,3 +545,7 @@ pub(super) fn show(vfs: Arc<dyn Vfs>, root_dir: VPath, sender: &ComponentSender<
 
     dialog.present(Some(&parent));
 }
+
+#[cfg(test)]
+#[path = "disk_usage_view_tests.rs"]
+mod tests;

@@ -1,4 +1,7 @@
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+use crate::tr;
 
 /// Stable native identity for a filesystem object.
 #[derive(
@@ -29,6 +32,27 @@ impl EntryKind {
     #[must_use]
     pub const fn is_directory(self) -> bool {
         matches!(self, Self::Directory)
+    }
+
+    /// What the Type column calls an entry of this name. Sorting by type uses it too.
+    #[must_use]
+    pub fn type_name(self, name: &OsStr) -> String {
+        match self {
+            Self::Directory => tr("Folder").to_owned(),
+            Self::Symlink => tr("Symlink").to_owned(),
+            Self::File => Path::new(name)
+                .extension()
+                .and_then(OsStr::to_str)
+                .filter(|ext| !ext.is_empty() && ext.len() <= 8)
+                .map_or_else(
+                    || tr("File").to_owned(),
+                    |ext| tr!("{kind} file", kind = ext.to_uppercase()),
+                ),
+            Self::Fifo => tr("FIFO").to_owned(),
+            Self::Socket => tr("Socket").to_owned(),
+            Self::BlockDevice => tr("Block device").to_owned(),
+            Self::CharacterDevice | Self::Unknown => tr("Item").to_owned(),
+        }
     }
 }
 

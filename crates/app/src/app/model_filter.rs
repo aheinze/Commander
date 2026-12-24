@@ -15,8 +15,12 @@ impl AppModel {
         let state = self.pane_mut(pane);
         state.filter_query = query;
         state.filter_elapsed = None;
-        state.cursor_row = 0;
-        state.range_anchor = None;
+        if !state.filter_query.is_empty() {
+            // The best match is the first row.
+            state.relist = Some(view_position::ViewPosition::default());
+            state.cursor_row = 0;
+            state.range_anchor = None;
+        }
         self.start_filter(pane, sender);
     }
 
@@ -39,14 +43,13 @@ impl AppModel {
                 state.filtering = false;
                 return;
             };
-            state.clear_tree_expansion();
-            state.active_mut().listing = Some(if state.show_hidden {
-                base_listing
+            let visible = if state.show_hidden {
+                base_listing.clone()
             } else {
                 base_listing.without_hidden()
-            });
+            };
+            state.show_listing(base_listing, visible);
             state.filtering = false;
-            state.clamp_cursor_and_prune_selection();
             state.revision = state.revision.wrapping_add(1);
             let _ = state;
             self.sync_miller_root(pane);
@@ -212,9 +215,14 @@ impl AppModel {
                 );
                 state.filter_elapsed = Some(result.elapsed);
                 completed_elapsed = Some(result.elapsed);
-                state.clear_tree_expansion();
-                state.active_mut().listing = Some(result.listing);
-                state.clamp_cursor_and_prune_selection();
+                if let Some(base) = state.active().base_listing.clone() {
+                    let highlighted = !state.selection.is_empty()
+                        && state.relist.as_ref().is_some_and(|new| new.is_top());
+                    state.show_listing(base, result.listing);
+                    if highlighted {
+                        state.highlight_cursor();
+                    }
+                }
                 state.revision = state.revision.wrapping_add(1);
             }
             Err(IndexError::Cancelled) => {}

@@ -30,12 +30,12 @@ msgid "Moving across archive boundaries is not supported. Copy the items first, 
 msgstr "Verschieben über Archivgrenzen hinweg wird nicht unterstützt. Kopieren Sie die Elemente zuerst und entfernen Sie dann die Originale."
 
 #: crates/app/src/app/action_policy.rs
-msgid "Remove from archive…"
-msgstr "Aus Archiv entfernen …"
-
-#: crates/app/src/app/action_policy.rs
 msgid "This action is not available inside archives. Copy the items to a regular folder first."
 msgstr "Diese Aktion ist in Archiven nicht verfügbar. Kopieren Sie die Elemente zuerst in einen normalen Ordner."
+
+#: crates/app/src/app/action_policy.rs
+msgid "Remove from archive…"
+msgstr "Aus Archiv entfernen …"
 
 #: crates/app/src/app/action_policy.rs
 msgid "This archive is read-only. Copy it to a regular folder to edit it."
@@ -422,6 +422,7 @@ msgstr "Entsperren"
 #: crates/app/src/app/batch_rename_view/editor.rs
 #: crates/app/src/app/dialogs.rs
 #: crates/app/src/app/editor_view.rs
+#: crates/app/src/app/s3_view.rs
 #: crates/app/src/features/compare/review.rs
 #: crates/app/src/features/compare.rs
 msgid "Replace"
@@ -1056,6 +1057,10 @@ msgid "Could not forget the saved password: {error}"
 msgstr "Das gespeicherte Passwort konnte nicht gelöscht werden: {error}"
 
 #: crates/app/src/app/component.rs
+msgid "No password was saved for {uri}"
+msgstr "Für {uri} war kein Passwort gespeichert"
+
+#: crates/app/src/app/component.rs
 msgid "Forgot the saved password for {uri}"
 msgstr "Das gespeicherte Passwort für {uri} wurde gelöscht"
 
@@ -1340,12 +1345,12 @@ msgstr "{selected} Elemente"
 #: crates/app/src/app/search_view/actions.rs
 #: crates/app/src/app/util.rs
 #: crates/app/src/features/compare/review.rs
-#: crates/app/src/features/list_tree.rs
+#: crates/core/src/entry.rs
 msgid "Folder"
 msgstr "Ordner"
 
 #: crates/app/src/app/context_menu/menu.rs
-#: crates/app/src/features/list_tree.rs
+#: crates/core/src/entry.rs
 msgid "Symlink"
 msgstr "Symbolischer Link"
 
@@ -1358,14 +1363,14 @@ msgstr "Archiv"
 #: crates/app/src/app/context_menu/menu.rs
 #: crates/app/src/app/search_view/actions.rs
 #: crates/app/src/app/util.rs
-#: crates/app/src/features/list_tree.rs
+#: crates/core/src/entry.rs
 msgid "File"
 msgstr "Datei"
 
 #: crates/app/src/app/context_menu/menu.rs
 #: crates/app/src/app/job_view.rs
 #: crates/app/src/app/util.rs
-#: crates/app/src/features/list_tree.rs
+#: crates/core/src/entry.rs
 msgid "Item"
 msgstr "Element"
 
@@ -2017,20 +2022,20 @@ msgid "Navigation"
 msgstr "Navigation"
 
 #: crates/app/src/app/dialogs.rs
-msgid "Selection & Search"
-msgstr "Auswahl & Suche"
+msgid "File Operations"
+msgstr "Dateivorgänge"
 
 #: crates/app/src/app/dialogs.rs
-msgid "Tabs, Panes & Windows"
-msgstr "Tabs, Bereiche & Fenster"
+msgid "Selection & Search"
+msgstr "Auswahl & Suche"
 
 #: crates/app/src/app/dialogs.rs
 msgid "View & Layout"
 msgstr "Ansicht & Layout"
 
 #: crates/app/src/app/dialogs.rs
-msgid "File Operations"
-msgstr "Dateivorgänge"
+msgid "Tabs, Panes & Windows"
+msgstr "Tabs, Bereiche & Fenster"
 
 #: crates/app/src/app/dialogs.rs
 msgid "Tools & Utilities"
@@ -2289,10 +2294,12 @@ msgid "The destination folder"
 msgstr "Der Zielordner"
 
 #: crates/app/src/app/dialogs.rs
+#: crates/app/src/app/s3_view.rs
 msgid "“{name}” already exists"
 msgstr "„{name}“ ist bereits vorhanden"
 
 #: crates/app/src/app/dialogs.rs
+#: crates/app/src/app/s3_view.rs
 msgid "{folder} already has an item with this name. Choose which one to keep."
 msgstr "{folder} enthält bereits ein Element mit diesem Namen. Wählen Sie, welches Sie behalten möchten."
 
@@ -2309,6 +2316,7 @@ msgid "Skip"
 msgstr "Überspringen"
 
 #: crates/app/src/app/dialogs.rs
+#: crates/app/src/app/s3_view.rs
 msgid "Keep Both"
 msgstr "Beide behalten"
 
@@ -2514,6 +2522,12 @@ msgstr[0] "{size} · {count} Element"
 msgstr[1] "{size} · {count} Elemente"
 
 #: crates/app/src/app/disk_usage_view.rs
+msgid "{count} item could not be read"
+msgid_plural "{count} items could not be read"
+msgstr[0] "{count} Element konnte nicht gelesen werden"
+msgstr[1] "{count} Elemente konnten nicht gelesen werden"
+
+#: crates/app/src/app/disk_usage_view.rs
 msgid " · Click to open"
 msgstr " · Zum Öffnen klicken"
 
@@ -2604,8 +2618,24 @@ msgid "Could not flush remote file: {error}"
 msgstr "Die entfernte Datei konnte nicht vollständig übertragen werden: {error}"
 
 #: crates/app/src/app/editor_view.rs
+msgid "Could not check the saved file on the server: {error}"
+msgstr "Die gespeicherte Datei konnte auf dem Server nicht geprüft werden: {error}"
+
+#: crates/app/src/app/editor_view.rs
+msgid "The server did not keep your changes. The text is still here in the editor."
+msgstr "Der Server hat Ihre Änderungen nicht übernommen. Der Text ist noch hier im Editor."
+
+#: crates/app/src/app/editor_view.rs
 msgid "File has no parent directory"
 msgstr "Die Datei hat keinen übergeordneten Ordner"
+
+#: crates/app/src/app/editor_view.rs
+msgid "Could not save {path}: {error}"
+msgstr "„{path}“ konnte nicht gespeichert werden: {error}"
+
+#: crates/app/src/app/editor_view.rs
+msgid "This file is write-protected. Your changes were not saved."
+msgstr "Diese Datei ist schreibgeschützt. Ihre Änderungen wurden nicht gespeichert."
 
 #: crates/app/src/app/editor_view.rs
 msgid "Could not save in {parent}: {e}"
@@ -2620,8 +2650,12 @@ msgid "Could not publish saved file. {e}"
 msgstr "Die gespeicherte Datei konnte nicht übernommen werden. {e}"
 
 #: crates/app/src/app/editor_view.rs
-msgid "Could not save {path}: {error}"
-msgstr "„{path}“ konnte nicht gespeichert werden: {error}"
+msgid "Could not save {path}: {error}. Its previous content is in {kept}."
+msgstr "{path} konnte nicht gespeichert werden: {error}. Der bisherige Inhalt liegt in {kept}."
+
+#: crates/app/src/app/editor_view.rs
+msgid "This file has more than one name (hard links). Saving it as administrator would change only one of them."
+msgstr "Diese Datei hat mehrere Namen (Hardlinks). Beim Speichern als Administrator würde nur einer davon geändert."
 
 #: crates/app/src/app/editor_view.rs
 msgid "Could not keep the owner and permissions of {path}: {lost}"
@@ -3450,6 +3484,12 @@ msgid "Could not start checksum comparison: {error}"
 msgstr "Der Vergleich der Prüfsummen konnte nicht gestartet werden: {error}"
 
 #: crates/app/src/app/model_jobs.rs
+msgid "{count} moved item lost some attributes, such as tags or permissions. Its new place could not store them."
+msgid_plural "{count} moved items lost some attributes, such as tags or permissions. Their new place could not store them."
+msgstr[0] "{count} verschobenes Element hat einige Attribute verloren, z. B. Tags oder Berechtigungen. Der neue Ort konnte sie nicht speichern."
+msgstr[1] "{count} verschobene Elemente haben einige Attribute verloren, z. B. Tags oder Berechtigungen. Der neue Ort konnte sie nicht speichern."
+
+#: crates/app/src/app/model_jobs.rs
 msgid "Undo is unavailable after overwriting files on remote storage"
 msgstr "Nach dem Überschreiben von Dateien auf entferntem Speicher ist Rückgängigmachen nicht verfügbar"
 
@@ -3488,6 +3528,14 @@ msgid "Could not refresh columns: {error}"
 msgstr "Die Spalten konnten nicht neu geladen werden: {error}"
 
 #: crates/app/src/app/model_navigation.rs
+msgid "“{name}” is a link to {target}, which does not exist."
+msgstr "„{name}“ ist ein Link auf {target}, aber dieses Ziel existiert nicht."
+
+#: crates/app/src/app/model_navigation.rs
+msgid "Could not open the selected item: {error}"
+msgstr "Das ausgewählte Element konnte nicht geöffnet werden: {error}"
+
+#: crates/app/src/app/model_navigation.rs
 msgid "Folder name must be a single valid file name"
 msgstr "Der Ordnername muss ein einzelner gültiger Name sein"
 
@@ -3523,10 +3571,6 @@ msgstr "der Ordnerinhalt konnte nicht übernommen werden: {error}"
 #: crates/app/src/app/remote/requests.rs
 msgid "Connection cancelled"
 msgstr "Verbindung abgebrochen"
-
-#: crates/app/src/app/model_navigation.rs
-msgid "Could not open the selected item: {error}"
-msgstr "Das ausgewählte Element konnte nicht geöffnet werden: {error}"
 
 #: crates/app/src/app/model_navigation.rs
 msgid "Renamed to “{name}”"
@@ -5579,6 +5623,10 @@ msgid "Could not clear the saved password for {attributes}"
 msgstr "Das gespeicherte Passwort für {attributes} konnte nicht gelöscht werden"
 
 #: crates/app/src/app/remote.rs
+msgid "Could not clear the saved password for {server}: {reason}"
+msgstr "Das gespeicherte Passwort für {server} konnte nicht gelöscht werden: {reason}"
+
+#: crates/app/src/app/remote.rs
 msgid "Remote"
 msgstr "Entfernt"
 
@@ -5605,6 +5653,16 @@ msgstr "Anmelden"
 #: crates/app/src/app/remote.rs
 msgid "Storage"
 msgstr "Speicher"
+
+#: crates/app/src/app/s3_view.rs
+msgid "{count} file already exists"
+msgid_plural "{count} files already exist"
+msgstr[0] "{count} Datei ist bereits vorhanden"
+msgstr[1] "{count} Dateien sind bereits vorhanden"
+
+#: crates/app/src/app/s3_view.rs
+msgid "{folder} already has items with these names. Choose which ones to keep."
+msgstr "{folder} enthält bereits Elemente mit diesen Namen. Wählen Sie, welche Sie behalten möchten."
 
 #: crates/app/src/app/s3_view.rs
 msgid "S3 / Object Storage"
@@ -5708,6 +5766,10 @@ msgstr "{name} wird gelöscht …"
 #: crates/app/src/app/s3_view.rs
 msgid "Deleted {name}"
 msgstr "{name} gelöscht"
+
+#: crates/app/src/app/s3_view.rs
+msgid "Only the first {count} items are shown"
+msgstr "Nur die ersten {count} Elemente werden angezeigt"
 
 #: crates/app/src/app/s3_view.rs
 msgid "This prefix is empty."
@@ -7372,7 +7434,7 @@ msgid "Named pipe"
 msgstr "Benannte Pipe"
 
 #: crates/app/src/app/util.rs
-#: crates/app/src/features/list_tree.rs
+#: crates/core/src/entry.rs
 msgid "Socket"
 msgstr "Socket"
 
@@ -7381,7 +7443,7 @@ msgid "Character device"
 msgstr "Zeichenorientiertes Gerät"
 
 #: crates/app/src/app/util.rs
-#: crates/app/src/features/list_tree.rs
+#: crates/core/src/entry.rs
 msgid "Block device"
 msgstr "Blockorientiertes Gerät"
 
@@ -7639,6 +7701,10 @@ msgid "Only regular files and folders can be copied into an archive. Symbolic li
 msgstr "Nur normale Dateien und Ordner können in ein Archiv kopiert werden. Symbolische Links und besondere Dateien werden nicht unterstützt."
 
 #: crates/app/src/archive/edit/operation.rs
+msgid "The archive already has an entry named “{name}”, which Commander cannot open. Copy the file under another name."
+msgstr "Das Archiv enthält bereits einen Eintrag namens „{name}“, den Commander nicht öffnen kann. Kopieren Sie die Datei unter einem anderen Namen."
+
+#: crates/app/src/archive/edit/operation.rs
 msgid "Unsupported archive conflict decision"
 msgstr "Nicht unterstützte Entscheidung bei einem Konflikt im Archiv"
 
@@ -7728,6 +7794,10 @@ msgid "Archive names must be valid UTF-8"
 msgstr "Namen im Archiv müssen gültiges UTF-8 sein"
 
 #: crates/app/src/archive/edit.rs
+msgid "More data follows the end of this TAR archive. Changing the archive would lose it."
+msgstr "Nach dem Ende dieses TAR-Archivs folgen weitere Daten. Beim Ändern des Archivs gingen sie verloren."
+
+#: crates/app/src/archive/edit.rs
 msgid "Archive has more than 100,000 entries. Use an external archive tool."
 msgstr "Das Archiv enthält mehr als 100.000 Einträge. Verwenden Sie ein externes Archivprogramm."
 
@@ -7776,19 +7846,48 @@ msgid "Archive has no parent directory"
 msgstr "Das Archiv hat keinen übergeordneten Ordner"
 
 #: crates/app/src/archive/edit.rs
-msgid "Invalid archive name"
-msgstr "Ungültiger Archivname"
-
-#: crates/app/src/archive/edit.rs
 msgid "Invalid archive link name"
 msgstr "Ungültiger Name eines Links im Archiv"
 
 #: crates/app/src/archive/edit.rs
+msgid "Invalid archive name"
+msgstr "Ungültiger Archivname"
+
+#: crates/app/src/archive/edit.rs
 #: crates/app/src/archive/password.rs
 #: crates/app/src/archive/progress.rs
+#: crates/app/src/archive/unpack.rs
 #: crates/app/src/archive.rs
 msgid "Archive operation cancelled"
 msgstr "Archivvorgang abgebrochen"
+
+#: crates/app/src/archive/pack.rs
+msgid "Cannot archive filesystem root {source}"
+msgstr "Der Wurzelordner „{source}“ kann nicht archiviert werden"
+
+#: crates/app/src/archive/pack.rs
+msgid "Archive cancelled"
+msgstr "Archivieren abgebrochen"
+
+#: crates/app/src/archive/pack.rs
+msgid "Unsafe archive path: {path}"
+msgstr "Unsicherer Archivpfad: {path}"
+
+#: crates/app/src/archive/pack.rs
+msgid "this format cannot store its name, but TAR can"
+msgstr "dieses Format kann den Namen nicht speichern, TAR schon"
+
+#: crates/app/src/archive/pack.rs
+msgid "this format cannot store where the link points, but TAR can"
+msgstr "dieses Format kann das Ziel des Links nicht speichern, TAR schon"
+
+#: crates/app/src/archive/pack.rs
+msgid "archives cannot hold pipes, sockets and devices"
+msgstr "Archive können keine Pipes, Sockets und Geräte enthalten"
+
+#: crates/app/src/archive/pack.rs
+msgid "{source} changed while it was being archived"
+msgstr "„{source}“ hat sich beim Archivieren geändert"
 
 #: crates/app/src/archive/password.rs
 msgid "The password is incorrect, or the archive is damaged"
@@ -7801,6 +7900,33 @@ msgstr "Dieses Archiv benötigt ein Passwort"
 #: crates/app/src/archive/password.rs
 msgid "Opening encrypted archive cancelled"
 msgstr "Öffnen des verschlüsselten Archivs abgebrochen"
+
+#: crates/app/src/archive/progress.rs
+msgid "{count} item was left out: {first}"
+msgid_plural "{count} items were left out. The first is {first}"
+msgstr[0] "{count} Element wurde ausgelassen: {first}"
+msgstr[1] "{count} Elemente wurden ausgelassen. Das erste ist {first}"
+
+#: crates/app/src/archive/unpack.rs
+msgid "Cannot extract into {path} because it is not a folder"
+msgstr "In „{path}“ kann nicht entpackt werden, weil es kein Ordner ist"
+
+#: crates/app/src/archive/unpack.rs
+msgid "the link points outside the archive"
+msgstr "der Link führt aus dem Archiv heraus"
+
+#: crates/app/src/archive/unpack.rs
+msgid "the file it links to is missing"
+msgstr "die Datei, auf die der Link zeigt, fehlt"
+
+#: crates/app/src/archive/unpack.rs
+#: crates/app/src/archive.rs
+msgid "Extraction cancelled"
+msgstr "Entpacken abgebrochen"
+
+#: crates/app/src/archive/unpack.rs
+msgid "The archive describes a sparse file incorrectly"
+msgstr "Das Archiv beschreibt eine Datei mit Lücken fehlerhaft"
 
 #: crates/app/src/archive.rs
 msgid "Password protection is available for ZIP and 7Z archives"
@@ -7815,6 +7941,10 @@ msgid "Choose an archive destination"
 msgstr "Wählen Sie ein Ziel für das Archiv"
 
 #: crates/app/src/archive.rs
+msgid "Several selected items are named “{name}”. An archive can hold only one of them."
+msgstr "Mehrere ausgewählte Elemente heißen „{name}“. Ein Archiv kann nur eines davon enthalten."
+
+#: crates/app/src/archive.rs
 msgid "Choose an archive destination outside {source}"
 msgstr "Wählen Sie ein Ziel außerhalb von {source}"
 
@@ -7823,32 +7953,20 @@ msgid "{error}. Could not remove incomplete archive {temporary}: {cleanup}"
 msgstr "{error}. Das unvollständige Archiv „{temporary}“ konnte nicht entfernt werden: {cleanup}"
 
 #: crates/app/src/archive.rs
-msgid "Cannot archive filesystem root {source}"
-msgstr "Der Wurzelordner „{source}“ kann nicht archiviert werden"
-
-#: crates/app/src/archive.rs
-msgid "Archive cancelled"
-msgstr "Archivieren abgebrochen"
-
-#: crates/app/src/archive.rs
 msgid "Supported archive formats are ZIP, 7Z, TAR, and TAR.GZ"
 msgstr "Unterstützte Archivformate sind ZIP, 7Z, TAR und TAR.GZ"
 
 #: crates/app/src/archive.rs
-msgid "Extraction cancelled"
-msgstr "Entpacken abgebrochen"
+msgid "Commander extracts only files, folders and links"
+msgstr "Commander entpackt nur Dateien, Ordner und Links"
+
+#: crates/app/src/archive.rs
+msgid "more data follows the end of this archive"
+msgstr "nach dem Ende dieses Archivs folgen weitere Daten"
 
 #: crates/app/src/archive.rs
 msgid "Archive entry {name} has an unsafe path"
 msgstr "Der Archiveintrag {name} hat einen unsicheren Pfad"
-
-#: crates/app/src/archive.rs
-msgid "Archive entry {path} has an unsafe path"
-msgstr "Der Archiveintrag {path} hat einen unsicheren Pfad"
-
-#: crates/app/src/archive.rs
-msgid "Unsafe archive path: {path}"
-msgstr "Unsicherer Archivpfad: {path}"
 
 #: crates/app/src/commands.rs
 msgid "Switch active pane"
@@ -8330,6 +8448,12 @@ msgid "{passed} OK · {failed} mismatch · {missing} missing · {errors} unreada
 msgstr "{passed} OK · {failed} abweichend · {missing} fehlend · {errors} nicht lesbar (von {total})"
 
 #: crates/app/src/features/checksums.rs
+msgid "{count} line of the list was not understood"
+msgid_plural "{count} lines of the list were not understood"
+msgstr[0] "{count} Zeile der Liste wurde nicht verstanden"
+msgstr[1] "{count} Zeilen der Liste wurden nicht verstanden"
+
+#: crates/app/src/features/checksums.rs
 #: crates/app/src/features.rs
 msgid "Checksum cancelled"
 msgstr "Prüfsummenberechnung abgebrochen"
@@ -8413,10 +8537,6 @@ msgid "Could not compare {directory}: {error}"
 msgstr "„{directory}“ konnte nicht verglichen werden: {error}"
 
 #: crates/app/src/features/compare.rs
-msgid "{root} contains recovery files. Restore or remove them before mirroring this folder."
-msgstr "{root} enthält Wiederherstellungsdateien. Stellen Sie sie wieder her oder entfernen Sie sie, bevor Sie diesen Ordner spiegeln."
-
-#: crates/app/src/features/compare.rs
 msgid "Folder operation cancelled"
 msgstr "Ordnervorgang abgebrochen"
 
@@ -8459,6 +8579,10 @@ msgstr "Das Ziel hat keinen übergeordneten Ordner"
 #: crates/app/src/features/compare.rs
 msgid "{destination} contains excluded items. Compare again."
 msgstr "{destination} enthält ausgenommene Elemente. Vergleichen Sie erneut."
+
+#: crates/app/src/features/compare.rs
+msgid "{root} contains recovery files. Restore or remove them before mirroring this folder."
+msgstr "{root} enthält Wiederherstellungsdateien. Stellen Sie sie wieder her oder entfernen Sie sie, bevor Sie diesen Ordner spiegeln."
 
 #: crates/app/src/features/compare.rs
 msgid "{destination} changed since review. Compare again."
@@ -8597,14 +8721,6 @@ msgstr "Der geänderte symbolische Link konnte nicht vorbereitet werden: {error}
 msgid "Could not replace symbolic link: {error}"
 msgstr "Der symbolische Link konnte nicht ersetzt werden: {error}"
 
-#: crates/app/src/features/list_tree.rs
-msgid "{kind} file"
-msgstr "{kind}-Datei"
-
-#: crates/app/src/features/list_tree.rs
-msgid "FIFO"
-msgstr "FIFO"
-
 #: crates/app/src/features/rename_preview/steps.rs
 msgid "This step produces a name longer than 4096 bytes"
 msgstr "Dieser Schritt ergibt einen Namen mit mehr als 4096 Byte"
@@ -8698,6 +8814,10 @@ msgid "Destination has no parent directory"
 msgstr "Das Ziel hat keinen übergeordneten Ordner"
 
 #: crates/app/src/features/s3.rs
+msgid "Uploaded {done} of {total} files, then “{name}” failed. {error}"
+msgstr "{done} von {total} Dateien wurden hochgeladen, dann ist „{name}“ fehlgeschlagen. {error}"
+
+#: crates/app/src/features/s3.rs
 msgid "Could not read upload source: {error}"
 msgstr "Die hochzuladende Datei konnte nicht gelesen werden: {error}"
 
@@ -8782,6 +8902,12 @@ msgstr "Der übergeordnete Ordner „{path}“ konnte nicht neu erstellt werden:
 #: crates/app/src/features/trash.rs
 msgid "Could not restore {path} to {path2}: {error}"
 msgstr "„{path}“ konnte nicht nach „{path2}“ wiederhergestellt werden: {error}"
+
+#: crates/app/src/features/trash.rs
+msgid "{count} item stays in Trash: {error}"
+msgid_plural "{count} items stay in Trash: {error}"
+msgstr[0] "{count} Element bleibt im Papierkorb: {error}"
+msgstr[1] "{count} Elemente bleiben im Papierkorb: {error}"
 
 #: crates/app/src/features.rs
 msgid "Image conversion cancelled"
@@ -8910,6 +9036,18 @@ msgstr "Das Speichern der Einstellungen wurde beendet"
 #: crates/app/src/session.rs
 msgid "History worker stopped"
 msgstr "Das Speichern des Verlaufs wurde beendet"
+
+#: crates/app/src/session.rs
+msgid "The saved settings could not be read: {error}. They were moved to {path}, and Commander starts with its standard settings."
+msgstr "Die gespeicherten Einstellungen konnten nicht gelesen werden: {error}. Sie wurden nach {path} verschoben, und Commander startet mit den Standardeinstellungen."
+
+#: crates/app/src/session.rs
+msgid "The saved settings in {path} could not be read: {error}. Commander starts with its standard settings."
+msgstr "Die gespeicherten Einstellungen in {path} konnten nicht gelesen werden: {error}. Commander startet mit den Standardeinstellungen."
+
+#: crates/app/src/session.rs
+msgid "The keyboard shortcuts in {path} could not be read: {error}. Commander uses its standard shortcuts."
+msgstr "Die Tastenkürzel in {path} konnten nicht gelesen werden: {error}. Commander verwendet die Standardkürzel."
 
 #: crates/app/src/session.rs
 msgid "No configuration directory is available"
@@ -9079,6 +9217,14 @@ msgstr "Das Verzeichnis der Aktualisierung passt nicht zu dieser Version."
 msgid "The update manifest contains an invalid or duplicate package."
 msgstr "Das Verzeichnis der Aktualisierung enthält ein ungültiges oder doppeltes Paket."
 
+#: crates/core/src/entry.rs
+msgid "{kind} file"
+msgstr "{kind}-Datei"
+
+#: crates/core/src/entry.rs
+msgid "FIFO"
+msgstr "FIFO"
+
 #: crates/engine/src/job.rs
 msgid "The destination does not report available space."
 msgstr "Das Ziel meldet keinen freien Speicherplatz."
@@ -9126,6 +9272,10 @@ msgstr "Das Ziel für den neuen Versuch fehlt"
 #: crates/engine/src/runner.rs
 msgid "Only copy and move operations can be retried from Recovery."
 msgstr "Nur Kopier- und Verschiebevorgänge können unter „Wiederherstellung“ erneut versucht werden."
+
+#: crates/engine/src/transfer.rs
+msgid "“{name}” was not replaced because the folder could not be copied completely."
+msgstr "„{name}“ wurde nicht ersetzt, weil der Ordner nicht vollständig kopiert werden konnte."
 
 #: crates/index/src/error.rs
 msgid "Folder {path} stopped responding. Refresh to try again, or reconnect if it is a remote folder."

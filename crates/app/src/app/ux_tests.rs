@@ -271,7 +271,7 @@ pub(super) fn descendant<T: IsA<gtk::Widget> + glib::object::IsClass>(
     None
 }
 
-fn open_quick_edit(
+pub(super) fn open_quick_edit(
     app: &relm4::Controller<AppModel>,
     file: &std::path::Path,
 ) -> (adw::Dialog, gtk::TextView) {
@@ -522,4 +522,26 @@ fn gtk_quick_edit_quit_guards_unsaved_text_and_saves_before_shutdown() {
         .emit_clicked();
     wait(|| !app.widget().is_visible());
     assert_eq!(std::fs::read_to_string(file).unwrap(), expected);
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_unreadable_settings_are_announced_once() {
+    let folder = crate::session::state_directory().unwrap();
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("session.toml"), "bookmarks = damaged").unwrap();
+    let start = tempfile::tempdir().unwrap();
+    let app = launch(start.path());
+    let announced = || {
+        let messages = notifications::test_messages();
+        let warnings = messages
+            .iter()
+            .filter(|text| text.contains("The saved settings could not be read"));
+        warnings.count()
+    };
+    wait(|| announced() == 1);
+    app.emit(AppMsg::ShowRecovery);
+    wait(|| app.widget().visible_dialog().is_some());
+    assert_eq!(announced(), 1);
+    assert!(app.model().recovery_errors.is_empty());
 }

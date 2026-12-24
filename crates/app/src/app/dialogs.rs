@@ -26,7 +26,7 @@ pub(super) fn dialog_banner(icon_name: &str, message: &str, variant: &str) -> gt
 }
 
 /// The quoted name of an item, for headings that should not hold a whole path.
-fn quoted_name(path: &VPath) -> String {
+pub(super) fn quoted_name(path: &VPath) -> String {
     tr!(
         "“{name}”",
         name = path
@@ -242,6 +242,26 @@ pub(super) fn show_columns_dialog(
     dialog.present(Some(&window));
 }
 
+/// Reads a target back from its entry. Names that are not valid UTF-8 are shown
+/// with replacement characters and keep their real bytes.
+fn typed_target(text: &str, shown: &std::path::Path) -> VPath {
+    use std::os::unix::ffi::{OsStrExt, OsStringExt};
+    let parts: Vec<&[u8]> = text
+        .split('/')
+        .map(|part| {
+            shown
+                .as_os_str()
+                .as_bytes()
+                .split(|byte| *byte == b'/')
+                .find(|original| String::from_utf8_lossy(original) == part)
+                .unwrap_or(part.as_bytes())
+        })
+        .collect();
+    VPath::from(std::path::PathBuf::from(OsString::from_vec(
+        parts.join(&b'/'),
+    )))
+}
+
 pub(super) fn show_create_link_dialog(
     pane: PaneId,
     target: VPath,
@@ -339,10 +359,11 @@ pub(super) fn show_create_link_dialog(
     let input = sender.input_sender().clone();
     let response_name = name_entry.clone();
     let response_target = target_entry.clone();
+    let shown = target.clone();
     dialog.connect_response(Some("create"), move |_, _| {
         let _ = input.send(AppMsg::CreateLink {
             pane,
-            target: VPath::from(std::path::PathBuf::from(response_target.text().to_string())),
+            target: typed_target(&response_target.text(), shown.as_path()),
             destination: destination.clone(),
             name: response_name.text().to_string(),
             symbolic,
@@ -359,7 +380,7 @@ pub(super) fn show_create_link_dialog(
 pub(super) fn show_edit_symlink_dialog(
     pane: PaneId,
     link: VPath,
-    current_target: String,
+    current_target: std::path::PathBuf,
     sender: &ComponentSender<AppModel>,
 ) {
     let Some(window) = relm4::main_application().active_window() else {
@@ -381,17 +402,17 @@ pub(super) fn show_edit_symlink_dialog(
 
     let entry = gtk::Entry::new();
     entry.set_placeholder_text(Some(tr("Target path")));
-    entry.set_text(&current_target);
+    entry.set_text(&current_target.to_string_lossy());
     entry.add_css_class("monospace");
     entry.set_activates_default(true);
     dialog.set_extra_child(Some(&form_row(tr("Target"), &entry)));
     {
         let dialog = dialog.clone();
-        let original = current_target.clone();
+        let original = entry.text();
         entry.connect_changed(move |entry| {
             let text = entry.text();
             let trimmed = text.trim();
-            dialog.set_response_enabled("save", !trimmed.is_empty() && text.as_str() != original);
+            dialog.set_response_enabled("save", !trimmed.is_empty() && text != original);
         });
     }
 
@@ -401,7 +422,7 @@ pub(super) fn show_edit_symlink_dialog(
         let _ = input.send(AppMsg::RetargetSymlink {
             pane,
             link: link.clone(),
-            new_target: VPath::from(std::path::PathBuf::from(response_entry.text().to_string())),
+            new_target: typed_target(&response_entry.text(), &current_target),
         });
     });
     dialog.focus_entry(&entry, Some(-1));
@@ -636,7 +657,7 @@ pub(super) fn show_save_workspace_dialog(sender: &ComponentSender<AppModel>) {
     dialog.present(Some(&window));
 }
 
-pub(super) fn show_update_workspace_dialog(index: usize, name: &str, input: relm4::Sender<AppMsg>) {
+pub(super) fn show_update_workspace_dialog(name: &str, input: relm4::Sender<AppMsg>) {
     let Some(window) = relm4::main_application().active_window() else {
         return;
     };
@@ -652,8 +673,9 @@ pub(super) fn show_update_workspace_dialog(index: usize, name: &str, input: relm
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("update"));
     dialog.set_response_appearance("update", adw::ResponseAppearance::Suggested);
+    let workspace = name.to_owned();
     dialog.connect_response(Some("update"), move |_, _| {
-        let _ = input.send(AppMsg::UpdateWorkspace(index));
+        let _ = input.send(AppMsg::UpdateWorkspace(workspace.clone()));
     });
     dialog.present(Some(&window));
 }
@@ -697,7 +719,7 @@ pub(super) fn show_rename_workspace_dialog(index: usize, name: &str, input: relm
     dialog.present(Some(&window));
 }
 
-pub(super) fn show_delete_workspace_dialog(index: usize, name: &str, input: relm4::Sender<AppMsg>) {
+pub(super) fn show_delete_workspace_dialog(name: &str, input: relm4::Sender<AppMsg>) {
     let Some(window) = relm4::main_application().active_window() else {
         return;
     };
@@ -713,8 +735,9 @@ pub(super) fn show_delete_workspace_dialog(index: usize, name: &str, input: relm
     dialog.set_close_response("cancel");
     dialog.set_default_response(Some("cancel"));
     dialog.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+    let workspace = name.to_owned();
     dialog.connect_response(Some("delete"), move |_, _| {
-        let _ = input.send(AppMsg::RemoveWorkspace(index));
+        let _ = input.send(AppMsg::RemoveWorkspace(workspace.clone()));
     });
     dialog.present(Some(&window));
 }
@@ -817,6 +840,16 @@ pub(super) fn show_custom_tools_dialog(
     custom_tools::show(&parent, tools, sender.input_sender().clone());
 }
 
+const SHORTCUT_CATEGORIES: &[&str] = &[
+    mark("Navigation"),
+    mark("File Operations"),
+    mark("Selection & Search"),
+    mark("View & Layout"),
+    mark("Tabs, Panes & Windows"),
+    mark("Tools & Utilities"),
+];
+
+/// One of `SHORTCUT_CATEGORIES`, not translated yet.
 fn shortcut_category(id: CommandId) -> &'static str {
     let slug = id.as_str();
     if slug.starts_with("cursor-")
@@ -836,19 +869,19 @@ fn shortcut_category(id: CommandId) -> &'static str {
                 | "focus-sidebar"
         )
     {
-        tr("Navigation")
+        mark("Navigation")
     } else if slug.contains("select")
         || slug.contains("filter")
         || slug.contains("search")
         || slug == "clear-layered"
     {
-        tr("Selection & Search")
+        mark("Selection & Search")
     } else if slug.contains("tab")
         || slug.contains("pane")
         || slug.contains("window")
         || slug.contains("workspace")
     {
-        tr("Tabs, Panes & Windows")
+        mark("Tabs, Panes & Windows")
     } else if slug.contains("view")
         || slug.contains("sort")
         || slug.contains("hidden")
@@ -860,7 +893,7 @@ fn shortcut_category(id: CommandId) -> &'static str {
         || slug.contains("zoom")
         || slug.contains("terminal")
     {
-        tr("View & Layout")
+        mark("View & Layout")
     } else if matches!(
         slug,
         "copy"
@@ -885,9 +918,9 @@ fn shortcut_category(id: CommandId) -> &'static str {
             | "permissions"
             | "quick-edit"
     ) {
-        tr("File Operations")
+        mark("File Operations")
     } else {
-        tr("Tools & Utilities")
+        mark("Tools & Utilities")
     }
 }
 
@@ -914,15 +947,7 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
     let list_root = gtk::Box::new(gtk::Orientation::Vertical, 12);
     list_root.add_css_class("shortcut-list");
 
-    const CATEGORY_ORDER: &[&str] = &[
-        mark("Navigation"),
-        mark("File Operations"),
-        mark("Selection & Search"),
-        mark("View & Layout"),
-        mark("Tabs, Panes & Windows"),
-        mark("Tools & Utilities"),
-    ];
-    let mut grouped: Vec<(&'static str, Vec<&CommandDefinition>)> = CATEGORY_ORDER
+    let mut grouped: Vec<(&'static str, Vec<&CommandDefinition>)> = SHORTCUT_CATEGORIES
         .iter()
         .map(|&name| (name, Vec::new()))
         .collect();
@@ -973,7 +998,7 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
             section_rows.push((
                 row,
                 definition.label().to_lowercase(),
-                binding_text.to_ascii_lowercase(),
+                binding_text.to_lowercase(),
             ));
         }
         section.append(&card);
@@ -1001,7 +1026,7 @@ pub(super) fn show_shortcut_reference(keymap: &Keymap) {
         let empty = empty.clone();
         let empty_label = empty_label.clone();
         search.connect_search_changed(move |search| {
-            let query = search.text().trim().to_ascii_lowercase();
+            let query = search.text().trim().to_lowercase();
             let mut visible = 0usize;
             for (section, rows) in &sections {
                 let mut section_visible = false;
@@ -2643,7 +2668,36 @@ pub(super) fn show_permanent_delete_dialog(
 
 #[cfg(test)]
 mod tests {
-    use super::rename_selection_end;
+    use super::*;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    #[test]
+    fn link_targets_keep_names_that_are_not_valid_utf8() {
+        let shown = std::path::Path::new(OsStr::from_bytes(b"../M\xfcnchen/Caf\xe9.txt"));
+        assert_eq!(
+            typed_target(&shown.to_string_lossy(), shown).as_path(),
+            shown
+        );
+        // Changing one folder does not damage the others.
+        assert_eq!(
+            typed_target("/photos/Caf\u{fffd}.txt", shown)
+                .as_path()
+                .as_os_str()
+                .as_bytes(),
+            b"/photos/Caf\xe9.txt"
+        );
+        assert_eq!(
+            typed_target("Straße/a.txt", shown).as_path(),
+            std::path::Path::new("Straße/a.txt")
+        );
+    }
+
+    #[test]
+    fn every_shortcut_belongs_to_a_listed_category() {
+        for command in COMMANDS {
+            assert!(SHORTCUT_CATEGORIES.contains(&shortcut_category(command.id)));
+        }
+    }
 
     #[test]
     fn rename_selection_preserves_extensions_and_special_names() {

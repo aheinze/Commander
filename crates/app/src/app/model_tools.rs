@@ -434,12 +434,9 @@ impl AppModel {
         match thread::Builder::new()
             .name(format!("dualpane-terminal-{id}-bridge"))
             .spawn(move || {
-                while let Ok(event) = events.recv() {
-                    let exited = matches!(event, TerminalEvent::Exited);
-                    if input.send(AppMsg::TerminalEvent(id, event)).is_err() || exited {
-                        break;
-                    }
-                }
+                crate::terminal::deliver(&events, |event, shown| {
+                    input.send(AppMsg::TerminalEvent(id, event, shown)).is_ok()
+                });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => {
@@ -571,8 +568,12 @@ impl AppModel {
     pub(super) fn on_sync_ready(
         &mut self,
         result: Result<usize, String>,
+        history: Vec<HistoryEntry>,
         sender: &ComponentSender<Self>,
     ) {
+        for entry in history {
+            self.record_history(entry);
+        }
         match result {
             Ok(count) => self.push_operation_log(
                 OperationLogTopic::Files,
@@ -684,6 +685,7 @@ impl AppModel {
         &mut self,
         id: u64,
         event: TerminalEvent,
+        shown: std::sync::mpsc::Sender<Duration>,
         sender: &ComponentSender<Self>,
     ) {
         match event {
@@ -705,7 +707,13 @@ impl AppModel {
             }
             TerminalEvent::Output(bytes) => {
                 if let Some(tab) = self.terminal_tabs.iter_mut().find(|tab| tab.id == id) {
+                    let started = Instant::now();
                     tab.screen.borrow_mut().process(&bytes);
+                    let took = started.elapsed();
+                    // Clicks, keys and drawing come before more output.
+                    glib::idle_add_local_once(move || {
+                        let _ = shown.send(took);
+                    });
                 }
             }
             TerminalEvent::Exited => {

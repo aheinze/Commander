@@ -63,15 +63,18 @@ fn settled_cell(app: &App, path: &std::path::Path) -> gtk::Widget {
         let origin = cell.compute_point(app.widget(), &gtk::graphene::Point::zero())?;
         Some((cell, origin.x(), origin.y()))
     };
-    for _ in 0..100 {
-        let before = place();
+    steady(place)
+        .unwrap_or_else(|| panic!("{} has no steady place", path.display()))
+        .0
+}
+
+/// What `look` finds once it finds the same twice. Updates replace widgets.
+fn steady<T: PartialEq>(look: impl Fn() -> Option<T>) -> Option<T> {
+    (0..100).find_map(|_| {
+        let before = look();
         settle(150);
-        let after = place();
-        if let Some((cell, _, _)) = after.clone().filter(|_| before == after) {
-            return cell;
-        }
-    }
-    panic!("{} has no steady place", path.display());
+        look().filter(|after| before.as_ref() == Some(after))
+    })
 }
 
 fn operate(app: &App, command: CommandId, names: &[&std::path::Path]) {
@@ -209,7 +212,16 @@ fn gtk_cut_files_fade_and_dates_show_the_time() {
         .unwrap()
         .set_modified(past)
         .unwrap();
+    // On Wayland, the desktop reports its empty clipboard once the window shows. A cut
+    // before that would seem to be replaced by another copy.
+    adw::init().unwrap();
+    let reported = Rc::new(Cell::new(false));
+    let report = Rc::clone(&reported);
+    let clipboard = gdk::Display::default().unwrap().clipboard();
+    clipboard.connect_changed(move |_| report.set(true));
     let app = launch(fixture.path());
+    let latest = Instant::now() + Duration::from_secs(2);
+    wait(|| reported.get() || Instant::now() > latest);
     let faded = |path: &std::path::Path| {
         let cells = cells(&app, PaneId::Left, path);
         let faded = cells.iter().filter(|it| it.has_css_class("cut-file"));
@@ -226,10 +238,10 @@ fn gtk_cut_files_fade_and_dates_show_the_time() {
                 (text.contains(':') || text.contains("20")).then_some((text, label))
             })
     };
-    wait(|| date(&new).is_some() && date(&old).is_some());
-    let (text, label) = date(&new).unwrap();
+    let fits = |(_, label): (String, gtk::Label)| !label.layout().is_ellipsized();
+    wait(|| date(&new).is_some_and(fits) && date(&old).is_some());
+    let (text, _) = date(&new).unwrap();
     assert!(text.starts_with("Today, "), "{text}");
-    assert!(!label.layout().is_ellipsized(), "{text} does not fit");
     let (text, label) = date(&old).unwrap();
     assert!(text.ends_with(" 2001"), "{text}");
     assert!(label.tooltip_text().unwrap().contains(':'));
@@ -303,19 +315,31 @@ fn gtk_dragged_files_open_the_folder_they_rest_on() {
 
     // Passing over a folder leaves it closed, and so does a file.
     let row = cell(&first);
+    let file = cell(&fixture.path().join("report.txt"));
     drag_over(&row, 20.0);
     assert!(row.has_css_class("file-drop-opening"));
-    settle(300);
-    capture(&app, "drag-opening");
-    apply_appearance(AppearanceMode::Light);
-    settle(200);
-    capture(&app, "drag-opening-light");
-    apply_appearance(AppearanceMode::Dark);
     drag_out(&row);
     assert!(!row.has_css_class("file-drop-opening"));
-    drag_over(&cell(&fixture.path().join("report.txt")), 20.0);
+    drag_over(&file, 20.0);
     settle(1_000);
     assert_eq!(left().as_path(), fixture.path());
+
+    for (appearance, name) in [
+        (AppearanceMode::Light, "drag-opening-light"),
+        (AppearanceMode::Dark, "drag-opening"),
+    ] {
+        apply_appearance(appearance);
+        settle(200);
+        let row = cell(&first);
+        drag_over(&row, 20.0);
+        settle(300);
+        capture(&app, name);
+        drag_out(&row);
+        // On a busy computer the picture takes long enough for the folder to open.
+        app.emit(AppMsg::NavigateExact(PaneId::Left, fixture.path().into()));
+        wait(|| left().as_path() == fixture.path() && idle());
+    }
+    let row = cell(&first);
 
     // Resting on it opens it, but not the folder that then appears below.
     drag_over(&row, 20.0);
@@ -335,10 +359,9 @@ fn gtk_dragged_files_open_the_folder_they_rest_on() {
             widget.has_css_class("breadcrumb-button") && has_text(widget, name)
         })
         .pop()
-        .unwrap()
     };
     let top = fixture.path().file_name().unwrap().to_str().unwrap();
-    let parent = crumb(top);
+    let parent = steady(|| crumb(top)).unwrap();
     drag_over(&parent, 10.0);
     wait(|| left().as_path() == fixture.path() && idle());
 
@@ -346,14 +369,13 @@ fn gtk_dragged_files_open_the_folder_they_rest_on() {
     wait(|| app.model().pane(PaneId::Left).tabs.len() == 2 && idle());
     app.emit(AppMsg::NavigateExact(PaneId::Left, first.as_path().into()));
     wait(|| left().as_path() == first && idle());
-    settle(60);
-    let pills = || {
-        find(&app.widgets().panes[0].tab_bar.clone(), |w| {
+    let pills = steady(|| {
+        let pills = find(&app.widgets().panes[0].tab_bar.clone(), |w| {
             w.has_css_class("pane-tab")
-        })
-    };
-    let pills = pills();
-    assert_eq!(pills.len(), 2);
+        });
+        Some(pills).filter(|pills| pills.len() == 2)
+    })
+    .unwrap();
     drag_over(&pills[1], 14.0);
     assert!(!pills[1].has_css_class("file-drop-opening"), "already open");
     drag_over(&pills[0], 14.0);

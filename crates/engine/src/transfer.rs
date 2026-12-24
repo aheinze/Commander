@@ -4,7 +4,7 @@ use std::io::SeekFrom;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, atomic::AtomicUsize};
 
-use dualpane_core::{EntryKind, SizeHint, VPath};
+use dualpane_core::{EntryKind, SizeHint, VPath, tr};
 use dualpane_vfs::{Vfs, VfsError};
 
 use crate::{
@@ -18,6 +18,9 @@ const LARGE_BUFFER: usize = 4 * 1024 * 1024;
 const LARGE_FILE: u64 = 256 * 1024 * 1024;
 const HUGE_FILE: u64 = 1024 * 1024 * 1024;
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(1);
+/// Operation of an error about a folder whose new entries may not survive a power
+/// loss. A move keeps the sources of everything below it.
+pub(crate) const UNFLUSHED_DIRECTORY: &str = "synchronize destination directory";
 
 /// Effective data path used for a copied item.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
@@ -117,6 +120,10 @@ pub struct TransferRecord {
     /// fingerprint for a directory moved with a single rename.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fingerprint: Option<String>,
+    /// The source folder's own attributes, for a merge into a pre-existing
+    /// directory, which keeps its own. Undoing a move needs them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_metadata: Option<dualpane_core::Metadata>,
 }
 
 /// Completed work plus recoverable per-item failures and preservation warnings.
@@ -133,6 +140,10 @@ pub struct TransferOutcome {
     pub effective_concurrency: usize,
     pub trash_records: Vec<TrashRecord>,
     pub transfers: Vec<TransferRecord>,
+    /// Selected items that were deleted permanently, with everything inside.
+    pub deleted: Vec<VPath>,
+    /// How many items `warnings` is about.
+    pub incomplete_items: u64,
 }
 
 impl TransferOutcome {
@@ -154,6 +165,8 @@ struct StagedRoot {
     staging: VPath,
     destination: VPath,
     overwrite: bool,
+    /// Something inside could not be copied, so nothing may be replaced by it.
+    incomplete: bool,
 }
 
 struct StagingCleanup<'a> {
@@ -203,6 +216,104 @@ pub fn copy_plan(
         bytes = plan.total_bytes
     );
     let _guard = span.enter();
+    if !control.is_retry()
+        && let Ok(Some(available)) = vfs.available_space(destination)
+        && available < plan.total_bytes
+    {
+        control.wait_for_space(
+            destination,
+            plan.total_bytes,
+            available,
+            || {
+                vfs.available_space(destination)
+                    .map_err(|error| error.to_string())
+            },
+            || state_changed(JobState::Paused),
+        )?;
+        state_changed(JobState::Running);
+    }
+    let mut apply_all = None;
+    let mut copy = |plan: &ScanPlan| {
+        copy_round(
+            vfs,
+            plan,
+            destination,
+            options,
+            control,
+            &mut progress,
+            &mut ask,
+            &mut apply_all,
+        )
+    };
+    let rounds = same_name_rounds(plan);
+    if rounds.is_empty() {
+        return copy(plan);
+    }
+    let mut outcome = TransferOutcome::default();
+    for round in &rounds {
+        merge_outcome(&mut outcome, copy(round)?);
+    }
+    Ok(outcome)
+}
+
+/// Items of the same name from different folders all belong at one destination
+/// path. Splits such a plan into rounds that hold each name once, so that a later
+/// round finds the earlier copy and asks about it. Empty when no name repeats.
+fn same_name_rounds(plan: &ScanPlan) -> Vec<ScanPlan> {
+    let mut seen = HashMap::<&std::path::Path, usize>::new();
+    let mut root = None::<&std::path::Path>;
+    let mut round = 0;
+    let assigned = plan
+        .entries
+        .iter()
+        .map(|entry| {
+            let path = entry.relative_path.as_path();
+            if root.is_none_or(|root| path == root || !path.starts_with(root)) {
+                root = Some(path);
+                let earlier = seen.entry(path).or_default();
+                round = *earlier;
+                *earlier += 1;
+            }
+            round
+        })
+        .collect::<Vec<_>>();
+    let count = assigned.iter().max().map_or(0, |last| last + 1);
+    if count < 2 {
+        return Vec::new();
+    }
+    let mut rounds = vec![ScanPlan::default(); count];
+    rounds[0].errors.clone_from(&plan.errors);
+    // Hard links hold within a round. Its first link of a group is copied.
+    let mut first_links = HashMap::<(usize, usize), usize>::new();
+    for (index, (entry, round)) in plan.entries.iter().zip(assigned).enumerate() {
+        let entries = &mut rounds[round].entries;
+        let group = (round, entry.hardlink_to.unwrap_or(index));
+        let hardlink_to = match first_links.entry(group) {
+            std::collections::hash_map::Entry::Occupied(first) => Some(*first.get()),
+            std::collections::hash_map::Entry::Vacant(first) => {
+                first.insert(entries.len());
+                None
+            }
+        };
+        entries.push(PlanEntry {
+            hardlink_to,
+            ..entry.clone()
+        });
+    }
+    rounds
+}
+
+#[allow(clippy::too_many_arguments)]
+fn copy_round(
+    vfs: &dyn Vfs,
+    plan: &ScanPlan,
+    destination: &VPath,
+    options: TransferOptions,
+    control: &JobControl,
+    mut progress: impl FnMut(TransferProgress) + Send,
+    mut ask: impl FnMut(&Conflict) -> Result<ConflictDecision, dualpane_core::Cancelled>,
+    apply_all: &mut Option<ConflictPolicy>,
+) -> Result<TransferOutcome, dualpane_core::Cancelled> {
     let mut outcome = TransferOutcome {
         errors: plan.errors.clone(),
         ..TransferOutcome::default()
@@ -226,23 +337,6 @@ pub fn copy_plan(
         .iter()
         .filter_map(|entry| entry.hardlink_to)
         .collect::<HashSet<_>>();
-
-    if !control.is_retry()
-        && let Ok(Some(available)) = vfs.available_space(destination)
-        && available < plan.total_bytes
-    {
-        control.wait_for_space(
-            destination,
-            plan.total_bytes,
-            available,
-            || {
-                vfs.available_space(destination)
-                    .map_err(|error| error.to_string())
-            },
-            || state_changed(JobState::Paused),
-        )?;
-        state_changed(JobState::Running);
-    }
 
     for (index, entry) in plan.entries.iter().enumerate() {
         control.checkpoint()?;
@@ -394,6 +488,7 @@ pub fn copy_plan(
                             staging: queued.destination,
                             destination: final_target,
                             overwrite: false,
+                            incomplete: false,
                         });
                     }
                 } else if entry.hardlink_to.is_some() {
@@ -438,7 +533,6 @@ pub fn copy_plan(
         )?;
     }
 
-    let mut apply_all: Option<ConflictPolicy> = None;
     for (index, entry) in pending {
         control.checkpoint()?;
         if excluded
@@ -461,6 +555,7 @@ pub fn copy_plan(
                     && let Err(error) = journal.transfer(&record)
                 {
                     outcome.errors.push(error);
+                    mark_incomplete(&mut staged_roots, entry);
                     continue;
                 }
                 outcome.completed_items += 1;
@@ -482,6 +577,7 @@ pub fn copy_plan(
             Ok(resolution) => resolution,
             Err(error) => {
                 outcome.errors.push(error);
+                mark_incomplete(&mut staged_roots, entry);
                 if entry.metadata.kind == EntryKind::Directory {
                     excluded.push(entry.relative_path.clone());
                 }
@@ -493,7 +589,7 @@ pub fn copy_plan(
             ConflictResolution::Pending(conflict) => {
                 let decision = ask(&conflict)?;
                 if decision.apply_to_all {
-                    apply_all = Some(match decision.action {
+                    *apply_all = Some(match decision.action {
                         ConflictAction::Overwrite | ConflictAction::Create => {
                             ConflictPolicy::Overwrite
                         }
@@ -583,23 +679,48 @@ pub fn copy_plan(
                 staging: working,
                 destination: actual,
                 overwrite: true,
+                incomplete: plan
+                    .errors
+                    .iter()
+                    .any(|error| error.path.as_path().starts_with(entry.source.as_path())),
             });
+        }
+        if before != outcome.errors.len() {
+            mark_incomplete(&mut staged_roots, entry);
         }
     }
 
     for (source, target, metadata) in directories.into_iter().rev() {
         match vfs.preserve_metadata(&source, &target, &metadata) {
             Ok(warnings) => append_warnings(&mut outcome, &target, warnings),
-            Err(error) => outcome.errors.push(JobError::from_vfs(
-                target,
-                "preserve directory metadata",
-                &error,
-            )),
+            Err(error) => {
+                for root in &mut staged_roots {
+                    root.incomplete |= target.as_path().starts_with(root.staging.as_path());
+                }
+                outcome.errors.push(JobError::from_vfs(
+                    target,
+                    "preserve directory metadata",
+                    &error,
+                ));
+            }
         }
     }
     for root in &staged_roots {
         control.checkpoint()?;
-        if root.overwrite && !outcome.errors.is_empty() {
+        if root.overwrite && root.incomplete {
+            outcome.errors.push(JobError {
+                path: root.destination.clone(),
+                operation: "replace with a folder",
+                kind: JobErrorKind::IoError,
+                message: tr!(
+                    "“{name}” was not replaced because the folder could not be copied completely.",
+                    name = root
+                        .destination
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                ),
+            });
             outcome.transfers.retain(|record| {
                 !record
                     .destination
@@ -654,11 +775,9 @@ pub fn copy_plan(
                     .flatten()
                 {
                     if let Err(error) = vfs.sync_file(&path) {
-                        outcome.errors.push(JobError::from_vfs(
-                            path,
-                            "synchronize published directory",
-                            &error,
-                        ));
+                        outcome
+                            .errors
+                            .push(JobError::from_vfs(path, UNFLUSHED_DIRECTORY, &error));
                     }
                 }
             }
@@ -830,6 +949,9 @@ pub(crate) fn merge_outcome(outcome: &mut TransferOutcome, mut local: TransferOu
     for (method, count) in local.methods {
         *outcome.methods.entry(method).or_default() += count;
     }
+    outcome.incomplete_items = outcome
+        .incomplete_items
+        .saturating_add(local.incomplete_items);
     outcome.bytes_read = outcome.bytes_read.saturating_add(local.bytes_read);
     outcome.completed_items = outcome
         .completed_items
@@ -889,9 +1011,9 @@ fn process_entry(
         }
     };
     if target_path == entry.source
-        || existing.as_ref().is_some_and(|metadata| {
-            metadata.identity.is_some() && metadata.identity == entry.metadata.identity
-        })
+        || existing
+            .as_ref()
+            .is_some_and(|metadata| is_same_object(entry, &target_path, metadata))
     {
         outcome.errors.push(JobError {
             path: target_path,
@@ -959,8 +1081,11 @@ fn process_entry(
         }),
     };
     // Let the caller register a newly created staging directory for cleanup
-    // before propagating cancellation at the next checkpoint.
-    if entry.metadata.kind != EntryKind::Directory && control.cancel_token().is_cancelled() {
+    // before propagating cancellation at the next checkpoint. An item that is
+    // already in place is recorded first.
+    let cancelled =
+        entry.metadata.kind != EntryKind::Directory && control.cancel_token().is_cancelled();
+    if cancelled && result.is_err() {
         return Err(dualpane_core::Cancelled);
     }
     match result {
@@ -977,6 +1102,8 @@ fn process_entry(
                         created,
                         source_removed: false,
                         fingerprint: None,
+                        source_metadata: (!created && entry.metadata.kind == EntryKind::Directory)
+                            .then(|| entry.metadata.clone()),
                     };
                     if !placement.target_tree_staged
                         && let Some(journal) = control.journal()
@@ -1005,7 +1132,20 @@ fn process_entry(
         }
         Err(error) => outcome.errors.push(error),
     }
+    if cancelled {
+        return Err(dualpane_core::Cancelled);
+    }
     Ok(())
+}
+
+fn is_same_object(
+    entry: &PlanEntry,
+    destination: &VPath,
+    destination_metadata: &dualpane_core::Metadata,
+) -> bool {
+    *destination == entry.source
+        || (destination_metadata.identity.is_some()
+            && destination_metadata.identity == entry.metadata.identity)
 }
 
 fn destination_conflict(
@@ -1027,8 +1167,11 @@ fn destination_conflict(
             ));
         }
     };
+    // Existing folders are merged, except into themselves: like a file pasted
+    // where it already is, such a folder needs another name.
     if entry.metadata.kind == EntryKind::Directory
         && destination_metadata.kind == EntryKind::Directory
+        && !is_same_object(entry, destination, &destination_metadata)
     {
         return Ok(ConflictResolution::Resolved(ConflictAction::Overwrite));
     }
@@ -1052,12 +1195,19 @@ fn copy_directory(
     control: &JobControl,
 ) -> Result<(), JobError> {
     let intent = control.intent("create directory", Some(&entry.source), target)?;
+    // A folder that was already there keeps its own permissions, attributes, and
+    // times, unless an earlier attempt of this job created it.
+    let mut created = true;
     if state.known_absent {
         vfs.create_dir(target)
             .map_err(|error| JobError::from_vfs(target.clone(), "create directory", &error))?;
     } else {
         match vfs.stat(target, false) {
-            Ok(metadata) if metadata.kind == EntryKind::Directory => {}
+            Ok(metadata) if metadata.kind == EntryKind::Directory => {
+                created = control
+                    .retry_record(&entry.source)
+                    .is_some_and(|record| record.created && record.destination == *target);
+            }
             Ok(metadata) if state.overwrite => {
                 if let Some(journal) = backup_journal(vfs, control) {
                     let backup = backup_path(target);
@@ -1093,7 +1243,9 @@ fn copy_directory(
         }
     }
     control.applied(intent)?;
-    directories.push((entry.source.clone(), target.clone(), entry.metadata.clone()));
+    if created {
+        directories.push((entry.source.clone(), target.clone(), entry.metadata.clone()));
+    }
     Ok(())
 }
 
@@ -1163,12 +1315,16 @@ fn copy_file(
         if !copy.tree_staged {
             publish_target(vfs, &working_target, target, copy.target.overwrite, control)?;
         }
+        // A published copy stays, so a failed flush is reported beside it.
         if copy.durable
             && let Some(parent) = target.parent()
+            && let Err(error) = vfs.sync_file(&parent)
         {
-            vfs.sync_file(&parent).map_err(|error| {
-                JobError::from_vfs(parent, "synchronize destination directory", &error)
-            })?;
+            let failure = JobError::from_vfs(parent, UNFLUSHED_DIRECTORY, &error);
+            if copy.tree_staged {
+                return Err(failure);
+            }
+            outcome.errors.push(failure);
         }
         Ok(instant_progress)
     });
@@ -1298,9 +1454,7 @@ fn copy_sparse(
             && !matches!(error, VfsError::Unsupported { .. })
             && error.io_kind() != Some(std::io::ErrorKind::Unsupported)
         {
-            outcome
-                .warnings
-                .push(format!("{temp}: preallocate data extent: {error}"));
+            tracing::debug!(%temp, %error, "could not preallocate a data extent");
         }
         let copied = copy_stream_range(
             &mut *source,
@@ -1555,10 +1709,14 @@ fn vacant_temp_path(vfs: &dyn Vfs, target: &VPath) -> Result<VPath, JobError> {
 fn temp_path(target: &VPath) -> VPath {
     let parent = target.parent().unwrap_or_else(|| VPath::from("."));
     let id = NEXT_TEMP.fetch_add(1, Ordering::Relaxed);
+    let suffix = format!(".dualpane-tmp-{id:016x}");
     let mut name = target
         .file_name()
         .map_or_else(|| OsString::from("item"), OsString::from);
-    name.push(format!(".dualpane-tmp-{id:016x}"));
+    // A temporary name no longer than the final one fits wherever that does.
+    let limit = name.len().max(crate::names::LONGEST_ENCRYPTED_NAME) - suffix.len();
+    name = crate::names::shortened(&name, limit);
+    name.push(suffix);
     parent.join_name(&name)
 }
 
@@ -1613,24 +1771,33 @@ fn publish_target(
                 JobError::from_vfs(target.clone(), "retain replaced object", &error)
             })?;
         }
-        if let Some(parent) = target.parent() {
+        let flushed = target.parent().map_or(Ok(()), |parent| {
             vfs.sync_file(&parent)
-                .map_err(|error| JobError::from_vfs(parent, "sync retained original", &error))?;
-        }
-        let result = if linked {
-            vfs.rename(working, target)
-        } else {
-            vfs.rename_noreplace(working, target)
-        };
-        if let Err(error) = result {
-            if !linked {
-                let _ = vfs.rename_noreplace(&backup, target);
+                .map_err(|error| JobError::from_vfs(parent, "sync retained original", &error))
+        });
+        let published = flushed.and_then(|()| {
+            if linked {
+                vfs.rename(working, target)
+            } else {
+                vfs.rename_noreplace(working, target)
             }
-            return Err(JobError::from_vfs(
-                target.clone(),
-                "publish replacement",
-                &error,
-            ));
+            .map_err(|error| JobError::from_vfs(target.clone(), "publish replacement", &error))
+        });
+        if let Err(mut failure) = published {
+            // Nothing was replaced, so the original keeps only its own name.
+            if linked {
+                if vfs
+                    .stat(target, false)
+                    .is_ok_and(|now| now.identity.is_some() && now.identity == old.identity)
+                {
+                    let _ = vfs.remove(&backup, EntryKind::File);
+                }
+            } else if let Err(restore) = vfs.rename_noreplace(&backup, target) {
+                failure
+                    .message
+                    .push_str(&format!("; original retained at {backup}: {restore}"));
+            }
+            return Err(failure);
         }
         return control.applied(intent);
     }
@@ -1654,6 +1821,12 @@ fn publish_target(
         return Err(failure);
     }
     remove_tree(vfs, &backup, old.kind)
+}
+
+fn mark_incomplete(staged_roots: &mut [StagedRoot], entry: &PlanEntry) {
+    for root in staged_roots {
+        root.incomplete |= entry.relative_path.starts_with(&root.relative_path);
+    }
 }
 
 fn entry_target(
@@ -1734,8 +1907,16 @@ pub(crate) fn validate_destination(
     Ok(())
 }
 
-/// Removes a tree without following symlinks.
+/// Removes a tree without following symlinks. What `kind` calls a folder is looked
+/// at again first, because its place may hold a link by now.
 pub fn remove_tree(vfs: &dyn Vfs, path: &VPath, kind: EntryKind) -> Result<(), JobError> {
+    let kind = if kind == EntryKind::Directory {
+        vfs.stat(path, false)
+            .map_err(|error| JobError::from_vfs(path.clone(), "stat removal entry", &error))?
+            .kind
+    } else {
+        kind
+    };
     if kind == EntryKind::Directory {
         let cancel = dualpane_core::CancelToken::new();
         let children = vfs
@@ -1850,6 +2031,7 @@ pub(crate) fn verify_copy_fingerprint(
 }
 
 fn append_warnings(outcome: &mut TransferOutcome, path: &VPath, warnings: Vec<String>) {
+    outcome.incomplete_items += u64::from(!warnings.is_empty());
     outcome.warnings.extend(
         warnings
             .into_iter()

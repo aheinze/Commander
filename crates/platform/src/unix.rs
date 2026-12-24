@@ -464,6 +464,43 @@ pub fn sparse_ranges(_path: &Path, _length: u64) -> io::Result<Option<Vec<(u64, 
     Ok(None)
 }
 
+/// Whether a folder shows the state of the system, like `/proc` and `/sys`, and not
+/// files on a drive.
+#[cfg(target_os = "linux")]
+#[must_use]
+pub fn is_pseudo_filesystem(path: &Path) -> bool {
+    fs::statfs(path).is_ok_and(|info| {
+        matches!(
+            info.f_type as u64 & 0xffff_ffff,
+            0x9fa0 // proc
+                | 0x6265_6572 // sysfs
+                | 0x1cd1 // devpts
+                | 0x0187 // autofs
+                | 0x0027_e0eb // cgroup
+                | 0x6367_7270 // cgroup2
+                | 0x6462_6720 // debugfs
+                | 0x7472_6163 // tracefs
+                | 0x7363_6673 // securityfs
+                | 0x6265_6570 // configfs
+                | 0x6165_676c // pstore
+                | 0xcafe_4a11 // bpf
+                | 0xde5e_81e4 // efivarfs
+                | 0x4249_4e4d // binfmt_misc
+                | 0x1980_0202 // mqueue
+                | 0x9584_58f6 // hugetlbfs
+                | 0xf97c_ff8c // selinuxfs
+                | 0x6573_5543 // fusectl
+                | 0x6e73_6673 // nsfs
+        )
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+#[must_use]
+pub fn is_pseudo_filesystem(_path: &Path) -> bool {
+    false
+}
+
 /// Sets logical length without allocating holes.
 pub fn set_len(path: &Path, length: u64) -> io::Result<()> {
     OpenOptions::new().write(true).open(path)?.set_len(length)
@@ -532,8 +569,10 @@ pub fn preserve_metadata(
         {
             warnings.push(format!("ownership: {error}"));
         }
+        // Before the mode, which can take away the right to write attributes.
+        preserve_xattrs(source, destination, false, None, &mut warnings);
         if let Some(mode) = metadata.mode {
-            let requested_mode = mode & 0o7777;
+            let requested_mode = without_foreign_set_id(destination, mode & 0o7777, metadata);
             let creation_mode = current_process_umask().map(|mask| {
                 let base = if metadata.kind == EntryKind::Directory {
                     0o777
@@ -546,14 +585,13 @@ pub fn preserve_metadata(
                 && let Err(error) = fs::chmodat(
                     CWD,
                     destination,
-                    Mode::from_bits_truncate(mode),
+                    Mode::from_bits_truncate(requested_mode),
                     AtFlags::empty(),
                 )
             {
                 warnings.push(format!("mode: {error}"));
             }
         }
-        preserve_xattrs(source, destination, false, None, &mut warnings);
         if let (Some(accessed), Some(modified)) = (metadata.accessed, metadata.modified) {
             let times = fs::Timestamps {
                 last_access: fs::Timespec {
@@ -571,6 +609,22 @@ pub fn preserve_metadata(
         }
     }
     Ok(warnings)
+}
+
+/// `mode` without the set-user-ID or set-group-ID bit where `destination` did not
+/// get the source's user or group: the program would run as somebody else.
+fn without_foreign_set_id(destination: &Path, mode: u32, metadata: &Metadata) -> u32 {
+    if mode & 0o6000 == 0 {
+        return mode;
+    }
+    let actual = std::fs::symlink_metadata(destination).ok();
+    let same_owner = actual
+        .as_ref()
+        .is_some_and(|actual| metadata.owner == Some(actual.uid()));
+    let same_group = actual
+        .as_ref()
+        .is_some_and(|actual| metadata.group == Some(actual.gid()));
+    mode & !(if same_owner { 0 } else { 0o4000 } | if same_group { 0 } else { 0o2000 })
 }
 
 /// Flushes file contents and metadata to stable storage.
@@ -608,6 +662,9 @@ pub fn prepare_trash(source: &Path) -> io::Result<NativeTrashLocation> {
     } else {
         std::env::current_dir()?.join(source)
     };
+    // Links in the path to the item may lead to another disk, whose trash is the
+    // one that can take the item with a rename.
+    let source = resolve_parent(&source)?;
     let source_device = std::fs::symlink_metadata(&source)?.dev();
     let data_home = std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -679,17 +736,47 @@ pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
     std::fs::rename(from, to)
 }
 
-/// Atomically refuses to replace an existing destination, including dangling links.
+/// Refuses to replace an existing destination, including dangling links. This is
+/// atomic wherever the filesystem offers it.
 #[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
 pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
-    rustix::fs::renameat_with(
+    use rustix::io::Errno;
+    match rustix::fs::renameat_with(
         rustix::fs::CWD,
         from,
         rustix::fs::CWD,
         to,
         rustix::fs::RenameFlags::NOREPLACE,
-    )
-    .map_err(io::Error::from)
+    ) {
+        // NFS and many FUSE filesystems, such as ntfs-3g, reject the flag itself.
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => rename_if_absent(from, to),
+        result => result.map_err(io::Error::from),
+    }
+}
+
+/// [`rename_noreplace`] for filesystems without that rename flag. A hard link
+/// refuses an existing name on its own; folders, and files where links are
+/// unavailable, are checked right before an ordinary rename.
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn rename_if_absent(from: &Path, to: &Path) -> io::Result<()> {
+    if !std::fs::symlink_metadata(from)?.is_dir() {
+        match fs::linkat(CWD, from, CWD, to, AtFlags::empty()) {
+            Ok(()) => {
+                return std::fs::remove_file(from).inspect_err(|_| {
+                    let _ = std::fs::remove_file(to);
+                });
+            }
+            Err(error @ (rustix::io::Errno::EXIST | rustix::io::Errno::XDEV)) => {
+                return Err(error.into());
+            }
+            Err(_) => {}
+        }
+    }
+    match std::fs::symlink_metadata(to) {
+        Ok(_) => Err(rustix::io::Errno::EXIST.into()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => std::fs::rename(from, to),
+        Err(error) => Err(error),
+    }
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
@@ -771,6 +858,8 @@ fn preserve_xattrs(
 ) {
     let names_length = match xattr_list_length(source, symlink) {
         Ok(length) => length,
+        // The source cannot hold any, so none are lost.
+        Err(rustix::io::Errno::OPNOTSUPP | rustix::io::Errno::NOSYS) => return,
         Err(error) => {
             warnings.push(format!("list xattrs: {error}"));
             return;
@@ -795,10 +884,18 @@ fn preserve_xattrs(
         .filter(|name| !name.is_empty())
     {
         let name = OsStr::from_bytes(bytes);
+        // Security labels belong to the place a file is in, and most programs may
+        // not set them. Only a person's own attributes and access lists are a loss.
+        let owned = bytes.starts_with(b"user.") || bytes.starts_with(b"system.posix_acl_");
+        let mut lost = |step: &str, error: rustix::io::Errno| {
+            if owned {
+                warnings.push(format!("{step} xattr {}: {error}", name.to_string_lossy()));
+            }
+        };
         let value_length = match xattr_value_length(source, name, symlink) {
             Ok(length) => length,
             Err(error) => {
-                warnings.push(format!("size xattr {}: {error}", name.to_string_lossy()));
+                lost("size", error);
                 continue;
             }
         };
@@ -811,7 +908,7 @@ fn preserve_xattrs(
         let value_length = match value {
             Ok(length) => length,
             Err(error) => {
-                warnings.push(format!("read xattr {}: {error}", name.to_string_lossy()));
+                lost("read", error);
                 continue;
             }
         };
@@ -824,7 +921,7 @@ fn preserve_xattrs(
             fs::setxattr(destination, name, &value_buffer, XattrFlags::empty())
         };
         if let Err(error) = result {
-            warnings.push(format!("write xattr {}: {error}", name.to_string_lossy()));
+            lost("write", error);
         }
     }
 }
@@ -895,6 +992,14 @@ fn existing_ancestor(path: &Path) -> io::Result<PathBuf> {
         current = current
             .parent()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no existing path ancestor"))?;
+    }
+}
+
+/// `path` with all links on the way to it resolved, but not the item itself.
+fn resolve_parent(path: &Path) -> io::Result<PathBuf> {
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => Ok(std::fs::canonicalize(parent)?.join(name)),
+        _ => Ok(path.to_path_buf()),
     }
 }
 
@@ -998,6 +1103,130 @@ mod tests {
         file.write_all(b"new").expect("write");
         drop(file);
         assert_eq!(fs::read(&path).expect("read back"), b"new");
+    }
+
+    /// Whether `set` could store a tag on `path`; some test folders cannot.
+    fn tagged(path: &std::path::Path) -> bool {
+        rustix::fs::setxattr(
+            path,
+            "user.commander.test",
+            b"tag",
+            rustix::fs::XattrFlags::empty(),
+        )
+        .is_ok()
+    }
+
+    fn tag(path: &std::path::Path) -> Vec<u8> {
+        let mut value = [0_u8; 16];
+        let length = rustix::fs::getxattr(path, "user.commander.test", &mut value).unwrap_or(0);
+        value[..length].to_vec()
+    }
+
+    #[test]
+    fn read_only_items_keep_their_attributes() {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = tempdir().unwrap();
+        let source = fixture.path().join("source");
+        let folder = fixture.path().join("folder");
+        fs::write(&source, b"payload").unwrap();
+        fs::create_dir(&folder).unwrap();
+        if !tagged(&source) || !tagged(&folder) {
+            return;
+        }
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+        let copy = fixture.path().join("copy");
+        let folder_copy = fixture.path().join("folder-copy");
+        fs::write(&copy, b"payload").unwrap();
+        fs::create_dir(&folder_copy).unwrap();
+        for (from, to, mode) in [(&source, &copy, 0o444), (&folder, &folder_copy, 0o555)] {
+            let metadata = super::metadata(from, false).unwrap();
+            let warnings = super::preserve_metadata(from, to, &metadata).unwrap();
+            assert!(warnings.is_empty(), "{warnings:?}");
+            assert_eq!(tag(to), b"tag");
+            assert_eq!(
+                fs::metadata(to).unwrap().permissions().mode() & 0o7777,
+                mode
+            );
+        }
+    }
+
+    #[test]
+    fn programs_of_other_users_lose_their_set_id_bits() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let fixture = tempdir().unwrap();
+        let source = fixture.path().join("source");
+        let copy = fixture.path().join("copy");
+        fs::write(&source, b"program").unwrap();
+        fs::set_permissions(&source, fs::Permissions::from_mode(0o6755)).unwrap();
+        let mode_of_copy = |owner: Option<u32>, group: Option<u32>| {
+            let mut metadata = super::metadata(&source, false).unwrap();
+            metadata.owner = owner.or(metadata.owner);
+            metadata.group = group.or(metadata.group);
+            fs::write(&copy, b"program").unwrap();
+            super::preserve_metadata(&source, &copy, &metadata).unwrap();
+            let mode = fs::metadata(&copy).unwrap().permissions().mode() & 0o7777;
+            fs::remove_file(&copy).unwrap();
+            mode
+        };
+        assert_eq!(mode_of_copy(None, None), 0o6755);
+        assert_eq!(mode_of_copy(Some(0), None), 0o2755);
+        assert_eq!(mode_of_copy(None, Some(0)), 0o4755);
+        assert_eq!(mode_of_copy(Some(0), Some(0)), 0o755);
+    }
+
+    #[test]
+    fn renaming_without_the_kernel_flag_never_replaces_anything() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let fixture = tempdir().unwrap();
+        let path = |name: &str| fixture.path().join(name);
+        fs::write(path("file"), b"new").unwrap();
+        fs::create_dir(path("folder")).unwrap();
+        fs::write(path("folder/child"), b"child").unwrap();
+        symlink("missing", path("link")).unwrap();
+        fs::write(path("taken"), b"old").unwrap();
+        fs::create_dir(path("taken-folder")).unwrap();
+        symlink("nowhere", path("dangling")).unwrap();
+        for source in ["file", "folder", "link"] {
+            for target in ["taken", "taken-folder", "dangling"] {
+                let error = super::rename_if_absent(&path(source), &path(target)).unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+            }
+            let inode = fs::symlink_metadata(path(source)).unwrap().ino();
+            let moved = path(&format!("moved-{source}"));
+            super::rename_if_absent(&path(source), &moved).unwrap();
+            assert!(fs::symlink_metadata(path(source)).is_err());
+            assert_eq!(fs::symlink_metadata(&moved).unwrap().ino(), inode);
+        }
+        assert_eq!(fs::read(path("taken")).unwrap(), b"old");
+        assert_eq!(fs::read(path("moved-file")).unwrap(), b"new");
+        assert_eq!(fs::read(path("moved-folder/child")).unwrap(), b"child");
+        assert_eq!(
+            fs::read_link(path("dangling")).unwrap(),
+            std::path::Path::new("nowhere")
+        );
+        let missing = super::rename_if_absent(&path("absent"), &path("other")).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+    }
+
+    #[test]
+    fn trash_of_an_item_behind_a_link_is_chosen_by_its_real_place() {
+        let fixture = tempdir().unwrap();
+        let real = fixture.path().join("real");
+        fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, fixture.path().join("alias")).unwrap();
+        let device = |path: &std::path::Path| {
+            use std::os::unix::fs::MetadataExt;
+            fs::symlink_metadata(path).unwrap().dev()
+        };
+        let resolved = super::resolve_parent(&fixture.path().join("alias/item")).unwrap();
+        assert_eq!(resolved, fs::canonicalize(&real).unwrap().join("item"));
+        let top = super::mount_root(&resolved, device(&real)).unwrap();
+        assert!(resolved.starts_with(&top));
+        assert_eq!(device(&top), device(&real));
     }
 
     #[test]

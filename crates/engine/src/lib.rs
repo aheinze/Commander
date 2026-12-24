@@ -6,6 +6,7 @@ mod conflict;
 mod error;
 mod job;
 pub mod journal;
+mod names;
 mod operations;
 pub mod recovery;
 mod retry;
@@ -23,7 +24,9 @@ pub use job::{
     ConflictId, ConflictResponse, JobControl, JobEvent, JobId, JobKind, JobPhase, JobProgress,
     JobState, JobSummary, ProgressEmitter, SpaceIssue,
 };
-pub use operations::{delete_permanently, move_paths, move_sources, trash_sources};
+pub use operations::{
+    delete_permanently, move_paths, move_sources, trash_sources, trash_top_directory,
+};
 pub use runner::{JobHandle, OperationEngine};
 pub use scan::{PlanEntry, ScanOptions, ScanPlan, ScanProgress, scan_sources};
 pub use transfer::{

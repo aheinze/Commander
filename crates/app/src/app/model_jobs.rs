@@ -193,7 +193,10 @@ impl AppModel {
             self.pane_mut(self.active_pane).error = Some(tr("Secure deletion requires a new review. Select the remaining files and choose Secure delete again.").into());
             return;
         }
-        let retry = operation.retry.clone();
+        if operation.nothing_left() {
+            return;
+        }
+        let retry = operation.open_retry();
         let records = operation.recovery.records.clone();
         let elevated = (access == Access::Administrator).then(|| {
             // Moved files keep their owner; copies belong to the new folder's.
@@ -468,6 +471,8 @@ impl AppModel {
                     errors: summary.outcome.errors,
                     trash_records: summary.outcome.trash_records,
                     transfers: summary.outcome.transfers,
+                    deleted: summary.outcome.deleted,
+                    incomplete_items: summary.outcome.incomplete_items,
                     backups: summary.outcome.backups,
                     remote_backups_discarded,
                     completed_items: summary.outcome.completed_items,
@@ -1096,6 +1101,8 @@ impl AppModel {
             errors,
             trash_records,
             transfers,
+            deleted,
+            incomplete_items,
         } = finished;
         self.active_operations = self.active_operations.saturating_sub(1);
         if let Some(operation) = self.operations.get_mut(&id) {
@@ -1119,9 +1126,10 @@ impl AppModel {
             }
             operation.waiting_for_conflict = false;
             operation.error = errors.first().map(|error| error.message.clone());
-            operation.recovery.trashed = trash_records
+            operation.recovery.removed = trash_records
                 .iter()
                 .map(|record| record.original.clone())
+                .chain(deleted)
                 .collect();
             operation.recovery.denied = state == JobState::Failed
                 && !operation.recovery.elevated
@@ -1154,6 +1162,23 @@ impl AppModel {
                 self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
                 self.clipboard_provider = Some(provider);
             }
+        }
+        // A copy still has its original to look at; a move has not.
+        if kind == JobKind::Move
+            && incomplete_items > 0
+            && transfers.iter().any(|record| record.source_removed)
+        {
+            let message = tr_n!(
+                count = incomplete_items,
+                "{count} moved item lost some attributes, such as tags or permissions. Its new place could not store them.",
+                "{count} moved items lost some attributes, such as tags or permissions. Their new place could not store them."
+            );
+            self.push_operation_log(
+                OperationLogTopic::Files,
+                OperationLogStatus::Info,
+                message.clone(),
+            );
+            notifications::info(&message);
         }
         let history = self.pending_history.remove(&id);
         if state == JobState::Done && errors.is_empty() {

@@ -1,12 +1,14 @@
 use dualpane_core::tr;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::{self, Read, Write};
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Component, Path, PathBuf};
 
 use dualpane_core::{CancelToken, EntryKind, SizeHint, VPath};
 use dualpane_vfs::Vfs;
 use flate2::Compression;
-use flate2::read::GzDecoder;
+use flate2::read::MultiGzDecoder;
 use flate2::write::GzEncoder;
 use sevenz_rust2::{
     ArchiveEntry as SevenZEntry, ArchiveReader as SevenZReader, ArchiveWriter as SevenZWriter,
@@ -16,11 +18,17 @@ use tar::{Archive as TarArchive, Builder as TarBuilder, Header as TarHeader};
 type FileOptions<'a> = zip::write::FileOptions<'a, ()>;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+mod attributes;
 pub mod edit;
+mod pack;
 mod password;
 mod progress;
+mod unpack;
+use attributes::Attributes;
+use pack::{SevenZPacker, TarPacker, ZipPacker};
 pub use password::Password;
 pub use progress::{ArchiveProgress, ArchiveTask};
+use unpack::{PaxSparse, Unpacker};
 
 const BUFFER_SIZE: usize = 128 * 1_024;
 
@@ -71,7 +79,16 @@ pub fn create_archive(
     // The temporary output lives beside the final archive. Never let recursive
     // traversal include that growing output, including through a directory alias.
     let resolved_parent = vfs.canonicalize(&parent).unwrap_or_else(|_| parent.clone());
+    let mut names = HashSet::new();
     for source in sources {
+        if let Some(name) = source.file_name()
+            && !names.insert(name)
+        {
+            return Err(tr!(
+                "Several selected items are named “{name}”. An archive can hold only one of them.",
+                name = name.to_string_lossy()
+            ));
+        }
         task.check()
             .map_err(|_| tr("Archive operation cancelled").to_owned())?;
         let metadata = vfs.stat(source, false).map_err(|error| error.to_string())?;
@@ -157,13 +174,7 @@ fn create_sevenz(
 ) -> Result<usize, String> {
     let mut archive = SevenZWriter::new(writer).map_err(|error| error.to_string())?;
     password::configure_sevenz(&mut archive, task.password.as_ref());
-    let mut count = 0_usize;
-    for source in sources {
-        let Some(name) = source.file_name() else {
-            return Err(tr!("Cannot archive filesystem root {source}", source));
-        };
-        count += add_sevenz_path(vfs, &mut archive, source, PathBuf::from(name), task)?;
-    }
+    let count = pack::add_all(vfs, &mut SevenZPacker(&mut archive), sources, task)?;
     task.finishing()?;
     archive
         .finish()
@@ -171,56 +182,6 @@ fn create_sevenz(
         .flush()
         .map_err(|error| error.to_string())?;
     Ok(count)
-}
-
-fn add_sevenz_path(
-    vfs: &dyn Vfs,
-    archive: &mut SevenZWriter<Box<dyn dualpane_vfs::WriteSeek>>,
-    source: &VPath,
-    archive_path: PathBuf,
-    task: &mut ArchiveTask<'_>,
-) -> Result<usize, String> {
-    task.check()
-        .map_err(|_| tr("Archive cancelled").to_owned())?;
-    let metadata = vfs.stat(source, false).map_err(|error| error.to_string())?;
-    task.begin(source);
-    let name = archive_name(&archive_path)?;
-    if metadata.kind == EntryKind::Directory {
-        archive
-            .push_archive_entry(SevenZEntry::new_directory(&name), None::<io::Empty>)
-            .map_err(|error| error.to_string())?;
-        task.item_done();
-        let entries = vfs
-            .read_dir(source, &task.cancel)
-            .map_err(|error| error.to_string())?;
-        let mut count = 1_usize;
-        for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
-            count += add_sevenz_path(
-                vfs,
-                archive,
-                &source.join_name(entry.name()),
-                archive_path.join(entry.name()),
-                task,
-            )?;
-        }
-        return Ok(count);
-    }
-    if metadata.kind != EntryKind::File {
-        return Ok(0);
-    }
-    let reader = vfs.open_read(source).map_err(|error| error.to_string())?;
-    archive
-        .push_archive_entry(
-            SevenZEntry::new_file(&name),
-            Some(ProgressReader {
-                inner: reader,
-                task,
-            }),
-        )
-        .map_err(|error| error.to_string())?;
-    task.item_done();
-    Ok(1)
 }
 
 fn create_zip(
@@ -231,21 +192,11 @@ fn create_zip(
 ) -> Result<usize, String> {
     let mut archive = ZipWriter::new(writer);
     let password = task.password.clone();
-    let options = password::zip_options(password.as_ref());
-    let mut count = 0_usize;
-    for source in sources {
-        let Some(name) = source.file_name() else {
-            return Err(tr!("Cannot archive filesystem root {source}", source));
-        };
-        count += add_zip_path(
-            vfs,
-            &mut archive,
-            source,
-            PathBuf::from(name),
-            options,
-            task,
-        )?;
-    }
+    let mut packer = ZipPacker {
+        archive: &mut archive,
+        options: password::zip_options(password.as_ref()),
+    };
+    let count = pack::add_all(vfs, &mut packer, sources, task)?;
     task.finishing()?;
     archive
         .finish()
@@ -255,138 +206,19 @@ fn create_zip(
     Ok(count)
 }
 
-fn add_zip_path<W: Write + io::Seek>(
-    vfs: &dyn Vfs,
-    archive: &mut ZipWriter<W>,
-    source: &VPath,
-    archive_path: PathBuf,
-    options: FileOptions<'_>,
-    task: &mut ArchiveTask<'_>,
-) -> Result<usize, String> {
-    task.check()
-        .map_err(|_| tr("Archive cancelled").to_owned())?;
-    let metadata = vfs.stat(source, false).map_err(|error| error.to_string())?;
-    task.begin(source);
-    let name = archive_name(&archive_path)?;
-    if metadata.kind == EntryKind::Directory {
-        archive
-            .add_directory(format!("{name}/"), options)
-            .map_err(|error| error.to_string())?;
-        task.item_done();
-        let entries = vfs
-            .read_dir(source, &task.cancel)
-            .map_err(|error| error.to_string())?;
-        let mut count = 1_usize;
-        for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
-            count += add_zip_path(
-                vfs,
-                archive,
-                &source.join_name(entry.name()),
-                archive_path.join(entry.name()),
-                options,
-                task,
-            )?;
-        }
-        return Ok(count);
-    }
-    if metadata.kind != EntryKind::File {
-        return Ok(0);
-    }
-    archive
-        .start_file(name, options)
-        .map_err(|error| error.to_string())?;
-    copy_reader(
-        vfs.open_read(source).map_err(|error| error.to_string())?,
-        archive,
-        task,
-    )?;
-    task.item_done();
-    Ok(1)
-}
-
 fn create_tar<W: Write>(
     vfs: &dyn Vfs,
     sources: &[VPath],
     mut archive: TarBuilder<W>,
     task: &mut ArchiveTask<'_>,
 ) -> Result<(usize, W), String> {
-    let mut count = 0_usize;
-    for source in sources {
-        let Some(name) = source.file_name() else {
-            return Err(tr!("Cannot archive filesystem root {source}", source));
-        };
-        count += add_tar_path(vfs, &mut archive, source, PathBuf::from(name), task)?;
-    }
+    let count = pack::add_all(vfs, &mut TarPacker::new(&mut archive), sources, task)?;
     task.finishing()?;
     archive.finish().map_err(|error| error.to_string())?;
     Ok((
         count,
         archive.into_inner().map_err(|error| error.to_string())?,
     ))
-}
-
-fn add_tar_path<W: Write>(
-    vfs: &dyn Vfs,
-    archive: &mut TarBuilder<W>,
-    source: &VPath,
-    archive_path: PathBuf,
-    task: &mut ArchiveTask<'_>,
-) -> Result<usize, String> {
-    task.check()
-        .map_err(|_| tr("Archive cancelled").to_owned())?;
-    let metadata = vfs.stat(source, false).map_err(|error| error.to_string())?;
-    task.begin(source);
-    let mut header = TarHeader::new_gnu();
-    header.set_mode(metadata.mode.unwrap_or(0o644));
-    header.set_mtime(
-        metadata
-            .modified
-            .map_or(0, |value| value.seconds.max(0) as u64),
-    );
-    if metadata.kind == EntryKind::Directory {
-        header.set_entry_type(tar::EntryType::Directory);
-        header.set_size(0);
-        header.set_cksum();
-        archive
-            .append_data(&mut header, &archive_path, std::io::empty())
-            .map_err(|error| error.to_string())?;
-        task.item_done();
-        let entries = vfs
-            .read_dir(source, &task.cancel)
-            .map_err(|error| error.to_string())?;
-        let mut count = 1_usize;
-        for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
-            count += add_tar_path(
-                vfs,
-                archive,
-                &source.join_name(entry.name()),
-                archive_path.join(entry.name()),
-                task,
-            )?;
-        }
-        return Ok(count);
-    }
-    if metadata.kind != EntryKind::File {
-        return Ok(0);
-    }
-    header.set_entry_type(tar::EntryType::Regular);
-    header.set_size(metadata.size);
-    header.set_cksum();
-    let reader = vfs.open_read(source).map_err(|error| error.to_string())?;
-    archive
-        .append_data(
-            &mut header,
-            &archive_path,
-            ProgressReader {
-                inner: reader,
-                task,
-            },
-        )
-        .map_err(|error| error.to_string())?;
-    task.item_done();
-    Ok(1)
 }
 
 pub fn extract_archive(
@@ -407,10 +239,10 @@ pub fn extract_archive(
         extract_sevenz(vfs, source, destination, task)
     } else if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
         let reader = vfs.open_read(source).map_err(|error| error.to_string())?;
-        extract_tar(vfs, GzDecoder::new(reader), destination, task)
+        extract_tar(vfs, source, MultiGzDecoder::new(reader), destination, task)
     } else if name.ends_with(".tar") {
         let reader = vfs.open_read(source).map_err(|error| error.to_string())?;
-        extract_tar(vfs, reader, destination, task)
+        extract_tar(vfs, source, reader, destination, task)
     } else {
         Err(tr("Supported archive formats are ZIP, 7Z, TAR, and TAR.GZ").to_owned())
     }
@@ -425,43 +257,29 @@ fn extract_sevenz(
     let reader = vfs.open_read(source).map_err(|error| error.to_string())?;
     let mut archive = SevenZReader::new(reader, password::sevenz_password(task.password.as_ref()))
         .map_err(|error| error.to_string())?;
-    let mut count = 0_usize;
+    let mut unpacker = Unpacker::new(vfs, source, destination);
     archive
         .for_each_entries(|entry, reader| {
-            task.check().map_err(|_| {
-                sevenz_rust2::Error::from(io::Error::other(tr("Extraction cancelled")))
-            })?;
-            let relative = PathBuf::from(&entry.name);
-            if !safe_relative_path(&relative) {
-                return Err(sevenz_rust2::Error::from(io::Error::other(tr!(
-                    "Archive entry {name} has an unsafe path",
-                    name = entry.name
-                ))));
-            }
-            let target = VPath::new(destination.as_path().join(&relative));
-            task.begin(&target);
+            let failure = |error: String| sevenz_rust2::Error::from(io::Error::other(error));
+            task.check()
+                .map_err(|_| failure(tr("Extraction cancelled").into()))?;
+            let relative = plain_path(Path::new(&entry.name))
+                .ok_or_else(|| failure(unsafe_path(&entry.name)))?;
+            task.begin(&unpacker.path(&relative));
+            let attributes = Attributes::of_sevenz(entry);
             if entry.is_directory {
-                ensure_directory(vfs, &target)
-                    .map_err(|error| sevenz_rust2::Error::from(io::Error::other(error)))?;
+                unpacker.directory(&relative, attributes, task)
+            } else if attributes.is_link() {
+                let target = link_target(reader).map_err(failure)?;
+                unpacker.symlink(&relative, target, attributes, task)
             } else {
-                if let Some(parent) = target.parent() {
-                    ensure_directory(vfs, &parent)
-                        .map_err(|error| sevenz_rust2::Error::from(io::Error::other(error)))?;
-                }
-                let mut writer = vfs
-                    .create_write(&target, SizeHint::Exact(entry.size))
-                    .map_err(|error| {
-                        sevenz_rust2::Error::from(io::Error::other(error.to_string()))
-                    })?;
-                copy_reader(reader, &mut writer, task)
-                    .map_err(|error| sevenz_rust2::Error::from(io::Error::other(error)))?;
+                unpacker.file(&relative, entry.size, false, attributes, reader, task)
             }
-            task.item_done();
-            count = count.saturating_add(1);
+            .map_err(failure)?;
             Ok(true)
         })
         .map_err(|error| error.to_string())?;
-    Ok(count)
+    unpacker.finish(task)
 }
 
 fn extract_zip(
@@ -472,7 +290,7 @@ fn extract_zip(
 ) -> Result<usize, String> {
     let reader = vfs.open_read(source).map_err(|error| error.to_string())?;
     let mut archive = ZipArchive::new(reader).map_err(|error| error.to_string())?;
-    let mut count = 0_usize;
+    let mut unpacker = Unpacker::new(vfs, source, destination);
     for index in 0..archive.len() {
         task.check()
             .map_err(|_| tr("Extraction cancelled").to_owned())?;
@@ -482,72 +300,115 @@ fn extract_zip(
             archive.by_index(index)
         }
         .map_err(|error| error.to_string())?;
-        let Some(relative) = entry.enclosed_name() else {
-            return Err(tr!(
-                "Archive entry {name} has an unsafe path",
-                name = entry.name()
-            ));
-        };
-        let target = VPath::new(destination.as_path().join(relative));
-        task.begin(&target);
-        if entry.is_dir() {
-            ensure_directory(vfs, &target)?;
+        let (relative, folder) = zip_path(&entry).ok_or_else(|| unsafe_path(entry.name()))?;
+        task.begin(&unpacker.path(&relative));
+        let attributes = Attributes::of_zip(&entry);
+        if folder {
+            unpacker.directory(&relative, attributes, task)?;
+        } else if attributes.is_link() {
+            let target = link_target(&mut entry)?;
+            unpacker.symlink(&relative, target, attributes, task)?;
         } else {
-            if let Some(parent) = target.parent() {
-                ensure_directory(vfs, &parent)?;
-            }
-            let mut writer = vfs
-                .create_write(&target, SizeHint::Exact(entry.size()))
-                .map_err(|error| error.to_string())?;
-            copy_reader(&mut entry, &mut writer, task)?;
+            let size = entry.size();
+            unpacker.file(&relative, size, false, attributes, &mut entry, task)?;
         }
-        task.item_done();
-        count = count.saturating_add(1);
     }
-    Ok(count)
+    unpacker.finish(task)
 }
 
 fn extract_tar<R: Read>(
     vfs: &dyn Vfs,
+    source: &VPath,
     reader: R,
     destination: &VPath,
     task: &mut ArchiveTask<'_>,
 ) -> Result<usize, String> {
     let mut archive = TarArchive::new(reader);
-    let mut count = 0_usize;
-    let entries = archive.entries().map_err(|error| error.to_string())?;
-    for entry in entries {
+    let mut unpacker = Unpacker::new(vfs, source, destination);
+    for entry in archive.entries().map_err(|error| error.to_string())? {
         task.check()
             .map_err(|_| tr("Extraction cancelled").to_owned())?;
         let mut entry = entry.map_err(|error| error.to_string())?;
-        let relative = entry
-            .path()
+        let kind = entry.header().entry_type();
+        // Notes about the archive as a whole.
+        if kind.is_pax_global_extensions() || kind.as_byte() == b'V' {
+            continue;
+        }
+        let sparse = PaxSparse::of(&mut entry)?;
+        let path = match sparse.as_ref().and_then(|sparse| sparse.name.clone()) {
+            Some(name) => name,
+            None => entry
+                .path()
+                .map_err(|error| error.to_string())?
+                .into_owned(),
+        };
+        let relative = plain_path(&path).ok_or_else(|| unsafe_path(path.display()))?;
+        task.begin(&unpacker.path(&relative));
+        let attributes = Attributes::of_tar(entry.header());
+        let target = entry
+            .link_name()
             .map_err(|error| error.to_string())?
-            .into_owned();
-        if !safe_relative_path(&relative) {
-            return Err(tr!(
-                "Archive entry {path} has an unsafe path",
-                path = relative.display()
-            ));
+            .map(std::borrow::Cow::into_owned)
+            .unwrap_or_default();
+        // The oldest archives mark a folder only by the slash after its name.
+        if kind.is_dir() || kind.is_file() && path.as_os_str().as_bytes().ends_with(b"/") {
+            unpacker.directory(&relative, attributes, task)?;
+        } else if let Some(sparse) = sparse {
+            let size = sparse.size;
+            let contents = sparse.expand(entry)?;
+            unpacker.file(&relative, size, true, attributes, contents, task)?;
+        } else if kind.is_file() || kind.is_contiguous() || kind.is_gnu_sparse() {
+            let (size, sparse) = (entry.size(), kind.is_gnu_sparse());
+            unpacker.file(&relative, size, sparse, attributes, entry, task)?;
+        } else if kind.is_symlink() {
+            unpacker.symlink(&relative, target, attributes, task)?;
+        } else if kind.is_hard_link() {
+            unpacker.hard_link(&relative, &target, task)?;
+        } else {
+            task.skip(
+                &relative,
+                tr("Commander extracts only files, folders and links"),
+            );
         }
-        let target = VPath::new(destination.as_path().join(&relative));
-        task.begin(&target);
-        if entry.header().entry_type().is_dir() {
-            ensure_directory(vfs, &target)?;
-        } else if entry.header().entry_type().is_file() {
-            if let Some(parent) = target.parent() {
-                ensure_directory(vfs, &parent)?;
-            }
-            let size = entry.header().size().unwrap_or(0);
-            let mut writer = vfs
-                .create_write(&target, SizeHint::Exact(size))
-                .map_err(|error| error.to_string())?;
-            copy_reader(&mut entry, &mut writer, task)?;
-        }
-        task.item_done();
-        count = count.saturating_add(1);
     }
-    Ok(count)
+    match tar_remainder(archive, task) {
+        Ok(false) => {}
+        Ok(true) => task.skip(
+            source.as_path(),
+            tr("more data follows the end of this archive"),
+        ),
+        Err(error) => task.skip(source.as_path(), &error.to_string()),
+    }
+    unpacker.finish(task)
+}
+
+/// Whether anything but padding follows the end marker, such as another archive.
+fn tar_remainder<R: Read>(archive: TarArchive<R>, task: &ArchiveTask<'_>) -> io::Result<bool> {
+    let mut reader = archive.into_inner();
+    let mut buffer = vec![0_u8; BUFFER_SIZE];
+    loop {
+        task.check()
+            .map_err(|_| io::Error::other(tr("Archive operation cancelled")))?;
+        match reader.read(&mut buffer)? {
+            0 => return Ok(false),
+            count if buffer[..count].iter().any(|byte| *byte != 0) => return Ok(true),
+            _ => {}
+        }
+    }
+}
+
+/// ZIP and 7Z keep the target of a symbolic link as its contents.
+fn link_target(reader: impl Read) -> Result<PathBuf, String> {
+    let mut target = Vec::new();
+    reader
+        .take(4_096)
+        .read_to_end(&mut target)
+        .map_err(|error| error.to_string())?;
+    Ok(PathBuf::from(OsStr::from_bytes(&target)))
+}
+
+fn unsafe_path(name: impl std::fmt::Display) -> String {
+    tr!("Archive entry {name} has an unsafe path", name)
 }
 
 fn copy_reader(
@@ -592,18 +453,6 @@ impl<R: Read> Read for ProgressReader<'_, '_, R> {
     }
 }
 
-fn ensure_directory(vfs: &dyn Vfs, path: &VPath) -> Result<(), String> {
-    if vfs.stat(path, false).is_ok() {
-        return Ok(());
-    }
-    if let Some(parent) = path.parent()
-        && parent != *path
-    {
-        ensure_directory(vfs, &parent)?;
-    }
-    vfs.create_dir(path).map_err(|error| error.to_string())
-}
-
 fn safe_relative_path(path: &Path) -> bool {
     !path.is_absolute()
         && path
@@ -611,12 +460,39 @@ fn safe_relative_path(path: &Path) -> bool {
             .all(|component| matches!(component, Component::Normal(_) | Component::CurDir))
 }
 
-fn archive_name(path: &Path) -> Result<String, String> {
-    if !safe_relative_path(path) {
-        return Err(tr!("Unsafe archive path: {path}", path = path.display()));
-    }
-    Ok(path.to_string_lossy().replace('\\', "/"))
+/// The path without `.` steps, or nothing if it could lead outside.
+fn plain_path(path: &Path) -> Option<PathBuf> {
+    safe_relative_path(path).then(|| {
+        path.components()
+            .filter(|component| *component != Component::CurDir)
+            .collect()
+    })
 }
+
+/// Where a ZIP entry belongs and whether it is a folder. `\` and `C:` are parts of
+/// ordinary names, except in archives from Windows programs that used no `/` at all.
+fn zip_path<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> Option<(PathBuf, bool)> {
+    use zip::HasZipMetadata as _;
+    let name = entry.name();
+    if !name.contains('/') && entry.get_metadata().system == zip::System::Dos {
+        return Some((entry.enclosed_name()?, entry.is_dir()));
+    }
+    if name.contains('\0') {
+        return None;
+    }
+    let mut path = PathBuf::new();
+    for component in Path::new(name).components() {
+        match component {
+            Component::Normal(part) => path.push(part),
+            Component::ParentDir if !path.pop() => return None,
+            _ => {}
+        }
+    }
+    Some((path, name.ends_with('/')))
+}
+
+#[cfg(test)]
+mod content_tests;
 
 #[cfg(test)]
 mod tests {

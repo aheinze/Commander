@@ -1186,6 +1186,10 @@ impl PaneWidgets {
         let cursor_row = self
             .rendered_cursor
             .and_then(|(row, _)| self.model.live_row(row));
+        // Replacing the focused tile takes the focus away until the next layout.
+        let files_focused = scroll_view
+            .as_ref()
+            .is_some_and(|(view, _)| view.focus_child().is_some());
         let mut hold_scroll = false;
         let mut restoring = false;
         if self.rendered_scroll_restore != state.scroll_restore_epoch {
@@ -1734,7 +1738,7 @@ impl PaneWidgets {
             && cursor_row.is_some()
             && self.model.live_row(row) != cursor_row
             && let Some((view, adjustment)) = &scroll_view
-            && view.focus_child().is_some()
+            && files_focused
         {
             // The focused row was rebound. GTK focuses and shows a neighbour
             // instead, so return the focus without moving the view.
@@ -2257,11 +2261,7 @@ impl PaneWidgets {
                 }
                 let mut selection = state.selection.clone();
                 if !selection.is_empty() {
-                    let available = listing
-                        .rows()
-                        .map(|entry| SelectionKey::for_entry(listing.parent(), entry))
-                        .filter(|key| selection.contains(key))
-                        .collect();
+                    let available = view_position::selected_keys(&selection, &listing).collect();
                     selection.retain_available(&available);
                 }
                 // The open branch is a navigation hint, not a GTK selection.
@@ -2272,11 +2272,7 @@ impl PaneWidgets {
                 model.set_stable_selection(&selection);
                 if let Some(key) = focused
                     && let Some(view) = &widgets.view
-                    && let Some(row) = listing
-                        .rows()
-                        .position(|entry| SelectionKey::for_entry(listing.parent(), entry) == key)
-                        .map(|row| row as u32)
-                        .or(column.selected_row)
+                    && let Some(row) = listing.row_of(key.name()).or(column.selected_row)
                     && widgets.rows.focused_row() != Some(row)
                 {
                     view.scroll_to(row, gtk::ListScrollFlags::FOCUS, None);
@@ -3278,7 +3274,7 @@ pub(super) fn append_column(
             ColumnKind::Modified => metadata
                 .and_then(|metadata| metadata.modified)
                 .map_or_else(|| "—".to_owned(), |value| format_listed(value.seconds)),
-            ColumnKind::Kind => crate::features::list_tree::format_entry_kind(entry_kind, name_os),
+            ColumnKind::Kind => entry_kind.type_name(name_os),
             ColumnKind::Permissions => metadata.and_then(|metadata| metadata.mode).map_or_else(
                 || "—".to_owned(),
                 crate::features::list_tree::format_unix_mode,

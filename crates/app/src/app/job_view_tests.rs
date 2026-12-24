@@ -163,6 +163,46 @@ fn failed_and_cancelled_jobs_keep_progress_and_allow_retry() {
 }
 
 #[test]
+fn trash_and_delete_only_repeat_what_is_still_there() {
+    let (gone, open) = (VPath::from("/source/gone"), VPath::from("/source/open"));
+    let sources = vec![gone.clone(), open.clone()];
+    for (kind, retry) in [
+        (
+            JobKind::Trash,
+            OperationRetry::Trash {
+                pane: PaneId::Left,
+                sources: sources.clone(),
+            },
+        ),
+        (
+            JobKind::DeletePermanent,
+            OperationRetry::Delete {
+                pane: PaneId::Left,
+                sources: sources.clone(),
+            },
+        ),
+    ] {
+        let mut operation = operation(JobState::Failed);
+        operation.kind = OperationKind::Files(kind);
+        operation.retry = retry;
+        operation.recovery.denied = true;
+        operation.recovery.removed.insert(gone.clone());
+        let (OperationRetry::Trash { sources, .. } | OperationRetry::Delete { sources, .. }) =
+            operation.open_retry()
+        else {
+            panic!("the kind of job stays the same");
+        };
+        assert_eq!(sources, std::slice::from_ref(&open));
+        let view = JobPresentation::new(&operation);
+        assert!(view.can_retry && view.administrator.is_some());
+        // Nothing is left to do, neither again nor as administrator.
+        operation.recovery.removed.insert(open.clone());
+        let view = JobPresentation::new(&operation);
+        assert!(!view.can_retry && view.administrator.is_none());
+    }
+}
+
+#[test]
 fn active_jobs_take_precedence_over_completed_history_and_cancelling_jobs() {
     let old = JobId::next();
     let active = JobId::next();
@@ -778,4 +818,86 @@ fn archive_extraction_shows_the_archive_as_source_and_current_output_as_destinat
         JobPresentation::new(&job).destination.as_deref(),
         Some("/out")
     );
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_retry_deletes_what_is_left_and_moves_report_lost_attributes() {
+    use super::ux_tests::{launch, wait};
+    use relm4::ComponentController as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    let fixture = tempfile::tempdir().unwrap();
+    let (free, locked) = (fixture.path().join("free"), fixture.path().join("locked"));
+    std::fs::write(&free, "x").unwrap();
+    std::fs::create_dir(&locked).unwrap();
+    std::fs::write(locked.join("item"), "x").unwrap();
+    let lock = |mode| {
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let app = launch(fixture.path());
+    let mut first = operation(JobState::Failed);
+    first.kind = OperationKind::Files(JobKind::DeletePermanent);
+    first.retry = OperationRetry::Delete {
+        pane: PaneId::Left,
+        sources: vec![free.as_path().into(), locked.join("item").into()],
+    };
+    let mut previous = JobId::next();
+    app.state()
+        .get_mut()
+        .model
+        .operations
+        .insert(previous, first);
+    lock(0o500);
+    for expected in [JobState::Failed, JobState::Done] {
+        app.emit(AppMsg::RetryOperation(previous));
+        wait(|| {
+            let model = app.model();
+            let (id, last) = model.operations.iter().next_back().unwrap();
+            *id != previous && last.is_finished()
+        });
+        let model = app.model();
+        let (id, last) = model.operations.iter().next_back().unwrap();
+        assert_eq!(last.state, expected, "{:?}", last.error);
+        assert!(!free.exists());
+        previous = *id;
+        lock(0o700);
+    }
+    assert!(!locked.join("item").exists());
+
+    let lost = |kind| {
+        let metadata = LocalFs.stat(&locked.as_path().into(), false).unwrap();
+        app.emit(AppMsg::OperationFinished(FinishedOperation {
+            backups: Vec::new(),
+            remote_backups_discarded: false,
+            completed_items: 2,
+            id: JobId::next(),
+            source_pane: PaneId::Left,
+            kind,
+            state: JobState::Done,
+            errors: Vec::new(),
+            trash_records: Vec::new(),
+            transfers: vec![TransferRecord {
+                source: free.as_path().into(),
+                destination: locked.as_path().into(),
+                metadata,
+                created: true,
+                source_removed: kind == JobKind::Move,
+                fingerprint: None,
+                source_metadata: None,
+            }],
+            deleted: Vec::new(),
+            incomplete_items: 2,
+        }));
+        let context = glib::MainContext::default();
+        while context.pending() {
+            context.iteration(false);
+        }
+        notifications::test_messages()
+            .iter()
+            .any(|message| message.starts_with("2 moved items lost some attributes"))
+    };
+    assert!(!lost(JobKind::Copy));
+    assert!(lost(JobKind::Move));
+    app.widget().close();
+    wait(|| !app.widget().is_visible());
 }

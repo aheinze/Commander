@@ -12,10 +12,7 @@ impl PaneState {
                 let col = &self.miller_columns[index];
                 col.selected_row
                     .and_then(|row| col.listing.as_ref()?.row(row as usize))
-                    .is_some_and(|entry| {
-                        self.selection
-                            .contains(&SelectionKey::for_entry(&col.path, entry))
-                    })
+                    .is_some_and(|entry| self.selection.contains_entry(&col.path, entry))
             });
             return Some((path, kind, selected));
         }
@@ -45,11 +42,7 @@ impl AppModel {
                     .find_map(|listing| {
                         listing
                             .rows()
-                            .find(|entry| {
-                                state
-                                    .selection
-                                    .contains(&SelectionKey::for_entry(listing.parent(), entry))
-                            })
+                            .find(|entry| state.selection.contains_entry(listing.parent(), entry))
                             .map(|entry| (listing.parent().join_name(entry.name()), entry.kind()))
                     });
             }
@@ -67,10 +60,10 @@ impl AppModel {
             {
                 return Some((row.path, row.kind));
             }
-            if let Some(SelectionKey::Path(path)) = state.selection.anchor() {
-                return Some((path.clone(), EntryKind::Unknown));
-            }
-            return None;
+            return state
+                .selection
+                .anchor()
+                .map(|key| (key.path(), EntryKind::Unknown));
         }
         state
             .display_row_info(state.cursor_row)
@@ -263,18 +256,19 @@ impl AppModel {
     }
 
     pub(super) fn start_git_info(&mut self, path: VPath, sender: &ComponentSender<Self>) {
-        if !self.workflow.inspector_git {
-            self.inspector_git.reset();
+        self.inspector_git.reset();
+        if !self.workflow.inspector_git || self.is_archive_browse_path(&path) {
             return;
         }
-        self.inspector_git.reset();
         self.inspector_git.loading = true;
+        let cancel = CancelToken::new();
+        self.inspector_git.cancel = Some(cancel.clone());
         let generation = self.inspector_git.generation;
         let input = sender.input_sender().clone();
         match thread::Builder::new()
             .name("dualpane-git-inspector".to_owned())
             .spawn(move || {
-                let info = git_info_for_path(&path);
+                let info = git_info_for_path(&path, &cancel);
                 let _ = input.send(AppMsg::GitInfoReady { generation, info });
             }) {
             Ok(worker) => self.aux_workers.push(worker),

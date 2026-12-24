@@ -1,5 +1,6 @@
 use super::*;
 use relm4::{Component, ComponentController};
+use std::os::unix::ffi::OsStrExt as _;
 
 #[test]
 fn startup_preferences_preserve_explicit_paths_and_view_mode() {
@@ -18,6 +19,9 @@ fn startup_preferences_preserve_explicit_paths_and_view_mode() {
         vec!["/explicit"]
     );
     assert_eq!(startup_pane(&saved, true, None).tabs, saved.tabs);
+    let folder: VPath = std::path::Path::new(std::ffi::OsStr::from_bytes(b"/data/caf\xe9")).into();
+    let opened = PaneState::from_session(&startup_pane(&saved, false, Some(&folder)), home_path());
+    assert_eq!(opened.active().path, folder);
     let old = toml_edit::ser::to_string(&SessionState::default()).unwrap();
     let mut value: toml_edit::DocumentMut = old.parse().unwrap();
     value.remove("workflow");

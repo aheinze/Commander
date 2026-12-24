@@ -124,7 +124,9 @@ pub fn apply(
                 return Err(tr!("An archive entry named “{path}” already exists.", path));
             }
             if *directory {
-                plan.changes.directories.insert(path.clone());
+                plan.changes
+                    .directories
+                    .insert(path.clone(), attributes::new_folder());
             } else {
                 let file = staging.path().join("empty-file");
                 File::create(&file).map_err(|e| e.to_string())?;
@@ -136,6 +138,14 @@ pub fn apply(
         return Ok(None);
     }
     save_with_task(snapshot, &plan.changes, task).map(Some)
+}
+
+/// Archives store dates less precisely than drives, so a file is not newer than
+/// its own copy because of the fraction that got lost.
+fn newer(source: &Metadata, previous: &Metadata) -> bool {
+    source.modified > previous.modified
+        && !(source.size == previous.size
+            && crate::features::compare::same_time(source.modified, previous.modified))
 }
 
 struct Plan<'a> {
@@ -180,7 +190,17 @@ impl Plan<'_> {
                 self.root.join(&name)
             };
             let existing = VPath::from(existing);
-            let previous = LocalFs.stat(&existing, false).map_err(|e| e.to_string())?;
+            let previous = match LocalFs.stat(&existing, false) {
+                Ok(previous) => previous,
+                // Entries that could not be extracted, such as links to the outside.
+                Err(error) if error.io_kind() == Some(io::ErrorKind::NotFound) => {
+                    return Err(tr!(
+                        "The archive already has an entry named “{name}”, which Commander cannot open. Copy the file under another name.",
+                        name
+                    ));
+                }
+                Err(error) => return Err(error.to_string()),
+            };
             match conflict(Conflict {
                 source: source.clone(),
                 destination: existing,
@@ -188,7 +208,7 @@ impl Plan<'_> {
                 destination_metadata: previous.clone(),
             })? {
                 ConflictPolicy::Skip => return Ok(()),
-                ConflictPolicy::OverwriteIfNewer if metadata.modified <= previous.modified => {
+                ConflictPolicy::OverwriteIfNewer if !newer(&metadata, &previous) => {
                     return Ok(());
                 }
                 ConflictPolicy::Rename => {
@@ -217,7 +237,7 @@ impl Plan<'_> {
                         |path: &String| path == &name || path.starts_with(&format!("{name}/"));
                     self.entries.retain(|path, _| !inside(path));
                     self.changes.added.retain(|path, _| !inside(path));
-                    self.changes.directories.retain(|path| !inside(path));
+                    self.changes.directories.retain(|path, _| !inside(path));
                     self.changes.removed.insert(name.clone());
                     let staged = self.staging.join(&name);
                     if staged.is_dir() {
@@ -233,7 +253,7 @@ impl Plan<'_> {
         if directory {
             fs::create_dir_all(&staged).map_err(|e| e.to_string())?;
             if self.entries.insert(name.clone(), true).is_none() {
-                self.changes.directories.insert(name.clone());
+                self.changes.directories.insert(name.clone(), metadata);
             }
             let entries = LocalFs
                 .read_dir(source, &task.cancel)
@@ -281,6 +301,9 @@ impl Plan<'_> {
                         .permissions(),
                 )
                 .map_err(|e| e.to_string())?;
+            if let Ok(modified) = fs::metadata(source.as_path()).and_then(|meta| meta.modified()) {
+                output.set_modified(modified).map_err(|e| e.to_string())?;
+            }
             self.changes.added.insert(name.clone(), staged);
             self.entries.insert(name, false);
             task.item_done();

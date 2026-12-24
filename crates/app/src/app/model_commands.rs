@@ -2,6 +2,15 @@
 
 use super::*;
 
+/// Measures the folders shown in one pane.
+pub(super) struct FolderSizeRun {
+    id: u64,
+    folder: VPath,
+    control: JobControl,
+    /// Rows changed since it started.
+    again: bool,
+}
+
 impl AppModel {
     pub(super) fn unlock_pdf_preview(
         &mut self,
@@ -125,6 +134,15 @@ impl AppModel {
         let Some(listing) = self.pane(pane).active().listing.clone() else {
             return;
         };
+        let run = &mut self.folder_size_runs[pane.index()];
+        if let Some(running) = run {
+            if &running.folder == listing.parent() {
+                running.again = true;
+                return;
+            }
+            running.control.cancel();
+            *run = None;
+        }
         if crate::gvfs_fs::under_gvfs(listing.parent()) {
             return;
         }
@@ -133,15 +151,19 @@ impl AppModel {
             .filter(|entry| entry.kind() == EntryKind::Directory)
             .map(|entry| listing.parent().join_name(entry.name()))
             .filter(|path| !self.folder_sizes.contains_key(path))
-            .take(64)
             .collect();
         if dirs.is_empty() {
             return;
         }
-        let control = self
-            .folder_sizes_cancel
-            .get_or_insert_with(dualpane_engine::JobControl::default)
-            .clone();
+        let control = JobControl::default();
+        self.folder_size_run = self.folder_size_run.wrapping_add(1);
+        let id = self.folder_size_run;
+        self.folder_size_runs[pane.index()] = Some(FolderSizeRun {
+            id,
+            folder: listing.parent().clone(),
+            control: control.clone(),
+            again: false,
+        });
         let vfs = Arc::clone(&self.vfs);
         let input = sender.input_sender().clone();
         if let Ok(worker) = thread::Builder::new()
@@ -164,9 +186,30 @@ impl AppModel {
                         });
                     }
                 }
+                let _ = input.send(AppMsg::InlineFolderSizesDone(pane, id));
             })
         {
             self.aux_workers.push(worker);
+        } else {
+            self.folder_size_runs[pane.index()] = None;
+        }
+    }
+
+    pub(super) fn on_inline_folder_sizes_done(
+        &mut self,
+        pane: PaneId,
+        id: u64,
+        sender: &ComponentSender<Self>,
+    ) {
+        let run = self.folder_size_runs[pane.index()].take_if(|run| run.id == id);
+        if run.is_some_and(|run| run.again) {
+            self.schedule_inline_folder_sizes(pane, sender);
+        }
+    }
+
+    pub(super) fn cancel_inline_folder_sizes(&mut self) {
+        for run in self.folder_size_runs.iter_mut().filter_map(Option::take) {
+            run.control.cancel();
         }
     }
 
@@ -383,15 +426,16 @@ impl AppModel {
             .archive_mounts
             .display(self.pane(self.active_pane.other()).current_directory());
         match std::env::current_exe().and_then(|exe| {
-            std::process::Command::new(exe)
-                .arg("--new-window")
-                .arg("--left")
-                .arg(current.as_path())
-                .arg("--right")
-                .arg(other.as_path())
-                .spawn()
+            util::launch_detached(
+                Command::new(exe)
+                    .arg("--new-window")
+                    .arg("--left")
+                    .arg(current.as_path())
+                    .arg("--right")
+                    .arg(other.as_path()),
+            )
         }) {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(error) => {
                 self.pane_mut(self.active_pane).error =
                     Some(tr!("Could not open a new window: {error}", error));
@@ -952,6 +996,10 @@ impl AppModel {
                     } else {
                         self.pane(pane).current_directory().clone()
                     };
+                    if self.is_archive_browse_path(&destination) {
+                        self.pane_mut(pane).error = Some(action_policy::not_in_archives().into());
+                        return;
+                    }
                     let dest_pane = if self.dual_pane { pane.other() } else { pane };
                     dialogs::show_create_link_dialog(
                         dest_pane,
@@ -968,10 +1016,7 @@ impl AppModel {
             CommandId::EditSymlinkTarget => {
                 let pane = self.active_pane;
                 if let Some((link, EntryKind::Symlink)) = self.focused_item(pane) {
-                    let current = self
-                        .vfs
-                        .read_link(&link)
-                        .map_or_else(|_| String::new(), |p| p.to_string_lossy().into_owned());
+                    let current = self.vfs.read_link(&link).unwrap_or_default();
                     dialogs::show_edit_symlink_dialog(pane, link, current, sender);
                 } else {
                     self.pane_mut(pane).error =
@@ -1053,7 +1098,7 @@ impl AppModel {
                                     dualpane_core::SizeHint::Exact(content.len() as u64),
                                 )
                                 .map_err(|e| tr!("Could not create manifest: {e}", e))?;
-                            std::io::Write::write_all(&mut writer, content.as_bytes())
+                            std::io::Write::write_all(&mut writer, &content)
                                 .map_err(|e| tr!("Could not write manifest: {e}", e))?;
                             Ok(tr_n!(
                                 count,

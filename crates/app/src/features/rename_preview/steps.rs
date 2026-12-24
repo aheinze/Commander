@@ -317,16 +317,23 @@ fn parse(mut text: &str) -> Result<Vec<Part<'_>>, String> {
 }
 
 fn title_case(source: &str) -> String {
-    source
-        .split_inclusive(|character: char| !character.is_alphanumeric())
-        .map(|word| {
-            let mut characters = word.chars();
-            characters.next().map_or_else(String::new, |first| {
-                first
-                    .to_uppercase()
-                    .chain(characters.flat_map(char::to_lowercase))
-                    .collect()
-            })
-        })
-        .collect()
+    let mut title = String::with_capacity(source.len());
+    let mut inside = false;
+    for (index, character) in source.char_indices() {
+        if !character.is_alphanumeric() {
+            // "don't" and "we'll" are one word, "o'brien" has two capitals.
+            let ending = source[index + character.len_utf8()..]
+                .chars()
+                .take_while(|next| next.is_alphanumeric())
+                .count();
+            inside = inside && matches!(character, '\'' | '’') && (1..=2).contains(&ending);
+            title.push(character);
+        } else if inside {
+            title.extend(character.to_lowercase());
+        } else {
+            title.extend(character.to_uppercase());
+            inside = true;
+        }
+    }
+    title
 }

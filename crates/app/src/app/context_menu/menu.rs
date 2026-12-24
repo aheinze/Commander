@@ -1070,6 +1070,8 @@ mod archive_tests {
                         | CommandId::Move
                         | CommandId::SecureDelete
                         | CommandId::EditFile
+                        | CommandId::QuickEdit
+                        | CommandId::NewFromTemplate
                         | CommandId::DeletePermanent
                         | CommandId::OpenWith
                 )));

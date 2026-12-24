@@ -7,18 +7,99 @@ use std::sync::mpsc;
 use std::time::Duration;
 
 use super::*;
-use crate::features::s3::{self, S3Config, S3Entry};
+use crate::features::s3::{self, OnExisting, S3Config, S3Entry, S3Listing};
 
 enum S3Reply {
     Listed {
+        config: S3Config,
         prefix: String,
-        result: Result<Vec<S3Entry>, String>,
+        /// Shows the outcome of an action, whose error has to stay visible.
+        after_action: bool,
+        result: Result<S3Listing, String>,
+    },
+    /// Names that are taken in `folder`. The worker waits for the answer.
+    Exists {
+        names: Vec<String>,
+        folder: String,
+        answer: mpsc::Sender<Option<OnExisting>>,
     },
     Action {
-        message: Result<String, String>,
+        /// `None` if the user decided against it.
+        message: Result<Option<String>, String>,
         refresh_s3: bool,
         refresh_pane: bool,
     },
+}
+
+/// Asks from a worker what to do with names that are taken already. `None`
+/// if the user changed their mind or closed the dialog.
+fn ask(
+    replies: &mpsc::Sender<S3Reply>,
+    names: &[String],
+    folder: &str,
+    cancel: &CancelToken,
+) -> Option<OnExisting> {
+    let (answer, answers) = mpsc::channel();
+    replies
+        .send(S3Reply::Exists {
+            names: names.to_vec(),
+            folder: folder.to_owned(),
+            answer,
+        })
+        .ok()?;
+    loop {
+        match answers.recv_timeout(Duration::from_millis(200)) {
+            Ok(choice) => return choice,
+            Err(mpsc::RecvTimeoutError::Timeout) if !cancel.is_cancelled() => {}
+            Err(_) => return None,
+        }
+    }
+}
+
+fn existing_sheet(
+    names: &[String],
+    folder: &str,
+    answer: mpsc::Sender<Option<OnExisting>>,
+) -> AlertSheet {
+    let (heading, body) = match names {
+        [name] => (
+            tr!("“{name}” already exists", name),
+            tr!(
+                "{folder} already has an item with this name. Choose which one to keep.",
+                folder
+            ),
+        ),
+        _ => (
+            tr_n!(
+                count = names.len(),
+                "{count} file already exists",
+                "{count} files already exist"
+            ),
+            tr!(
+                "{folder} already has items with these names. Choose which ones to keep.",
+                folder
+            ),
+        ),
+    };
+    let sheet = AlertSheet::new(Some(&heading), Some(&body));
+    if names.len() > 1 {
+        sheet.set_extra_child(Some(&dialogs::build_item_list_card(names, 5)));
+    }
+    sheet.add_response("cancel", tr("Cancel"));
+    sheet.add_response("replace", tr("Replace"));
+    sheet.add_response("keep", tr("Keep Both"));
+    sheet.set_close_response("cancel");
+    sheet.set_default_response(Some("keep"));
+    sheet.set_response_appearance("replace", adw::ResponseAppearance::Destructive);
+    sheet.set_response_appearance("keep", adw::ResponseAppearance::Suggested);
+    sheet.connect_response(None, move |_, response| {
+        let _ = answer.send(match response {
+            "replace" => Some(OnExisting::Replace),
+            "keep" => Some(OnExisting::KeepBoth),
+            _ => None,
+        });
+    });
+    sheet
 }
 
 /// Opens the native S3 / S3-compatible object browser dialog.
@@ -249,7 +330,9 @@ pub(super) fn show(
     let current_prefix = Rc::new(RefCell::new(String::new()));
     let entries_state: Rc<RefCell<Vec<S3Entry>>> = Rc::new(RefCell::new(Vec::new()));
     let active_cancel: Rc<RefCell<Option<CancelToken>>> = Rc::new(RefCell::new(None));
-    let connected = Rc::new(Cell::new(false));
+    // The connection behind the listing. Actions belong to what is shown, not
+    // to what was typed since.
+    let shown_config: Rc<RefCell<Option<S3Config>>> = Rc::new(RefCell::new(None));
     let busy = Rc::new(Cell::new(false));
     let (tx, rx) = mpsc::channel::<S3Reply>();
 
@@ -286,20 +369,21 @@ pub(super) fn show(
     let has_uploadable = !uploadable_files.is_empty();
     let sync_sensitivity = Rc::new({
         let busy = Rc::clone(&busy);
-        let connected = Rc::clone(&connected);
+        let shown_config = Rc::clone(&shown_config);
         let current_prefix = Rc::clone(&current_prefix);
         let entries_state = Rc::clone(&entries_state);
         let list_box = list_box.clone();
         let connect_btn = connect_btn.clone();
         let up_btn = up_btn.clone();
         let refresh_btn = refresh_btn.clone();
+        let breadcrumbs = breadcrumbs.clone();
         let upload_btn = upload_btn.clone();
         let download_btn = download_btn.clone();
         let delete_btn = delete_btn.clone();
         let spinner = spinner.clone();
         move || {
             let is_busy = busy.get();
-            let is_connected = connected.get();
+            let is_connected = shown_config.borrow().is_some();
             spinner.set_visible(is_busy);
             if is_busy {
                 spinner.start();
@@ -308,6 +392,7 @@ pub(super) fn show(
             }
             connect_btn.set_sensitive(!is_busy);
             refresh_btn.set_sensitive(!is_busy && is_connected);
+            breadcrumbs.set_sensitive(!is_busy);
             up_btn.set_sensitive(!is_busy && is_connected && !current_prefix.borrow().is_empty());
             upload_btn.set_sensitive(!is_busy && is_connected && has_uploadable);
             let is_object = list_box
@@ -320,25 +405,25 @@ pub(super) fn show(
         }
     });
 
-    let trigger_list: Rc<dyn Fn(String)> = Rc::new({
+    let trigger_list: Rc<dyn Fn(S3Config, String, bool)> = Rc::new({
         let tx = tx.clone();
-        let read_config = read_config.clone();
         let active_cancel = Rc::clone(&active_cancel);
         let busy = Rc::clone(&busy);
         let sync_sensitivity = Rc::clone(&sync_sensitivity);
         let count_label = count_label.clone();
         let error_banner = error_banner.clone();
         let error_label = error_label.clone();
-        move |prefix: String| {
-            let cfg = read_config();
+        move |cfg, prefix, after_action| {
+            if busy.get() {
+                return;
+            }
             if cfg.bucket.trim().is_empty() {
                 error_label.set_label(tr("Enter a bucket name before browsing."));
                 error_banner.set_visible(true);
                 return;
             }
-            error_banner.set_visible(false);
-            if let Some(prev) = active_cancel.borrow_mut().take() {
-                prev.cancel();
+            if !after_action {
+                error_banner.set_visible(false);
             }
             let cancel = CancelToken::new();
             *active_cancel.borrow_mut() = Some(cancel.clone());
@@ -350,27 +435,54 @@ pub(super) fn show(
                 .name("commander-s3-list".to_owned())
                 .spawn(move || {
                     let result = s3::list_objects(&cfg, &prefix, &cancel);
-                    let _ = tx.send(S3Reply::Listed { prefix, result });
+                    let _ = tx.send(S3Reply::Listed {
+                        config: cfg,
+                        prefix,
+                        after_action,
+                        result,
+                    });
                 });
+        }
+    });
+    // Opens another folder of the bucket that is shown.
+    let open_prefix: Rc<dyn Fn(String)> = Rc::new({
+        let trigger = Rc::clone(&trigger_list);
+        let shown_config = Rc::clone(&shown_config);
+        move |prefix| {
+            let config = shown_config.borrow().clone();
+            if let Some(config) = config {
+                trigger(config, prefix, false);
+            }
         }
     });
 
     {
         let trigger = Rc::clone(&trigger_list);
         let prefix = Rc::clone(&current_prefix);
+        let shown_config = Rc::clone(&shown_config);
         connect_btn.connect_clicked(move |_| {
-            trigger(prefix.borrow().clone());
+            let config = read_config();
+            // Another bucket has other folders, so it opens at its top.
+            let same_bucket = shown_config.borrow().as_ref().is_some_and(|shown| {
+                shown.endpoint == config.endpoint && shown.bucket == config.bucket
+            });
+            let prefix = if same_bucket {
+                prefix.borrow().clone()
+            } else {
+                String::new()
+            };
+            trigger(config, prefix, false);
         });
     }
     {
-        let trigger = Rc::clone(&trigger_list);
+        let trigger = Rc::clone(&open_prefix);
         let prefix = Rc::clone(&current_prefix);
         refresh_btn.connect_clicked(move |_| {
             trigger(prefix.borrow().clone());
         });
     }
     {
-        let trigger = Rc::clone(&trigger_list);
+        let trigger = Rc::clone(&open_prefix);
         let prefix = Rc::clone(&current_prefix);
         up_btn.connect_clicked(move |_| {
             let cur = prefix.borrow().clone();
@@ -390,7 +502,7 @@ pub(super) fn show(
     }
     {
         let entries_state = Rc::clone(&entries_state);
-        let trigger = Rc::clone(&trigger_list);
+        let trigger = Rc::clone(&open_prefix);
         let busy = Rc::clone(&busy);
         list_box.connect_row_activated(move |_, row| {
             if busy.get() {
@@ -409,7 +521,7 @@ pub(super) fn show(
     {
         let list_box = list_box.clone();
         let entries_state = Rc::clone(&entries_state);
-        let read_config = read_config.clone();
+        let shown_config = Rc::clone(&shown_config);
         let tx = tx.clone();
         let count_label = count_label.clone();
         let error_banner = error_banner.clone();
@@ -433,7 +545,10 @@ pub(super) fn show(
             if entry.is_folder {
                 return;
             }
-            let cfg = read_config();
+            let Some(cfg) = shown_config.borrow().clone() else {
+                return;
+            };
+            let folder = dialogs::quoted_name(&active_dir);
             let destination = active_dir.join_name(OsStr::new(&entry.name));
             error_banner.set_visible(false);
             let cancel = CancelToken::new();
@@ -446,12 +561,18 @@ pub(super) fn show(
                 .name("commander-s3-download".to_owned())
                 .spawn(move || {
                     let message =
-                        s3::download_object(&cfg, &entry.key, &destination, &cancel).map(|bytes| {
-                            tr!(
+                        s3::download_file(&cfg, &entry.key, &destination, &cancel, |names| {
+                            ask(&tx, names, &folder, &cancel)
+                        })
+                        .map(|downloaded| {
+                            let (path, bytes) = downloaded?;
+                            Some(tr!(
                                 "Downloaded {name} ({size})",
-                                name = entry.name,
+                                name = path
+                                    .file_name()
+                                    .map_or_else(|| entry.name.clone(), display_name),
                                 size = format_size(bytes, EntryKind::File)
-                            )
+                            ))
                         });
                     let _ = tx.send(S3Reply::Action {
                         message,
@@ -462,7 +583,7 @@ pub(super) fn show(
         });
     }
     {
-        let read_config = read_config.clone();
+        let shown_config = Rc::clone(&shown_config);
         let tx = tx.clone();
         let count_label = count_label.clone();
         let error_banner = error_banner.clone();
@@ -474,7 +595,9 @@ pub(super) fn show(
             if busy.get() || uploadable_files.is_empty() {
                 return;
             }
-            let cfg = read_config();
+            let Some(cfg) = shown_config.borrow().clone() else {
+                return;
+            };
             let prefix_now = prefix.borrow().clone();
             let files = uploadable_files.clone();
             error_banner.set_visible(false);
@@ -491,29 +614,17 @@ pub(super) fn show(
             let _ = thread::Builder::new()
                 .name("commander-s3-upload".to_owned())
                 .spawn(move || {
-                    let mut uploaded = 0_usize;
-                    let mut failure = None;
-                    for file in &files {
-                        let name = file
-                            .file_name()
-                            .map_or_else(|| "file".to_owned(), display_name);
-                        let key = format!("{prefix_now}{name}");
-                        match s3::upload_object(&cfg, file.as_path(), &key, &cancel) {
-                            Ok(_) => uploaded += 1,
-                            Err(error) => {
-                                failure = Some(error);
-                                break;
-                            }
-                        }
-                    }
-                    let message = match failure {
-                        Some(error) => Err(error),
-                        None => Ok(tr_n!(
-                            count = uploaded,
+                    let folder = format!("s3://{}/{prefix_now}", cfg.bucket.trim());
+                    let message = s3::upload_files(&cfg, &files, &prefix_now, &cancel, |names| {
+                        ask(&tx, names, &folder, &cancel)
+                    })
+                    .map(|uploaded| {
+                        Some(tr_n!(
+                            count = uploaded?,
                             "Uploaded {count} file to S3",
                             "Uploaded {count} files to S3"
-                        )),
-                    };
+                        ))
+                    });
                     let _ = tx.send(S3Reply::Action {
                         message,
                         refresh_s3: true,
@@ -525,7 +636,7 @@ pub(super) fn show(
     {
         let list_box = list_box.clone();
         let entries_state = Rc::clone(&entries_state);
-        let read_config = read_config;
+        let shown_config = Rc::clone(&shown_config);
         let tx = tx;
         let count_label = count_label.clone();
         let error_banner = error_banner.clone();
@@ -549,7 +660,9 @@ pub(super) fn show(
             if entry.is_folder {
                 return;
             }
-            let cfg = read_config();
+            let Some(cfg) = shown_config.borrow().clone() else {
+                return;
+            };
             let confirm = AlertSheet::new(
                 Some(tr("Delete Object from S3?")),
                 Some(tr(
@@ -586,7 +699,7 @@ pub(super) fn show(
                     .name("commander-s3-delete".to_owned())
                     .spawn(move || {
                         let message = s3::delete_object(&cfg, &entry.key, &cancel)
-                            .map(|()| tr!("Deleted {name}", name = entry.name));
+                            .map(|()| Some(tr!("Deleted {name}", name = entry.name)));
                         let _ = tx.send(S3Reply::Action {
                             message,
                             refresh_s3: true,
@@ -613,17 +726,40 @@ pub(super) fn show(
 
     let app_input = sender.input_sender().clone();
     let weak_dialog = dialog.downgrade();
+    let mut listing_text = String::new();
     glib::timeout_add_local(Duration::from_millis(40), move || {
-        if weak_dialog.upgrade().is_none() {
+        let Some(dialog) = weak_dialog.upgrade() else {
             return glib::ControlFlow::Break;
-        }
+        };
         while let Ok(reply) = rx.try_recv() {
+            let reply = match reply {
+                S3Reply::Exists {
+                    names,
+                    folder,
+                    answer,
+                } => {
+                    existing_sheet(&names, &folder, answer).present(Some(&dialog));
+                    continue;
+                }
+                reply => reply,
+            };
             busy.set(false);
             match reply {
-                S3Reply::Listed { prefix, result } => match result {
-                    Ok(items) => {
-                        connected.set(true);
-                        error_banner.set_visible(false);
+                S3Reply::Exists { .. } => {}
+                S3Reply::Listed {
+                    config,
+                    prefix,
+                    after_action,
+                    result,
+                } => match result {
+                    Ok(S3Listing {
+                        entries: items,
+                        truncated,
+                    }) => {
+                        *shown_config.borrow_mut() = Some(config);
+                        if !after_action {
+                            error_banner.set_visible(false);
+                        }
                         *current_prefix.borrow_mut() = prefix.clone();
 
                         // Rebuild clickable prefix breadcrumbs
@@ -634,7 +770,7 @@ pub(super) fn show(
                         root_btn.add_css_class("flat");
                         root_btn.add_css_class("quick-look-action");
                         {
-                            let trigger = Rc::clone(&trigger_list);
+                            let trigger = Rc::clone(&open_prefix);
                             root_btn.connect_clicked(move |_| trigger(String::new()));
                         }
                         breadcrumbs.append(&root_btn);
@@ -649,7 +785,7 @@ pub(super) fn show(
                             crumb.add_css_class("flat");
                             crumb.add_css_class("quick-look-action");
                             let target = acc.clone();
-                            let trigger = Rc::clone(&trigger_list);
+                            let trigger = Rc::clone(&open_prefix);
                             crumb.connect_clicked(move |_| trigger(target.clone()));
                             breadcrumbs.append(&crumb);
                         }
@@ -657,7 +793,15 @@ pub(super) fn show(
                         while let Some(child) = list_box.first_child() {
                             list_box.remove(&child);
                         }
-                        count_label.set_label(&item_count(items.len()));
+                        listing_text = if truncated {
+                            tr!(
+                                "Only the first {count} items are shown",
+                                count = items.len()
+                            )
+                        } else {
+                            item_count(items.len())
+                        };
+                        count_label.set_label(&listing_text);
                         if items.is_empty() {
                             empty_title.set_label(tr("This prefix is empty."));
                             list_stack.set_visible_child_name("empty");
@@ -703,8 +847,10 @@ pub(super) fn show(
                     }
                     Err(error) => {
                         count_label.set_label(tr("Connection error"));
-                        problem::explain(&error).show_in(&error_label);
-                        error_banner.set_visible(true);
+                        if !(after_action && error_banner.is_visible()) {
+                            problem::explain(&error).show_in(&error_label);
+                            error_banner.set_visible(true);
+                        }
                     }
                 },
                 S3Reply::Action {
@@ -713,18 +859,21 @@ pub(super) fn show(
                     refresh_pane,
                 } => {
                     match message {
-                        Ok(text) => {
+                        Ok(None) => count_label.set_label(&listing_text),
+                        Ok(Some(text)) => {
                             error_banner.set_visible(false);
                             count_label.set_label(&text);
                             notifications::success(&text);
                         }
                         Err(error) => {
+                            count_label.set_label(&listing_text);
                             problem::explain(&error).show_in(&error_label);
                             error_banner.set_visible(true);
                         }
                     }
-                    if refresh_s3 {
-                        trigger_list(current_prefix.borrow().clone());
+                    let config = shown_config.borrow().clone();
+                    if refresh_s3 && let Some(config) = config {
+                        trigger_list(config, current_prefix.borrow().clone(), true);
                     }
                     if refresh_pane {
                         let _ = app_input.send(AppMsg::RefreshActive);
@@ -739,3 +888,6 @@ pub(super) fn show(
     dialogs::focus_dialog_entry(&bucket, None);
     dialog.present(Some(&window));
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,22 +1,91 @@
+use std::borrow::Borrow;
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
+use std::ffi::{OsStr, OsString};
 
-use crate::{Entry, FileIdentity, VPath};
+use crate::{Entry, VPath};
 
-/// Stable key used to preserve selection across row-order and view changes.
+/// Names one row, whatever its position. It is the row's path and not the file
+/// behind it: hard links are separate rows, and a file that a program saves by
+/// replacing it is still the same row.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum SelectionKey {
-    Identity(FileIdentity),
-    Path(VPath),
+pub struct SelectionKey {
+    // The name decides nearly every comparison, so it comes first.
+    name: OsString,
+    parent: VPath,
 }
 
 impl SelectionKey {
-    /// Builds the strongest stable key available for an entry.
     #[must_use]
     pub fn for_entry(parent: &VPath, entry: &Entry) -> Self {
-        entry.identity().map_or_else(
-            || Self::Path(parent.join_name(entry.name())),
-            Self::Identity,
-        )
+        Self::new(parent, entry.name())
+    }
+
+    #[must_use]
+    pub fn new(parent: &VPath, name: &OsStr) -> Self {
+        Self {
+            name: name.to_os_string(),
+            parent: parent.clone(),
+        }
+    }
+
+    #[must_use]
+    pub fn name(&self) -> &OsStr {
+        &self.name
+    }
+
+    #[must_use]
+    pub const fn parent(&self) -> &VPath {
+        &self.parent
+    }
+
+    #[must_use]
+    pub fn path(&self) -> VPath {
+        self.parent.join_name(&self.name)
+    }
+}
+
+/// Looks a row up without copying its path, which matters in large folders.
+/// Must order like `SelectionKey`.
+trait RowName {
+    fn parts(&self) -> (&OsStr, &VPath);
+}
+
+impl RowName for SelectionKey {
+    fn parts(&self) -> (&OsStr, &VPath) {
+        (&self.name, &self.parent)
+    }
+}
+
+impl RowName for (&OsStr, &VPath) {
+    fn parts(&self) -> (&OsStr, &VPath) {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn RowName + 'a> for SelectionKey {
+    fn borrow(&self) -> &(dyn RowName + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn RowName + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn RowName + '_ {}
+
+impl PartialOrd for dyn RowName + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn RowName + '_ {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.parts().cmp(&other.parts())
     }
 }
 
@@ -51,6 +120,12 @@ impl Selection {
     #[must_use]
     pub fn contains(&self, key: &SelectionKey) -> bool {
         self.keys.contains(key)
+    }
+
+    /// Whether the row of this entry is selected.
+    #[must_use]
+    pub fn contains_entry(&self, parent: &VPath, entry: &Entry) -> bool {
+        !self.keys.is_empty() && self.keys.contains(&(entry.name(), parent) as &dyn RowName)
     }
 
     #[must_use]
@@ -134,6 +209,16 @@ impl Selection {
         }
     }
 
+    /// Follows a row to its new name.
+    pub fn rename(&mut self, from: &SelectionKey, to: SelectionKey) {
+        if self.anchor.as_ref() == Some(from) {
+            self.anchor = Some(to.clone());
+        }
+        if self.keys.remove(from) {
+            self.keys.insert(to);
+        }
+    }
+
     pub fn replace<I>(&mut self, keys: I)
     where
         I: IntoIterator<Item = SelectionKey>,
@@ -170,19 +255,43 @@ mod tests {
 
     use super::{Selection, SelectionKey};
 
+    fn key(path: &str) -> SelectionKey {
+        let path = VPath::from(path);
+        SelectionKey::new(&path.parent().unwrap(), path.file_name().unwrap())
+    }
+
     #[test]
-    fn identity_selection_survives_a_path_change() {
-        let identity = FileIdentity {
-            device: 7,
-            inode: 42,
+    fn one_row_is_one_name() {
+        let entry = |name: &str, inode| {
+            let identity = FileIdentity { device: 7, inode };
+            Entry::new(OsString::from(name), EntryKind::File, Some(identity))
         };
-        let before = Entry::new(OsString::from("before"), EntryKind::File, Some(identity));
-        let after = Entry::new(OsString::from("after"), EntryKind::File, Some(identity));
+        let folder = VPath::from("/left");
         let mut selection = Selection::new();
+        selection.select(SelectionKey::for_entry(&folder, &entry("one", 42)));
 
-        selection.select(SelectionKey::for_entry(&VPath::from("/left"), &before));
+        // A hard link beside it, or below another folder, is another row.
+        assert!(!selection.contains_entry(&folder, &entry("two", 42)));
+        assert!(!selection.contains_entry(&VPath::from("/left/one"), &entry("one", 42)));
+        // A program that saves by replacing the file leaves the row as it is.
+        assert!(selection.contains_entry(&folder, &entry("one", 43)));
+        assert!(selection.contains(&key("/left/one")));
+        assert_eq!(selection.anchor().unwrap().path(), VPath::from("/left/one"));
+    }
 
-        assert!(selection.contains(&SelectionKey::for_entry(&VPath::from("/right"), &after)));
+    #[test]
+    fn a_renamed_row_stays_selected_and_marked() {
+        let mut selection = Selection::new();
+        selection.replace([key("/a"), key("/b")]);
+        selection.set_anchor(Some(key("/a")));
+        selection.rename(&key("/a"), key("/z"));
+        selection.rename(&key("/other"), key("/y"));
+        assert_eq!(
+            selection.iter().cloned().collect::<Vec<_>>(),
+            [key("/b"), key("/z")]
+        );
+        assert_eq!(selection.anchor(), Some(&key("/z")));
+        assert!(selection.is_marked());
     }
 
     #[test]
@@ -203,8 +312,8 @@ mod tests {
 
     #[test]
     fn cursor_selection_follows_focus_but_one_marked_file_stays_selected() {
-        let one = SelectionKey::Path(VPath::from("/one"));
-        let two = SelectionKey::Path(VPath::from("/two"));
+        let one = key("/one");
+        let two = key("/two");
         let mut selection = Selection::new();
         selection.select(one.clone());
         selection.follow_cursor(two.clone());
@@ -221,8 +330,8 @@ mod tests {
 
     #[test]
     fn marks_survive_reduction_to_one_but_not_an_empty_selection() {
-        let one = SelectionKey::Path(VPath::from("/one"));
-        let two = SelectionKey::Path(VPath::from("/two"));
+        let one = key("/one");
+        let two = key("/two");
         let mut selection = Selection::new();
         selection.replace([one.clone(), two.clone()]);
         selection.retain_available(&BTreeSet::from([one.clone()]));

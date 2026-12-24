@@ -90,6 +90,51 @@ fn supported_archives_open_nested_folders_reuse_snapshots_and_keep_visible_paths
 }
 
 #[test]
+fn opened_archives_report_links_to_the_outside_and_keep_them_hidden() {
+    let fixture = tempfile::tempdir().unwrap();
+    let docs = fixture.path().join("Documents");
+    std::fs::create_dir(&docs).unwrap();
+    std::fs::write(docs.join("note.txt"), "note").unwrap();
+    std::os::unix::fs::symlink("note.txt", docs.join("inside")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", docs.join("outside")).unwrap();
+    let source = fixture.path().join("links.tar");
+    archive(&docs, &source, ArchiveFormat::Tar);
+    let target = VPath::from(source.join("Documents"));
+    let opened = open_location(&LocalFs, &target, &[], &CancelToken::new()).unwrap();
+    let left_out = opened.left_out.clone().unwrap();
+    assert!(left_out.contains("Documents/outside"), "{left_out}");
+    let folder = opened.location.as_path();
+    assert_eq!(
+        std::fs::read_to_string(folder.join("inside")).unwrap(),
+        "note"
+    );
+    assert!(std::fs::symlink_metadata(folder.join("outside")).is_err());
+
+    // The hidden entry still counts when something is copied into the archive.
+    let snapshot = opened.mount.editable.as_ref().unwrap();
+    let copy = |name: &str| {
+        let file = fixture.path().join(name);
+        std::fs::write(&file, "new").unwrap();
+        crate::archive::edit::apply(
+            snapshot,
+            opened.mount.root(),
+            &crate::archive::edit::Action::Copy {
+                sources: vec![VPath::from(file)],
+                directory: "Documents".into(),
+            },
+            &mut ArchiveTask::new(&CancelToken::new()),
+            |_| panic!("there is nothing to compare the file with"),
+        )
+    };
+    let error = copy("outside").unwrap_err();
+    assert!(error.contains("already has an entry named"), "{error}");
+    copy("other").unwrap().unwrap();
+    let again = open_location(&LocalFs, &target, &[], &CancelToken::new()).unwrap();
+    assert!(again.location.as_path().join("other").exists());
+    assert!(again.left_out.unwrap().contains("Documents/outside"));
+}
+
+#[test]
 fn nested_archives_parent_to_the_outer_archive_and_corrupt_or_cancelled_openings_fail() {
     let fixture = tempfile::tempdir().unwrap();
     let payload = fixture.path().join("Payload");
@@ -931,20 +976,37 @@ fn gtk_archive_actions_undo_redo_restart_and_recovery() {
             && !app.model().pane(PaneId::Left).loading
             && visible(&app, PaneId::Left) == VPath::from(bundle.as_path())
     });
+    // Git never looks at the temporary copy of an archive, which may bring a .git.
+    app.emit(AppMsg::TogglePreview);
+    let item = root(&app, PaneId::Left).join_name(OsStr::new("notes.txt"));
     app.emit(AppMsg::ContextTarget(
         PaneId::Left,
-        Some((
-            root(&app, PaneId::Left).join_name(OsStr::new("notes.txt")),
-            EntryKind::File,
-        )),
+        Some((item.clone(), EntryKind::File)),
     ));
     wait_until(|| app.model().action_context(PaneId::Left).items == 1);
+    wait_until(|| {
+        let preview = &app.model().preview_state;
+        preview.path.as_ref() == Some(&item) && preview.content.is_some()
+    });
+    assert!(app.model().workflow.inspector_git);
+    assert!(app.model().inspector_git.cancel.is_none());
+    app.emit(AppMsg::TogglePreview);
     let policy = app.model().action_context(PaneId::Left);
     assert_eq!(
         policy.action(CommandId::Trash).label("Trash"),
         "Remove from archive…"
     );
     assert!(!policy.action(CommandId::EditFile).enabled());
+    // An editor would save into the temporary copy, and the change would be lost.
+    app.emit(AppMsg::ExecuteCommand(CommandId::QuickEdit));
+    wait_until(|| {
+        app.model()
+            .pane(PaneId::Left)
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("not available inside archives"))
+    });
+    assert!(app.widget().visible_dialog().is_none());
     app.emit(AppMsg::ExecuteCommand(CommandId::CommandPalette));
     wait_until(|| app.model().palette_open);
     let items = app.model().palette_items();
@@ -954,7 +1016,9 @@ fn gtk_archive_actions_undo_redo_restart_and_recovery() {
     ) && item.label == "Remove from archive…"));
     assert!(!items.iter().any(|item| matches!(
         item.action,
-        PaletteAction::Command(CommandId::EditFile | CommandId::OpenWith | CommandId::Move)
+        PaletteAction::Command(
+            CommandId::EditFile | CommandId::QuickEdit | CommandId::OpenWith | CommandId::Move
+        )
     )));
     app.emit(AppMsg::ClosePalette);
     wait_until(|| !app.model().palette_open && app.widget().visible_dialog().is_none());

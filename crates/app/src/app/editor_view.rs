@@ -2,7 +2,6 @@
 //! direct remote (SFTP/GVfs) rewrite without creating leftover backup dotfiles.
 
 use std::cell::Cell;
-use std::fs;
 use std::io::{Read, Write};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -29,7 +28,8 @@ fn version(vfs: &dyn Vfs, path: &VPath) -> Result<Version, String> {
         return Err(tr("Only regular files can be opened in Quick Edit").into());
     }
     Ok(Version {
-        id: meta.identity,
+        // GVfs numbers the same file anew now and then.
+        id: meta.identity.filter(|_| !crate::gvfs_fs::under_gvfs(path)),
         size: meta.size,
         modified: meta.modified,
     })
@@ -76,8 +76,8 @@ pub(super) fn load_editable_text(vfs: &dyn Vfs, path: &VPath) -> Result<(String,
     Ok((text, meta))
 }
 
-/// Saves text back to `path` safely: atomic temp-file rename on local storage,
-/// or direct `vfs.rewrite` on GVfs/SFTP so no dot backup files are left behind.
+/// Saves text back to `path` safely: see [`save_locally`] for local storage, or
+/// direct `vfs.rewrite` on GVfs/SFTP so no dot backup files are left behind.
 /// Refuses to overwrite if the file's modification time changed since load.
 pub(super) fn save_editable_text(
     vfs: &dyn Vfs,
@@ -96,21 +96,87 @@ pub(super) fn save_editable_text(
         );
     }
     if crate::gvfs_fs::under_gvfs(path) {
-        let mut writer = vfs
-            .rewrite(path)
-            .map_err(|error| tr!("Could not write remote file: {error}", error))?;
-        writer
-            .write_all(content.as_bytes())
-            .map_err(|error| tr!("Could not save remote file: {error}", error))?;
-        writer
-            .flush()
-            .map_err(|error| tr!("Could not flush remote file: {error}", error))?;
+        save_remotely(vfs, path, content.as_bytes(), Duration::from_secs(10))?;
+        let _ = crate::gvfs_fs::refresh(path);
     } else if access == Access::Administrator {
         replace_as_administrator(vfs, path, expected_version, content)?;
     } else {
-        let parent = path
-            .parent()
-            .ok_or_else(|| tr("File has no parent directory").to_owned())?;
+        save_locally(vfs, path, expected_version, content.as_bytes())?;
+    }
+    version(vfs, path)
+}
+
+/// Writes the text and waits until the server has it. A network folder reports
+/// success at once and uploads afterwards, so a failure shows only in what the
+/// file holds then.
+fn save_remotely(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    content: &[u8],
+    patience: Duration,
+) -> Result<(), String> {
+    let mut writer = vfs
+        .rewrite(path)
+        .map_err(|error| tr!("Could not write remote file: {error}", error))?;
+    writer
+        .write_all(content)
+        .map_err(|error| tr!("Could not save remote file: {error}", error))?;
+    writer
+        .flush()
+        .map_err(|error| tr!("Could not flush remote file: {error}", error))?;
+    drop(writer);
+    let deadline = Instant::now() + patience;
+    loop {
+        let stored = read_up_to(vfs, path, content.len() as u64 + 1);
+        if stored.as_ref().is_ok_and(|stored| stored == content) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(stored.map_or_else(
+                |error| tr!("Could not check the saved file on the server: {error}", error),
+                |_| {
+                    tr("The server did not keep your changes. The text is still here in the editor.")
+                        .to_owned()
+                },
+            ));
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn read_up_to(vfs: &dyn Vfs, path: &VPath, limit: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    vfs.open_read(path)
+        .map_err(|error| error.to_string())?
+        .take(limit)
+        .read_to_end(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(bytes)
+}
+
+/// Swaps in a complete new file, so the text is never half written. A file with
+/// more names, or with an owner or attributes that a new file cannot get, is
+/// written in place, while its old content is kept next to it.
+fn save_locally(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    expected_version: Version,
+    content: &[u8],
+) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| tr("File has no parent directory").to_owned())?;
+    let failed = |error: dualpane_vfs::VfsError| tr!("Could not save {path}: {error}", path, error);
+    let original = vfs.stat(path, false).map_err(failed)?;
+    // Swapping needs only the folder's permission and would ignore the file's.
+    if let Err(error) = vfs.open_write(path) {
+        return Err(if admin_fs::refused(&error) {
+            tr("This file is write-protected. Your changes were not saved.").to_owned()
+        } else {
+            failed(error)
+        });
+    }
+    let sibling = |content: &[u8]| {
         let mut file = tempfile::Builder::new()
             .prefix(EDIT_PREFIX)
             .tempfile_in(parent.as_path())
@@ -122,23 +188,104 @@ pub(super) fn save_editable_text(
                 }
                 tr!("Could not save in {parent}: {e}", parent, e)
             })?;
-        file.write_all(content.as_bytes())
-            .map_err(|e| e.to_string())?;
-        file.as_file()
-            .set_permissions(
-                fs::metadata(path.as_path())
-                    .map_err(|e| e.to_string())?
-                    .permissions(),
-            )
-            .map_err(|e| e.to_string())?;
-        file.as_file().sync_all().map_err(|e| e.to_string())?;
-        if version(vfs, path)? != expected_version {
-            return Err(tr("File changed on disk. Reload before saving.").into());
+        file.write_all(content)
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(|e| tr!("Could not save in {parent}: {e}", parent, e))?;
+        Ok::<_, String>(file)
+    };
+    let unchanged = || {
+        if version(vfs, path)? == expected_version {
+            Ok(())
+        } else {
+            Err(tr("File changed on disk. Reload before saving.").to_owned())
         }
-        file.persist(path.as_path())
-            .map_err(|e| tr!("Could not publish saved file. {e}", e))?;
+    };
+
+    if original.hard_links.is_none_or(|links| links < 2) {
+        let staged = sibling(content)?;
+        if takes_over(vfs, path, &original, &VPath::from(staged.path())) {
+            staged.as_file().sync_all().map_err(|e| e.to_string())?;
+            unchanged()?;
+            staged
+                .persist(path.as_path())
+                .map_err(|e| tr!("Could not publish saved file. {e}", e))?;
+            return Ok(());
+        }
     }
-    version(vfs, path)
+
+    let old = read_up_to(vfs, path, MAX_EDIT_BYTES + 1)?;
+    let backup = sibling(&old)?;
+    unchanged()?;
+    let write = |mut writer: Box<dyn dualpane_vfs::WriteSeek>, content: &[u8]| {
+        writer
+            .write_all(content)
+            .and_then(|()| writer.flush())
+            .map_err(|error| error.to_string())?;
+        drop(writer);
+        vfs.sync_file(path).map_err(|error| error.to_string())
+    };
+    let writer = vfs.rewrite(path).map_err(failed)?;
+    let Err(error) = write(writer, content) else {
+        return Ok(());
+    };
+    let restored = vfs
+        .rewrite(path)
+        .map_err(|error| error.to_string())
+        .and_then(|writer| write(writer, &old));
+    if restored.is_err()
+        && let Ok((_, kept)) = backup.keep()
+    {
+        return Err(tr!(
+            "Could not save {path}: {error}. Its previous content is in {kept}.",
+            path,
+            error,
+            kept = kept.display()
+        ));
+    }
+    Err(tr!("Could not save {path}: {error}", path, error))
+}
+
+/// Gives the new file everything but the times, and tells whether it all took.
+fn takes_over(
+    vfs: &dyn Vfs,
+    path: &VPath,
+    original: &dualpane_core::Metadata,
+    staged: &VPath,
+) -> bool {
+    let mut attributes = original.clone();
+    attributes.modified = None;
+    attributes.accessed = None;
+    vfs.preserve_metadata(path, staged, &attributes).is_ok()
+        && original
+            .mode
+            .is_some_and(|mode| vfs.set_mode(staged, mode & 0o7777).is_ok())
+        && vfs.stat(staged, false).is_ok_and(|kept| {
+            (kept.owner, kept.group, kept.mode) == (original.owner, original.group, original.mode)
+        })
+        && extended_attributes(staged).is_some_and(|kept| Some(kept) == extended_attributes(path))
+}
+
+/// Access lists, security labels and what other programs noted on the file.
+fn extended_attributes(path: &VPath) -> Option<Vec<(String, Option<String>)>> {
+    let info = gio::File::for_path(path.as_path())
+        .query_info(
+            "xattr::*,xattr-sys::*",
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            gio::Cancellable::NONE,
+        )
+        .ok()?;
+    let mut attributes: Vec<_> = info
+        .list_attributes(None)
+        .into_iter()
+        .map(|name| {
+            let value = info
+                .attribute_as_string(&name)
+                .map(|value| value.to_string());
+            (name.to_string(), value)
+        })
+        .collect();
+    attributes.sort();
+    Some(attributes)
 }
 
 /// Repeats a refused creation in `folder` through `vfs`, which remembers why.
@@ -170,6 +317,12 @@ fn replace_as_administrator(
         .ok_or_else(|| tr("File has no parent directory").to_owned())?;
     let failed = |error: dualpane_vfs::VfsError| tr!("Could not save {path}: {error}", path, error);
     let mut original = vfs.stat(path, false).map_err(failed)?;
+    if original.hard_links.is_some_and(|links| links > 1) {
+        return Err(tr(
+            "This file has more than one name (hard links). Saving it as administrator would change only one of them.",
+        )
+        .to_owned());
+    }
     // Saving is a modification, so the old times do not carry over.
     original.modified = None;
     original.accessed = None;
@@ -1040,33 +1193,5 @@ pub(super) fn open_match(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn quick_editor_loads_saves_atomically_and_detects_external_edits() {
-        let fixture = tempfile::tempdir().unwrap();
-        let file = fixture.path().join("config.toml");
-        fs::write(&file, "key = 1\n").unwrap();
-        let vpath = VPath::from(file.as_path());
-
-        let (text, mtime) = load_editable_text(&LocalFs, &vpath).unwrap();
-        assert_eq!(text, "key = 1\n");
-
-        let updated =
-            save_editable_text(&LocalFs, &vpath, mtime, "key = 2\n", Access::User).unwrap();
-        assert_eq!(fs::read_to_string(&file).unwrap(), "key = 2\n");
-        assert_eq!(updated.size, 8);
-
-        // Stale mtime is rejected cleanly.
-        let stale = Version {
-            modified: Some(dualpane_core::Timestamp {
-                seconds: 1,
-                nanoseconds: 0,
-            }),
-            ..updated
-        };
-        assert!(save_editable_text(&LocalFs, &vpath, stale, "key = 3\n", Access::User).is_err());
-        assert_eq!(fs::read_to_string(&file).unwrap(), "key = 2\n");
-    }
-}
+#[path = "editor_view_tests.rs"]
+mod tests;

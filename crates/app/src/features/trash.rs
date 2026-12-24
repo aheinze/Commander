@@ -1,6 +1,6 @@
 //! Native XDG Trash browsing, restoration, and emptying.
 
-use dualpane_core::tr;
+use dualpane_core::{tr, tr_n};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -56,12 +56,17 @@ pub fn read_trash_info(trashed_item: &VPath) -> Option<TrashEntryInfo> {
         return None;
     }
     let root = files_dir.parent()?;
-    let name = trashed_item.file_name()?;
-    let mut info_name = OsString::from(name);
-    info_name.push(".trashinfo");
-    let info_path = root.join_name(OsStr::new("info")).join_name(&info_name);
+    let info_path = info_path(trashed_item)?;
     let content = fs::read_to_string(info_path.as_path()).ok()?;
     parse_trash_info(&content, root.as_path(), info_path)
+}
+
+/// Where the record of an item in `files/` belongs.
+fn info_path(trashed_item: &VPath) -> Option<VPath> {
+    let root = trashed_item.parent()?.parent()?;
+    let mut name = OsString::from(trashed_item.file_name()?);
+    name.push(".trashinfo");
+    Some(root.join_name(OsStr::new("info")).join_name(&name))
 }
 
 fn parse_trash_info(content: &str, trash_root: &Path, info_path: VPath) -> Option<TrashEntryInfo> {
@@ -87,7 +92,10 @@ fn parse_trash_info(content: &str, trash_root: &Path, info_path: VPath) -> Optio
     let original = if decoded.is_absolute() {
         decoded
     } else {
-        trash_root.parent().unwrap_or(trash_root).join(decoded)
+        dualpane_engine::trash_top_directory(trash_root)
+            .or_else(|| trash_root.parent().map(Path::to_path_buf))
+            .unwrap_or_else(|| trash_root.to_path_buf())
+            .join(decoded)
     };
     Some(TrashEntryInfo {
         original_path: VPath::from(original),
@@ -169,55 +177,81 @@ pub fn restore_from_trash(vfs: &dyn Vfs, items: &[VPath]) -> Result<usize, Strin
     Ok(restored)
 }
 
-/// Permanently removes selected trashed items and their `.trashinfo` records.
+/// Permanently removes selected trashed items and their `.trashinfo` records. An
+/// item that cannot be removed keeps its record and does not hold up the others.
 pub fn delete_from_trash(vfs: &dyn Vfs, items: &[VPath]) -> Result<usize, String> {
     let mut removed = 0;
+    let mut kept = 0;
+    let mut first_error = None;
     for item in items {
-        let info = read_trash_info(item);
-        let metadata = vfs.stat(item, false).map_err(|error| error.to_string())?;
-        dualpane_engine::remove_tree(vfs, item, metadata.kind).map_err(|error| error.message)?;
-        if let Some(info) = info {
-            let _ = vfs.remove(&info.info_path, EntryKind::File);
+        let result = vfs
+            .stat(item, false)
+            .map_err(|error| error.to_string())
+            .and_then(|metadata| {
+                dualpane_engine::remove_tree(vfs, item, metadata.kind)
+                    .map_err(|error| error.message)
+            });
+        match result {
+            Ok(()) => {
+                if let Some(info_path) = info_path(item) {
+                    let _ = vfs.remove(&info_path, EntryKind::File);
+                }
+                removed += 1;
+            }
+            Err(error) => {
+                kept += 1;
+                first_error.get_or_insert(error);
+            }
         }
-        removed += 1;
     }
-    Ok(removed)
+    match first_error {
+        None => Ok(removed),
+        Some(error) => Err(tr_n!(
+            count = kept,
+            "{count} item stays in Trash: {error}",
+            "{count} items stay in Trash: {error}",
+            error
+        )),
+    }
 }
 
-/// Empties the given Trash root (`files/` and `info/`).
+/// A record is written before its item arrives, so a younger one without an item
+/// may belong to something that is on its way.
+const ARRIVAL: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Empties the given Trash root (`files/` and `info/`). Items that arrive meanwhile
+/// stay, together with the record of where they came from.
 pub fn empty_trash_at(vfs: &dyn Vfs, root: &Path) -> Result<usize, String> {
-    let cancel = CancelToken::new();
-    let files_dir = VPath::from(root.join("files"));
-    let info_dir = VPath::from(root.join("info"));
-    let mut removed = 0;
-    if files_dir.as_path().is_dir() {
-        let entries = vfs
-            .read_dir(&files_dir, &cancel)
-            .map_err(|error| error.to_string())?;
-        for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
-            let path = files_dir.join_name(entry.name());
-            let kind = vfs
-                .stat(&path, false)
-                .map_or(entry.kind(), |meta| meta.kind);
-            dualpane_engine::remove_tree(vfs, &path, kind).map_err(|error| error.message)?;
-            removed += 1;
+    let list = |name: &str| -> Result<Vec<VPath>, String> {
+        let folder = VPath::from(root.join(name));
+        if !folder.as_path().is_dir() {
+            return Ok(Vec::new());
+        }
+        vfs.read_dir(&folder, &CancelToken::new())
+            .and_then(|entries| {
+                entries
+                    .map(|entry| entry.map(|entry| folder.join_name(entry.name())))
+                    .collect()
+            })
+            .map_err(|error| error.to_string())
+    };
+    let records = list("info")?;
+    let result = delete_from_trash(vfs, &list("files")?);
+    for record in records {
+        // Unfinished records have names of their own and never belong to an item.
+        let owner = record
+            .file_name()
+            .and_then(|name| Path::new(name).file_stem())
+            .map(|name| root.join("files").join(name));
+        let waiting = owner.is_some_and(|owner| fs::symlink_metadata(owner).is_ok())
+            || fs::symlink_metadata(record.as_path())
+                .and_then(|metadata| metadata.modified())
+                .is_ok_and(|written| written.elapsed().map_or(true, |age| age < ARRIVAL));
+        if !waiting && let Ok(metadata) = vfs.stat(&record, false) {
+            let _ = dualpane_engine::remove_tree(vfs, &record, metadata.kind);
         }
     }
-    if info_dir.as_path().is_dir() {
-        let entries = vfs
-            .read_dir(&info_dir, &cancel)
-            .map_err(|error| error.to_string())?;
-        for entry in entries {
-            let entry = entry.map_err(|error| error.to_string())?;
-            let path = info_dir.join_name(entry.name());
-            let kind = vfs
-                .stat(&path, false)
-                .map_or(entry.kind(), |meta| meta.kind);
-            let _ = dualpane_engine::remove_tree(vfs, &path, kind);
-        }
-    }
-    Ok(removed)
+    result
 }
 
 /// Empties the user's XDG Trash.
@@ -272,5 +306,94 @@ mod tests {
         assert_eq!(empty_trash_at(&LocalFs, &trash).unwrap(), 1);
         assert_eq!(fs::read_dir(&files).unwrap().count(), 0);
         assert_eq!(fs::read_dir(&info).unwrap().count(), 0);
+    }
+
+    fn names(folder: &Path) -> Vec<String> {
+        let mut names = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn emptying_continues_after_an_item_that_stays() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let fixture = tempfile::tempdir().unwrap();
+        let trash = fixture.path().join("Trash");
+        let (files, info) = (trash.join("files"), trash.join("info"));
+        fs::create_dir_all(files.join("b/locked")).unwrap();
+        fs::create_dir_all(&info).unwrap();
+        fs::write(files.join("b/locked/file"), b"x").unwrap();
+        fs::write(files.join("a"), b"x").unwrap();
+        fs::write(files.join("c"), b"x").unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(
+                info.join(format!("{name}.trashinfo")),
+                "[Trash Info]\nPath=/x\n",
+            )
+            .unwrap();
+        }
+        let locked = files.join("b/locked");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o500)).unwrap();
+        if fs::write(locked.join("probe"), b"").is_ok() {
+            return; // Nothing stays when an administrator empties the trash.
+        }
+        let error = empty_trash_at(&LocalFs, &trash).unwrap_err();
+        assert!(error.starts_with("1 item stays in Trash: "), "{error}");
+        assert_eq!(names(&files), ["b"]);
+        assert_eq!(names(&info), ["b.trashinfo"]);
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(empty_trash_at(&LocalFs, &trash), Ok(1));
+        assert!(names(&files).is_empty() && names(&info).is_empty());
+    }
+
+    #[test]
+    fn emptying_keeps_the_records_of_items_on_their_way() {
+        let fixture = tempfile::tempdir().unwrap();
+        let trash = fixture.path().join("Trash");
+        let (files, info) = (trash.join("files"), trash.join("info"));
+        fs::create_dir_all(&files).unwrap();
+        fs::create_dir_all(&info).unwrap();
+        for (name, age) in [
+            ("arriving.trashinfo", 1),
+            ("orphan.trashinfo", 600),
+            (".dualpane-tmp-trashinfo-0000000000000000", 600),
+        ] {
+            let record = info.join(name);
+            fs::write(&record, "[Trash Info]\nPath=/x\n").unwrap();
+            fs::File::open(&record)
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age))
+                .unwrap();
+        }
+        assert_eq!(empty_trash_at(&LocalFs, &trash), Ok(0));
+        assert_eq!(names(&info), ["arriving.trashinfo"]);
+    }
+
+    #[test]
+    fn records_on_other_disks_start_at_their_top_folder() {
+        let fixture = tempfile::tempdir().unwrap();
+        for trash in [".Trash-1000", ".Trash/1000"] {
+            let root = fixture.path().join(trash);
+            fs::create_dir_all(root.join("files")).unwrap();
+            fs::create_dir_all(root.join("info")).unwrap();
+            let item = VPath::from(root.join("files/item"));
+            for path in [
+                "folder/an%20item".to_owned(),
+                format!("{}/folder/an%20item", fixture.path().display()),
+            ] {
+                fs::write(
+                    root.join("info/item.trashinfo"),
+                    format!("[Trash Info]\nPath={path}\n"),
+                )
+                .unwrap();
+                assert_eq!(
+                    read_trash_info(&item).unwrap().original_path,
+                    VPath::from(fixture.path().join("folder/an item"))
+                );
+            }
+        }
     }
 }

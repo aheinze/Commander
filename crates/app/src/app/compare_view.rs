@@ -1,7 +1,8 @@
 //! Reviewed, virtualized folder synchronization with cancellable background work.
 use super::*;
 use crate::features::compare::{
-    Exclusions, Filter, Review, ReviewKind, SyncDirection, compare_filtered, execute_sync_plan,
+    Exclusions, Filter, Review, ReviewKind, SyncDirection, SyncRecord, compare_filtered,
+    execute_recorded,
 };
 use crate::session::SyncProfile;
 
@@ -470,11 +471,19 @@ impl Comparison {
             .name("commander-sync".into())
             .spawn(move || {
                 let total = plan.actions.len();
-                let result =
-                    execute_sync_plan(vfs.as_ref(), &engine, &plan, &cancel, |done, message| {
+                let mut record = SyncRecord::default();
+                let result = execute_recorded(
+                    vfs.as_ref(),
+                    &engine,
+                    &plan,
+                    &cancel,
+                    &mut record,
+                    |done, message| {
                         let _ = tx.send(Err(format!("{done}/{total} · {message}")));
-                    });
-                let _ = input.send(AppMsg::SyncReady(result.clone()));
+                    },
+                );
+                let history = undo_entries(vfs.as_ref(), record);
+                let _ = input.send(AppMsg::SyncReady(result.clone(), history));
                 let _ = tx.send(Ok(result));
             });
         if let Err(error) = worker {
@@ -533,6 +542,30 @@ impl Comparison {
             }
         });
     }
+}
+
+/// Sync leaves the same history as the copy and trash jobs it consists of. Undo
+/// first brings back what went to the Trash, then the replaced files.
+fn undo_entries(vfs: &dyn Vfs, record: SyncRecord) -> Vec<HistoryEntry> {
+    let SyncRecord {
+        transfers,
+        backups,
+        trashed,
+    } = record;
+    let mut entries = Vec::new();
+    if !transfers.is_empty() {
+        let copies =
+            fileops::transfer_history_with_backups(JobKind::Copy, transfers, backups.clone());
+        if copies.is_none() {
+            // As after any completed transfer without an undo entry.
+            fileops::discard_backups(vfs, &backups);
+        }
+        entries.extend(copies);
+    }
+    if !trashed.is_empty() {
+        entries.push(HistoryEntry::Trash { records: trashed });
+    }
+    entries
 }
 
 #[cfg(test)]

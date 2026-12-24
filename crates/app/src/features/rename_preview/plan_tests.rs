@@ -138,3 +138,26 @@ fn conflict_check_uses_final_names_and_the_folder_case_rules() {
     let items = preset.plan(&sources, &snapshot).unwrap();
     assert!(validate(&items, &snapshot).iter().all(Option::is_none));
 }
+
+#[test]
+fn title_case_leaves_the_letters_after_an_apostrophe_alone() {
+    let preset = batch(vec![Step::Case {
+        mode: CaseMode::Title,
+    }]);
+    for (name, title) in [
+        ("don't STOP me.mp3", "Don't Stop Me.mp3"),
+        (
+            "we’ll meet_again-2nd time.txt",
+            "We’ll Meet_Again-2nd Time.txt",
+        ),
+        (
+            "o'brien's rock'n'roll 'it' girl",
+            "O'Brien's Rock'n'Roll 'It' Girl",
+        ),
+        ("über-äpfel (élan)", "Über-Äpfel (Élan)"),
+    ] {
+        let source = VPath::from(format!("/work/{name}").as_str());
+        let items = preset.plan(&[source], &Snapshot::default()).unwrap();
+        assert_eq!(items[0].1, title);
+    }
+}

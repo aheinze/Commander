@@ -93,6 +93,347 @@ fn repository_status_handles_nested_paths_changes_tracking_and_worktrees() {
     assert!(info.tooltip().contains("No commits yet"));
 }
 
+/// Writes a script that leaves a file called `name` when it runs.
+fn marker(directory: &Path, name: &str, then: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let script = directory.join(format!("{name}.sh"));
+    std::fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\ntouch '{}'\n{then}\n",
+            directory.join(name).display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    script.to_str().unwrap().to_owned()
+}
+
+/// Takes the names of the programs that ran.
+fn ran(directory: &Path) -> Vec<String> {
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(directory).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none() {
+            std::fs::remove_file(&path).unwrap();
+            names.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+        }
+    }
+    names.sort();
+    names
+}
+
+/// Makes Git compare the content again, as it does after unpacking a folder.
+fn change_dates(repository: &Path, seconds: u64) {
+    for entry in std::fs::read_dir(repository).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            std::fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds))
+                .unwrap();
+        }
+    }
+}
+
+fn plain_git(repository: &Path, args: &[&str]) {
+    Command::new("git")
+        .arg("-C")
+        .arg(repository)
+        .args(args)
+        .output()
+        .unwrap();
+}
+
+#[test]
+fn looking_at_a_repository_never_runs_what_its_configuration_names() {
+    let fixture = tempfile::tempdir().unwrap();
+    let marks = fixture.path().join("marks");
+    std::fs::create_dir(&marks).unwrap();
+    let repository = fixture.path().join("downloaded");
+    initialize(&repository, "main");
+    let set = |key: &str, value: &str| {
+        git(&repository, &["config", key, value]);
+    };
+
+    // A submodule with settings of its own.
+    let library = fixture.path().join("library");
+    initialize(&library, "main");
+    let source = library.to_str().unwrap();
+    git(
+        &repository,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            source,
+            "library",
+        ],
+    );
+    let submodule = repository.join("library");
+
+    // A signed commit, which `log.showSignature` hands to a program.
+    let signer = marker(
+        &marks,
+        "sign",
+        "cat >/dev/null\necho '[GNUPG:] SIG_CREATED D' >&2\n\
+         printf -- '-----BEGIN PGP SIGNATURE-----\\n\\nx\\n-----END PGP SIGNATURE-----\\n'",
+    );
+    std::fs::write(
+        repository.join(".gitattributes"),
+        "a.txt filter=local\nb.txt filter=in=cluded.by\nc.txt filter=worktree\nd.txt filter=process\n* diff=shown\n",
+    )
+    .unwrap();
+    for name in ["a.txt", "b.txt", "c.txt", "d.txt"] {
+        std::fs::write(repository.join(name), format!("{name}\n")).unwrap();
+    }
+    git(&repository, &["add", "."]);
+    let program = format!("gpg.program={signer}");
+    git(
+        &repository,
+        &["-c", &program, "commit", "-S", "-m", "Signed"],
+    );
+    git(&repository, &["branch", "upstream"]);
+    git(&repository, &["branch", "--set-upstream-to=upstream"]);
+    ran(&marks);
+
+    let mark = |name: &str, then: &str| marker(&marks, name, then);
+    for key in [
+        "core.alternateRefsCommand",
+        "core.askPass",
+        "core.editor",
+        "core.gitProxy",
+        "core.pager",
+        "core.sshCommand",
+        "credential.helper",
+        "diff.external",
+        "diff.shown.command",
+        "diff.shown.textconv",
+        "gpg.program",
+        "gpg.ssh.program",
+        "interactive.diffFilter",
+        "merge.shown.driver",
+        "pager.branch",
+        "pager.log",
+        "pager.status",
+        "uploadpack.packObjectsHook",
+    ] {
+        set(key, &mark(&key.replace('.', "-"), "cat"));
+    }
+    for command in ["status", "log", "branch", "config", "rev-parse"] {
+        set(
+            &format!("alias.{command}"),
+            &format!("!{}", mark(&format!("alias-{command}"), "")),
+        );
+    }
+    set("log.showSignature", "true");
+    set("status.submoduleSummary", "true");
+    set("diff.submodule", "diff");
+    set("core.untrackedCache", "true");
+    // Hooks: both the folder and the newer settings.
+    let hooks = repository.join("planted-hooks");
+    std::fs::create_dir(&hooks).unwrap();
+    for hook in [
+        "post-index-change",
+        "fsmonitor-watchman",
+        "reference-transaction",
+    ] {
+        std::fs::copy(mark(hook, ""), hooks.join(hook)).unwrap();
+        std::fs::copy(mark(hook, ""), repository.join(".git/hooks").join(hook)).unwrap();
+    }
+    set("core.hooksPath", hooks.to_str().unwrap());
+    set("hook.planted.command", &mark("hook-setting", ""));
+    set("hook.planted.event", "post-index-change");
+    // Filters: the repository's own file, one it includes, and a worktree's.
+    set("filter.local.clean", &mark("filter-local", "cat"));
+    set("filter.local.required", "true");
+    set("filter.process.process", &mark("filter-process", ""));
+    set("filter.process.clean", &mark("filter-process-clean", "cat"));
+    let included = repository.join("planted.config");
+    git(
+        &repository,
+        &[
+            "config",
+            "--file",
+            included.to_str().unwrap(),
+            "filter.in=cluded.by.clean",
+            &mark("filter-included", "cat"),
+        ],
+    );
+    set("include.path", included.to_str().unwrap());
+    set("extensions.worktreeConfig", "true");
+    git(
+        &repository,
+        &[
+            "config",
+            "--worktree",
+            "filter.worktree.clean",
+            &mark("filter-worktree", "cat"),
+        ],
+    );
+    // The submodule gets the same treatment.
+    std::fs::write(submodule.join(".gitattributes"), "* filter=submodule\n").unwrap();
+    git(
+        &submodule,
+        &[
+            "config",
+            "filter.submodule.clean",
+            &mark("submodule-filter", "cat"),
+        ],
+    );
+    for (directory, name) in [
+        (&submodule, "submodule-fsmonitor"),
+        (&repository, "fsmonitor"),
+    ] {
+        git(
+            directory,
+            &["config", "core.fsmonitor", &mark(name, "exit 1")],
+        );
+    }
+    ran(&marks);
+
+    let cancel = CancelToken::new();
+    let look = |seconds| {
+        change_dates(&repository, seconds);
+        change_dates(&submodule, seconds);
+        let status = read_status(&VPath::from(repository.as_path()), &cancel).unwrap();
+        assert_eq!(status.branch, "main");
+        assert_eq!(ran(&marks), Vec::<String>::new(), "pane status");
+        for item in [
+            "a.txt",
+            "b.txt",
+            "c.txt",
+            "d.txt",
+            "library",
+            "library/notes.txt",
+            "",
+        ] {
+            let path = VPath::from(repository.join(item));
+            let info = git_info_for_path(&path, &cancel).unwrap();
+            assert!(info.last_commit.is_some(), "{item}");
+            assert_eq!(ran(&marks), Vec::<String>::new(), "inspector on {item:?}");
+        }
+    };
+    look(0);
+
+    // The same calls without the protection do run them.
+    change_dates(&repository, 20);
+    change_dates(&submodule, 20);
+    plain_git(&repository, &["status", "--porcelain"]);
+    plain_git(&repository, &["log", "-1", "--format=%h"]);
+    let unprotected = ran(&marks);
+    for name in [
+        "filter-included",
+        "filter-local",
+        "filter-process",
+        "filter-worktree",
+        "fsmonitor",
+        "gpg-program",
+        "post-index-change",
+        "submodule-filter",
+        "submodule-fsmonitor",
+    ] {
+        assert!(
+            unprotected.iter().any(|ran| ran == name),
+            "{name} is not a working plant: {unprotected:?}"
+        );
+    }
+    look(40);
+}
+
+#[test]
+fn missing_objects_are_not_fetched_through_a_planted_remote() {
+    let fixture = tempfile::tempdir().unwrap();
+    let marks = fixture.path().join("marks");
+    std::fs::create_dir(&marks).unwrap();
+    let script = marker(&marks, "remote", "exit 1");
+    for (index, (url, key, value)) in [
+        (format!("ext::{script}"), "protocol.ext.allow", "always"),
+        ("/".into(), "remote.origin.uploadpack", &*script),
+        (
+            "ssh://example.invalid/x".into(),
+            "core.sshCommand",
+            &*script,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let repository = fixture.path().join(format!("partial-{index}"));
+        initialize(&repository, "main");
+        let tree = git(&repository, &["rev-parse", "HEAD^{tree}"]);
+        for (key, value) in [
+            ("core.repositoryFormatVersion", "1"),
+            ("extensions.partialClone", "origin"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.url", &*url),
+            (key, value),
+        ] {
+            git(&repository, &["config", key, value]);
+        }
+        let object = repository
+            .join(".git/objects")
+            .join(&tree[..2])
+            .join(&tree[2..]);
+        std::fs::remove_file(object).unwrap();
+        // The index remembers the tree and would answer without it.
+        std::fs::write(repository.join("notes.txt"), "changed\n").unwrap();
+        plain_git(&repository, &["add", "notes.txt"]);
+        ran(&marks);
+
+        let cancel = CancelToken::new();
+        let path = VPath::from(repository.join("notes.txt"));
+        assert!(read_status(&VPath::from(repository.as_path()), &cancel).is_none());
+        assert!(
+            git_info_for_path(&path, &cancel).is_none(),
+            "an unknown state is not clean"
+        );
+        assert_eq!(ran(&marks), Vec::<String>::new(), "{url}");
+        plain_git(&repository, &["status", "--porcelain"]);
+        assert_eq!(ran(&marks), ["remote"], "{url} is not a working plant");
+    }
+}
+
+#[test]
+fn filters_from_the_users_own_configuration_keep_working() {
+    use std::os::unix::ffi::OsStrExt;
+    let listing = b"global\0filter.lfs.clean\ngit-lfs clean -- %f\0\
+        global\0filter.lfs.required\0\
+        system\0filter.untouched.clean\ntidy\0\
+        local\0filter.lfs.process\nplanted\0\
+        worktree\0filter.a=b.c\xff.smudge\nplanted\0\
+        local\0hook.x.command\nplanted\0";
+    let settings = read_only::without_repository_programs(listing);
+    let value = |key: &[u8]| {
+        settings
+            .iter()
+            .find(|(name, _)| name.as_bytes() == key)
+            .map(|(_, value)| value.to_str().unwrap())
+    };
+    assert_eq!(value(b"filter.lfs.clean"), Some("git-lfs clean -- %f"));
+    assert_eq!(value(b"filter.lfs.required"), Some("true"));
+    assert_eq!(value(b"filter.lfs.process"), Some(""));
+    assert_eq!(value(b"filter.untouched.clean"), None);
+    assert_eq!(value(b"filter.a=b.c\xff.clean"), Some(""));
+    assert_eq!(value(b"hook.x.enabled"), Some("false"));
+}
+
+#[test]
+fn a_linked_folder_shows_the_repository_it_leads_to() {
+    let fixture = tempfile::tempdir().unwrap();
+    let repository = fixture.path().join("project");
+    initialize(&repository, "main");
+    let link = fixture.path().join("shortcut");
+    std::os::unix::fs::symlink(&repository, &link).unwrap();
+    std::fs::write(repository.join("notes.txt"), "changed\n").unwrap();
+    let info = git_info_for_path(&VPath::from(link), &CancelToken::new()).unwrap();
+    assert_eq!(info.branch, "main");
+    assert_eq!(info.item_summary, "1 modified");
+}
+
 #[test]
 fn porcelain_headers_and_renames_cannot_be_confused_with_filenames() {
     let output = b"# branch.oid abcdef123456789\0# branch.head topic\0# branch.upstream origin/topic\0# branch.ab +2 -3\0# future.header ignored\0\

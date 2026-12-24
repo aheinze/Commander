@@ -1,6 +1,5 @@
 use dualpane_core::tr;
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
@@ -10,6 +9,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::commands::{KeymapOverrides, KeymapProfile};
+
+mod shared;
+use shared::{Shared, SharedHistory};
 
 pub(crate) fn stored_name(name: &std::ffi::OsStr) -> String {
     dualpane_core::VPath::from(Path::new(name)).to_storage_string()
@@ -403,6 +405,7 @@ const fn default_window_height() -> i32 {
 #[derive(Debug, Default)]
 pub struct StartupState {
     pub(crate) history: crate::history_store::HistoryState,
+    /// What to tell the user about a history or settings file that could not be read.
     pub(crate) history_warning: Option<String>,
     pub session: Option<SessionState>,
     pub keymap_overrides: KeymapOverrides,
@@ -523,61 +526,82 @@ fn session_loop(
     receiver: Receiver<SessionCommand>,
     initial_sender: mpsc::SyncSender<StartupState>,
 ) {
-    let path = session_path();
-    let session_read_path = path
-        .clone()
-        .filter(|path| path.exists())
-        .or_else(legacy_session_path);
-    let session = session_read_path.as_deref().and_then(load_session);
+    let mut warnings = Vec::new();
+    let session = saved_file(session_path(), legacy_session_path()).and_then(|path| {
+        shared::read_toml::<SessionState>(&path).unwrap_or_else(|error| {
+            warnings.push(match shared::set_aside(&path) {
+                Ok(kept) => tr!(
+                    "The saved settings could not be read: {error}. They were moved to {path}, and Commander starts with its standard settings.",
+                    error,
+                    path = kept.display()
+                ),
+                Err(_) => tr!(
+                    "The saved settings in {path} could not be read: {error}. Commander starts with its standard settings.",
+                    path = path.display(),
+                    error
+                ),
+            });
+            None
+        })
+    });
     // Before anything here puts a message for the user into words.
     if let Some(language) = session.as_ref().and_then(|state| state.language.as_deref()) {
         dualpane_core::i18n::use_language(language);
     }
-    let history_read_path = crate::history_store::path()
-        .filter(|path| path.exists())
-        .or_else(|| legacy_state_directory().map(|directory| directory.join("history.json")));
-    let (history, history_warning) = history_read_path
-        .as_deref()
-        .map(crate::history_store::load)
+    let mut history_file = crate::history_store::path().map(SharedHistory::open);
+    let legacy_history = legacy_state_directory().map(|directory| directory.join("history.json"));
+    let (history, warning) = saved_file(crate::history_store::path(), legacy_history)
+        .map(|path| crate::history_store::load(&path))
         .unwrap_or_default();
-    let keymap_read_path = keymap_path()
-        .filter(|path| path.exists())
-        .or_else(legacy_keymap_path);
-    let initial = StartupState {
+    warnings.extend(warning);
+    let keymap_overrides = saved_file(keymap_path(), legacy_keymap_path())
+        .and_then(|path| {
+            // People write this file by hand, so it stays where it is until shortcuts are saved.
+            shared::read_toml::<KeymapOverrides>(&path).unwrap_or_else(|error| {
+                warnings.push(tr!(
+                    "The keyboard shortcuts in {path} could not be read: {error}. Commander uses its standard shortcuts.",
+                    path = path.display(),
+                    error
+                ));
+                None
+            })
+        })
+        .unwrap_or_default();
+    let mut session_file = session_path().map(|path| {
+        let own = session.clone().unwrap_or_default();
+        Shared::new(path, own, shared::merge_session)
+    });
+    let mut keymap_file =
+        keymap_path().map(|path| Shared::new(path, keymap_overrides.clone(), shared::merge_keymap));
+    let _ = initial_sender.send(StartupState {
         history,
-        history_warning,
+        history_warning: (!warnings.is_empty()).then(|| warnings.join("\n")),
         session,
-        keymap_overrides: keymap_read_path
-            .as_deref()
-            .and_then(load_keymap_overrides)
-            .unwrap_or_default(),
-    };
-    let _ = initial_sender.send(initial);
+        keymap_overrides,
+    });
 
     while let Ok(command) = receiver.recv() {
         match command {
             SessionCommand::Keymap(overrides, reply) => {
-                let result = keymap_path()
-                    .ok_or_else(|| tr("No configuration directory is available").to_owned())
-                    .and_then(|path| {
-                        let contents = toml_edit::ser::to_string_pretty(&overrides)
-                            .map_err(|error| error.to_string())?;
-                        crate::history_store::write_atomic(&path, contents.as_bytes())
-                            .map_err(|error| error.to_string())
-                    });
-                reply(result);
+                reply(
+                    keymap_file
+                        .as_mut()
+                        .ok_or_else(|| tr("No configuration directory is available").to_owned())
+                        .and_then(|file| file.save(overrides)),
+                );
             }
             SessionCommand::Save(state) => {
-                if let Some(path) = path.as_deref()
-                    && let Err(error) = save_session(path, &state)
+                if let Some(file) = &mut session_file
+                    && let Err(error) = file.save(*state)
                 {
                     tracing::warn!(%error, "failed to persist session");
                 }
             }
             SessionCommand::History(state, acknowledgement) => {
-                let result = crate::history_store::path()
+                let result = history_file
+                    .as_mut()
                     .ok_or_else(|| tr("No history state directory is available").to_owned())
-                    .and_then(|path| crate::history_store::save(&path, &state));
+                    .and_then(|file| file.save(*state));
                 if let Err(error) = &result {
                     tracing::error!(%error, "failed to persist undo history");
                 }
@@ -628,32 +652,9 @@ fn legacy_keymap_path() -> Option<PathBuf> {
     Some(project.config_dir().join("keymaps.toml"))
 }
 
-fn load_keymap_overrides(path: &Path) -> Option<KeymapOverrides> {
-    let contents = fs::read_to_string(path).ok()?;
-    match toml_edit::de::from_str(&contents) {
-        Ok(overrides) => Some(overrides),
-        Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "ignoring invalid keymap overrides");
-            None
-        }
-    }
-}
-
-fn load_session(path: &Path) -> Option<SessionState> {
-    let contents = fs::read_to_string(path).ok()?;
-    match toml_edit::de::from_str(&contents) {
-        Ok(state) => Some(state),
-        Err(error) => {
-            tracing::warn!(%error, path = %path.display(), "ignoring invalid session state");
-            None
-        }
-    }
-}
-
-fn save_session(path: &Path, state: &SessionState) -> Result<(), Box<dyn std::error::Error>> {
-    let contents = toml_edit::ser::to_string_pretty(state)?;
-    crate::history_store::write_atomic(path, contents.as_bytes())?;
-    Ok(())
+/// The file to read at startup: the one in use, or the one an earlier version left.
+fn saved_file(path: Option<PathBuf>, legacy: Option<PathBuf>) -> Option<PathBuf> {
+    path.filter(|path| path.exists()).or(legacy)
 }
 
 #[cfg(test)]

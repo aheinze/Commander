@@ -3,6 +3,17 @@ use super::*;
 
 const RUNNING: &str = mark("In progress");
 
+impl RetryState {
+    /// Those of `sources` that a trash or delete job did not remove.
+    pub(super) fn open(&self, sources: &[VPath]) -> Vec<VPath> {
+        sources
+            .iter()
+            .filter(|source| !self.removed.contains(*source))
+            .cloned()
+            .collect()
+    }
+}
+
 impl OperationStatus {
     pub(super) fn is_active(&self) -> bool {
         matches!(
@@ -15,6 +26,30 @@ impl OperationStatus {
     // history, cut sources and retry records. Those still need this entry.
     pub(super) fn is_finished(&self) -> bool {
         !self.is_active() && (!matches!(self.kind, OperationKind::Files(_)) || self.recovery.ready)
+    }
+
+    /// What to start again: only the items a trash or delete job left behind.
+    /// Copies and moves recognize their finished items themselves.
+    pub(super) fn open_retry(&self) -> OperationRetry {
+        let mut retry = self.retry.clone();
+        if let OperationRetry::Trash { sources, .. } | OperationRetry::Delete { sources, .. } =
+            &mut retry
+        {
+            *sources = self.recovery.open(sources);
+        }
+        retry
+    }
+
+    /// Whether a trash or delete job removed all of its items.
+    pub(super) fn nothing_left(&self) -> bool {
+        match &self.retry {
+            OperationRetry::Trash { sources, .. } | OperationRetry::Delete { sources, .. } => {
+                sources
+                    .iter()
+                    .all(|source| self.recovery.removed.contains(source))
+            }
+            _ => false,
+        }
     }
 
     fn display_paths(&self) -> (String, Option<String>) {
@@ -312,19 +347,23 @@ impl JobPresentation {
             can_retry: matches!(operation.state, JobState::Cancelled | JobState::Failed)
                 && !operation.recovery.retried
                 && finished
+                && !operation.nothing_left()
                 && !matches!(
                     operation.kind,
                     OperationKind::ExtractArchive
                         | OperationKind::SecureDelete
                         | OperationKind::UpdateArchive
                 ),
-            administrator: (finished && operation.recovery.denied && !operation.recovery.retried)
-                .then_some(match operation.retry {
-                    OperationRetry::Trash { .. } | OperationRetry::Delete { .. } => {
-                        tr("Delete as Administrator…")
-                    }
-                    _ => tr("Continue as Administrator…"),
-                }),
+            administrator: (finished
+                && operation.recovery.denied
+                && !operation.recovery.retried
+                && !operation.nothing_left())
+            .then_some(match operation.retry {
+                OperationRetry::Trash { .. } | OperationRetry::Delete { .. } => {
+                    tr("Delete as Administrator…")
+                }
+                _ => tr("Continue as Administrator…"),
+            }),
             finished,
         }
     }

@@ -36,6 +36,11 @@ impl OperationEngine {
         self
     }
 
+    #[must_use]
+    pub fn journal_directory(&self) -> Option<&std::path::Path> {
+        self.journal_directory.as_deref()
+    }
+
     /// The same service working on another view of the files.
     #[must_use]
     pub fn with_vfs(&self, vfs: Arc<dyn Vfs>) -> Self {
@@ -315,10 +320,11 @@ impl OperationEngine {
                     events.clone(),
                     (plan.total_bytes, sources.len() as u64),
                 );
-                let mut outcome = trash_sources(&*vfs, &sources, &control, |progress| {
+                // The scan only counts. What it could not read still moves with its
+                // folder, and a missing item is reported by the move itself.
+                let outcome = trash_sources(&*vfs, &sources, &control, |progress| {
                     emitter.advanced(progress.bytes, progress.items_finished, Some(progress.path));
                 })?;
-                outcome.errors.extend(plan.errors);
                 emitter.flush();
                 Ok(outcome)
             },
@@ -346,7 +352,7 @@ impl OperationEngine {
                     events.clone(),
                     (plan.total_bytes, plan.entries.len() as u64),
                 );
-                let mut outcome = delete_permanently(
+                let outcome = delete_permanently(
                     &*vfs,
                     &sources,
                     confirmed_item_count,
@@ -359,7 +365,6 @@ impl OperationEngine {
                         );
                     },
                 )?;
-                outcome.errors.extend(plan.errors);
                 emitter.flush();
                 Ok(outcome)
             },

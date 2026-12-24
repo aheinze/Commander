@@ -105,6 +105,10 @@ fn gtk_german_texts_fit_the_window_and_dialogs() {
     let app = &gallery.app;
     let window = app.widget();
     window.set_default_size(1280, 820);
+    // The toolbar follows a new size after a moment.
+    wait(|| {
+        window.width() == 1280 && app.model().window_width == window.surface().unwrap().width()
+    });
     gallery.settle(500);
     let mut look = Look::default();
     gallery.capture("main");

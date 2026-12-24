@@ -271,6 +271,17 @@ pub fn find(
             }
         }
         for (digest, mut files) in hashes.into_iter().filter(|(_, files)| files.len() > 1) {
+            // GVfs shows a link to a file as that file. It is no second copy.
+            files.retain(|file| match crate::gvfs_fs::is_remote_link(&file.path) {
+                Ok(link) => !link,
+                Err(error) => {
+                    result.warning(error.to_string());
+                    false
+                }
+            });
+            if files.len() < 2 {
+                continue;
+            }
             files.sort_by(|a, b| a.path.cmp(&b.path));
             result.groups.push(DuplicateGroup {
                 size,

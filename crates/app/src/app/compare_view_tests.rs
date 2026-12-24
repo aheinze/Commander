@@ -18,6 +18,118 @@ fn wait_until(mut ready: impl FnMut() -> bool) {
     }
 }
 
+fn tree(root: &VPath) -> BTreeMap<std::path::PathBuf, String> {
+    let mut found = BTreeMap::new();
+    let mut pending = vec![root.as_path().to_owned()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let contents = if path.is_dir() {
+                pending.push(path.clone());
+                String::new()
+            } else {
+                std::fs::read_to_string(&path).unwrap()
+            };
+            found.insert(
+                path.strip_prefix(root.as_path()).unwrap().to_owned(),
+                contents,
+            );
+        }
+    }
+    found
+}
+
+#[test]
+fn undo_reverses_a_sync_and_its_originals_never_stop_a_mirror() {
+    use crate::fault_fs::FaultFs;
+    let fixture = tempfile::tempdir().unwrap();
+    let [left, right] = ["left", "right"].map(|name| VPath::from(fixture.path().join(name)));
+    let write = |root: &VPath, name: &str, contents: &str| {
+        let path = root.as_path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, contents).unwrap();
+    };
+    write(&left, "docs/report", "second version");
+    write(&right, "docs/report", "first");
+    write(&left, "new/folder/file", "new");
+    write(&right, "extra/old", "old");
+    // Its trash is in the folder of the test.
+    let vfs = Arc::new(FaultFs::new(
+        left.join_name(OsStr::new("none")),
+        fixture.path().join("trash"),
+    ));
+    let engine =
+        OperationEngine::new(vfs.clone()).with_journal_directory(fixture.path().join("jobs"));
+    let sync = || {
+        let cancel = CancelToken::new();
+        let none = Exclusions::parse("").unwrap();
+        let entries = compare_filtered(vfs.as_ref(), &left, &right, true, &none, &cancel).unwrap();
+        let direction = SyncDirection::LeftToRight;
+        let review = Review::new(
+            left.clone(),
+            right.clone(),
+            entries,
+            direction,
+            true,
+            true,
+            none,
+        );
+        let mut record = SyncRecord::default();
+        let plan = review.unwrap().into_plan();
+        execute_recorded(
+            vfs.as_ref(),
+            &engine,
+            &plan,
+            &cancel,
+            &mut record,
+            |_, _| {},
+        )
+        .unwrap();
+        undo_entries(vfs.as_ref(), record)
+    };
+    let hidden = || {
+        tree(&right)
+            .into_keys()
+            .filter(|path| path.to_string_lossy().contains(".commander-undo-"))
+            .count()
+    };
+    let before = tree(&right);
+    let mut history = sync();
+    assert_eq!(history.len(), 2);
+    assert_eq!(hidden(), 1);
+    let synced = tree(&right);
+    let replay = |history: &mut Vec<HistoryEntry>, direction| {
+        for entry in history.iter_mut().rev() {
+            fileops::apply_history(engine.clone(), vfs.as_ref(), entry, direction).unwrap();
+        }
+        history.reverse();
+    };
+    replay(&mut history, HistoryDirection::Undo);
+    assert_eq!(tree(&right), before);
+    replay(&mut history, HistoryDirection::Redo);
+    assert_eq!(tree(&right), synced);
+
+    // A mirror takes the original along, and undoing both restores everything.
+    std::fs::remove_dir_all(left.as_path().join("docs")).unwrap();
+    let mut mirrored = sync();
+    assert_eq!(mirrored.len(), 1);
+    assert!(!right.as_path().join("docs").exists());
+    replay(&mut mirrored, HistoryDirection::Undo);
+    assert_eq!(tree(&right), synced);
+    replay(&mut history, HistoryDirection::Undo);
+    assert_eq!(tree(&right), before);
+
+    // Once Undo no longer needs it, the original goes like that of any copy.
+    write(&left, "docs/report", "third version");
+    let history = sync();
+    assert_eq!(hidden(), 1);
+    let Some(HistoryEntry::Replaced { backups, .. }) = history.first() else {
+        panic!("{history:?}");
+    };
+    assert_eq!(fileops::discard_backups(vfs.as_ref(), backups), 1);
+    assert_eq!(hidden(), 0);
+}
+
 #[test]
 #[ignore = "requires an isolated GTK session; run in the native suite"]
 fn gtk_compare_reviews_directions_mirror_contents_and_rejects_stale_plans() {
@@ -139,6 +251,12 @@ fn gtk_compare_reviews_directions_mirror_contents_and_rejects_stale_plans() {
     );
     app.widget().visible_dialog().unwrap().close();
     wait_until(|| state.closed.get());
+    assert_eq!(app.model().undo_stack.len(), 1);
+    app.emit(AppMsg::ExecuteCommand(CommandId::Undo));
+    wait_until(|| std::fs::read(right.join("notes.txt")).is_ok_and(|text| text == b"BBBB"));
+    wait_until(|| !right.join("new folder").exists());
+    assert!(right.join("extra folder/keep.txt").exists());
+    wait_until(|| app.model().undo_stack.is_empty());
     app.widget().close();
 }
 

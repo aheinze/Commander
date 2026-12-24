@@ -1,5 +1,6 @@
 //! Cursor movement, type-ahead, and selection commands on the active pane.
 
+use super::model_navigation::LinkUse;
 use super::*;
 
 impl PaneState {
@@ -12,6 +13,18 @@ impl PaneState {
                     .position(|column| &column.path == path)
             })
             .or_else(|| self.miller_columns.len().checked_sub(1))
+    }
+
+    /// The column and row that show this file.
+    pub(super) fn miller_row_of(&self, path: &VPath) -> Option<(usize, u32)> {
+        if self.view_mode != PaneViewMode::Columns {
+            return None;
+        }
+        let parent = path.parent()?;
+        let mut columns = self.miller_columns.iter();
+        let column = columns.position(|column| column.path == parent)?;
+        let listing = self.miller_columns[column].listing.as_ref()?;
+        Some((column, listing.row_of(path.file_name()?)?))
     }
 
     pub(super) fn focus_miller_column(&mut self, column: usize) {
@@ -29,6 +42,11 @@ impl PaneState {
             .as_ref()
             .and_then(|listing| listing.row(current.selected_row? as usize))
             .map(|entry| (current.path.join_name(entry.name()), entry.kind()));
+        self.pending_link.take_if(|(link, _)| {
+            self.miller_focus
+                .as_ref()
+                .is_none_or(|(path, _)| path != link)
+        });
     }
 
     pub(super) fn reconcile_miller_focus(&mut self) {
@@ -47,24 +65,30 @@ impl PaneState {
     }
 
     /// Discard a branch without leaving a cancelled listing/filter marked busy.
+    /// What the remaining columns still need is started again after this message.
     pub(super) fn truncate_miller_branch(&mut self, length: usize) {
         if self.miller_columns.len() <= length {
             return;
         }
         self.remember_navigation();
-        if let Some(cancel) = self.miller_cancel.take() {
-            cancel.cancel();
-        }
+        self.interrupt_miller();
         self.miller_generation = self.miller_generation.wrapping_add(1);
         self.miller_columns.truncate(length);
-        self.loading = false;
-        self.filtering = false;
         // Ancestors were unfiltered; the discarded leaf owned this query.
         self.filter_query.clear();
+        self.loading = false;
+        self.filtering = false;
         for column in &mut self.miller_columns {
             column.loading = false;
         }
         self.reconcile_miller_focus();
+    }
+
+    pub(super) fn interrupt_miller(&mut self) {
+        if let Some(cancel) = self.miller_cancel.take() {
+            cancel.cancel();
+            self.miller_interrupted = Some(self.loading);
+        }
     }
 
     // Use display order (including expanded folders), not SelectionKey order.
@@ -100,8 +124,7 @@ impl PaneState {
                         .rows()
                         .enumerate()
                         .filter(move |(_, entry)| {
-                            self.selection
-                                .contains(&SelectionKey::for_entry(listing.parent(), entry))
+                            self.selection.contains_entry(listing.parent(), entry)
                         })
                         .map(move |(row, entry)| {
                             (column, row as u32, listing.parent().join_name(entry.name()))
@@ -149,12 +172,7 @@ impl PaneState {
             .miller_columns
             .iter()
             .filter_map(|column| column.listing.as_ref())
-            .flat_map(|listing| {
-                listing
-                    .rows()
-                    .map(|entry| SelectionKey::for_entry(listing.parent(), entry))
-            })
-            .filter(|key| self.selection.contains(key))
+            .flat_map(|listing| view_position::selected_keys(&self.selection, listing))
             .collect();
         self.selection.retain_available(&available);
     }
@@ -166,12 +184,7 @@ impl PaneState {
         let available = self.miller_columns[column]
             .listing
             .iter()
-            .flat_map(|listing| {
-                listing
-                    .rows()
-                    .map(|entry| SelectionKey::for_entry(listing.parent(), entry))
-            })
-            .filter(|key| self.selection.contains(key))
+            .flat_map(|listing| view_position::selected_keys(&self.selection, listing))
             .collect();
         self.selection.retain_available(&available);
     }
@@ -203,19 +216,18 @@ impl PaneState {
         // Clicking an ancestor that is already open must not discard the rest
         // of the branch before its activation gets the chance to reuse it.
         if selection.len() == 1
-            && self.miller_columns.get(column + 1).is_some_and(|child| {
-                target
-                    .as_ref()
-                    .is_some_and(|(path, kind)| kind.is_directory() && child.path == *path)
-            })
+            && self
+                .miller_columns
+                .get(column + 1)
+                .is_some_and(|child| target.as_ref().is_some_and(|(path, _)| child.path == *path))
             && current
                 .listing
                 .as_ref()
                 .zip(row)
                 .is_some_and(|(listing, row)| {
-                    listing.row(row as usize).is_some_and(|entry| {
-                        selection.contains(&SelectionKey::for_entry(listing.parent(), entry))
-                    })
+                    listing
+                        .row(row as usize)
+                        .is_some_and(|entry| selection.contains_entry(listing.parent(), entry))
                 })
         {
             self.miller_columns[column].selected_row = row;
@@ -302,6 +314,7 @@ impl AppModel {
             .as_ref()
             .and_then(|(path, _)| self.pane(pane).find_display_row_by_path(path));
         let state = self.pane_mut(pane);
+        state.relist = None;
         if let Some((row, key)) = row_and_key {
             state.cursor_row = row;
             if !state.selection.contains(&key) {
@@ -437,11 +450,13 @@ impl AppModel {
             PaneViewMode::List if delta < 0 => {
                 let _ = sender.input_sender().send(AppMsg::Up(pane));
             }
-            PaneViewMode::List => {
-                if let Some((path, EntryKind::Directory)) = self.focused_item(pane) {
-                    self.open_path(pane, EntryKind::Directory, path, sender);
+            PaneViewMode::List => match self.focused_item(pane) {
+                Some((path, EntryKind::Directory)) => self.navigate(pane, path, sender),
+                Some((path, EntryKind::Symlink)) => {
+                    self.follow_link(pane, path, LinkUse::Enter, sender);
                 }
-            }
+                _ => {}
+            },
             PaneViewMode::Columns if extend => {
                 self.move_miller_cursor(pane, delta.signum(), true);
             }
@@ -453,15 +468,7 @@ impl AppModel {
                         .map(|row| (column, row))
                 });
                 if let Some((column, row)) = target {
-                    self.open_miller_row(pane, column, row, true, sender);
-                    if let Some(next_row) = self
-                        .pane(pane)
-                        .miller_columns
-                        .get(column + 1)
-                        .and_then(|next| next.selected_row)
-                    {
-                        self.set_miller_cursor(pane, column + 1, next_row, false);
-                    }
+                    self.enter_miller_row(pane, column, row, sender);
                 }
             }
         }
@@ -540,11 +547,10 @@ impl AppModel {
             return;
         }
         let keep_branch = !extend
-            && state.miller_columns.get(column + 1).is_some_and(|child| {
-                target
-                    .as_ref()
-                    .is_some_and(|(path, kind)| kind.is_directory() && child.path == *path)
-            });
+            && state
+                .miller_columns
+                .get(column + 1)
+                .is_some_and(|child| target.as_ref().is_some_and(|(path, _)| child.path == *path));
         if !keep_branch {
             state.truncate_miller_branch(column + 1);
         }
@@ -654,16 +660,14 @@ impl AppModel {
             new
         };
         let keys = if extend {
-            let start = anchor.min(new);
-            let end = anchor.max(new);
-            (start..=end)
-                .filter_map(|row| self.selection_key_at(pane, row))
-                .collect::<Vec<_>>()
+            self.pane(pane)
+                .display_keys(anchor.min(new) as usize..=anchor.max(new) as usize)
         } else {
             Vec::new()
         };
         let state = self.pane_mut(pane);
         state.cursor_row = new;
+        state.relist = None;
         let keep_marks = !extend && state.selection.is_marked();
         state.range_anchor = extend.then_some(anchor);
         if extend {
@@ -696,6 +700,7 @@ impl AppModel {
         }
         state.selection.toggle(key);
         state.selection_revision = state.selection_revision.wrapping_add(1);
+        state.relist = None;
         state.range_anchor = None;
         if length > 0 {
             state.cursor_row = state
@@ -820,6 +825,7 @@ impl AppModel {
         state.selection = selection;
         state.selection_revision = state.selection_revision.wrapping_add(1);
         if let Some(cursor_row) = cursor_row {
+            state.relist = None;
             state.cursor_row = cursor_row;
             state.range_anchor = preserved_anchor;
         }

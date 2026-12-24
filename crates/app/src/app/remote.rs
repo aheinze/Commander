@@ -555,27 +555,44 @@ pub(super) fn looks_like_auth_failure(error: &str) -> bool {
 /// Removes the passwords GVfs stored in the keyring for the address's server.
 /// Returns how many entries were cleared.
 pub(super) fn forget_remote_password(uri: &str) -> Result<usize, String> {
+    forget_password_with("secret-tool".as_ref(), uri)
+}
+
+fn forget_password_with(tool: &OsStr, uri: &str) -> Result<usize, String> {
     let mut cleared = 0;
     for attributes in keyring_queries(uri)? {
-        let matches = Command::new("secret-tool")
+        let matches = Command::new(tool)
             .args(["search", "--all"])
             .args(&attributes)
             .output()
             .map_err(|error| tr!("secret-tool is not available: {error}", error))?;
-        cleared += String::from_utf8_lossy(&matches.stdout)
+        let found = String::from_utf8_lossy(&matches.stdout)
             .lines()
             .filter(|line| line.starts_with("[/org/freedesktop/secrets/"))
             .count();
-        let status = Command::new("secret-tool")
+        cleared += found;
+        let output = Command::new(tool)
             .arg("clear")
             .args(&attributes)
-            .status()
+            .output()
             .map_err(|error| tr!("secret-tool is not available: {error}", error))?;
-        if !status.success() {
-            return Err(tr!(
-                "Could not clear the saved password for {attributes}",
-                attributes = attributes[3]
-            ));
+        let reason = String::from_utf8_lossy(&output.stderr);
+        let reason = reason.trim();
+        // It also fails, but without a word, if there was nothing to clear.
+        if !output.status.success() && (found > 0 || !reason.is_empty()) {
+            let server = &attributes[3];
+            return Err(if reason.is_empty() {
+                tr!(
+                    "Could not clear the saved password for {attributes}",
+                    attributes = server
+                )
+            } else {
+                tr!(
+                    "Could not clear the saved password for {server}: {reason}",
+                    server,
+                    reason
+                )
+            });
         }
     }
     Ok(cleared)
@@ -1314,6 +1331,36 @@ mod tests {
             keyring_queries("ftp://anonymous@server/").unwrap(),
             [["protocol", "ftp", "server", "server"]]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn forgetting_a_password_that_is_not_stored_succeeds() {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = tempfile::tempdir().unwrap();
+        let tool = folder.path().join("secret-tool");
+        // Behaves like the real one for a server that has a password (`known`),
+        // one whose password stays (`stuck`), and without a keyring (`broken`).
+        std::fs::write(
+            &tool,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             *broken*) echo 'secret-tool: Cannot reach the keyring' >&2; exit 1 ;;\n\
+             search*known*|search*stuck*) echo '[/org/freedesktop/secrets/collection/login/1]' ;;\n\
+             clear*known*) exit 0 ;;\n\
+             *) exit 1 ;;\n\
+             esac\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let forget = |uri: &str| forget_password_with(tool.as_os_str(), uri);
+        assert_eq!(forget("sftp://alice@known/home"), Ok(1));
+        assert_eq!(forget("sftp://alice@other/home"), Ok(0));
+        // Under one of the two spellings of the server there is nothing.
+        assert_eq!(forget("sftp://alice@other.local/home"), Ok(0));
+        assert!(forget("sftp://alice@stuck/home").is_err());
+        let error = forget("sftp://alice@broken/home").unwrap_err();
+        assert!(error.contains("Cannot reach the keyring"), "{error}");
     }
 
     #[test]

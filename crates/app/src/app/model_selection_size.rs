@@ -166,9 +166,8 @@ fn measure_selected_entries_with_extra(
             cancel
                 .check()
                 .map_err(|_| tr("Size calculation cancelled").to_owned())?;
-            let key = SelectionKey::for_entry(listing.parent(), entry);
-            if selection.contains(&key) {
-                found.insert(key);
+            if selection.contains_entry(listing.parent(), entry) {
+                found.insert(SelectionKey::for_entry(listing.parent(), entry));
                 paths.insert(listing.parent().join_name(entry.name()));
             }
         }

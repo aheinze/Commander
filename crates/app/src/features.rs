@@ -1,4 +1,5 @@
 use dualpane_core::tr;
+use image::ImageDecoder as _;
 use std::io::{BufReader, Read};
 
 use dualpane_core::{CancelToken, EntryKind, VPath};
@@ -86,9 +87,8 @@ pub fn convert_image(
     }
     let image = reader
         .with_guessed_format()
-        .map_err(|error| error.to_string())?
-        .decode()
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| error.to_string())
+        .and_then(|reader| decode_upright(reader).map_err(|error| error.to_string()))?;
     cancel
         .check()
         .map_err(|_| tr("Image conversion cancelled").to_owned())?;
@@ -98,6 +98,21 @@ pub fn convert_image(
     image
         .write_to(&mut writer, format.image_format())
         .map_err(|error| error.to_string())
+}
+
+/// Turns the picture the way its camera noted, because the converted file does
+/// not keep that note.
+fn decode_upright(
+    reader: image::ImageReader<impl std::io::BufRead + std::io::Seek>,
+) -> image::ImageResult<image::DynamicImage> {
+    let mut decoder = reader.into_decoder()?;
+    let mut limits = image::Limits::default();
+    limits.reserve(decoder.total_bytes())?;
+    decoder.set_limits(limits)?;
+    let orientation = decoder.orientation()?;
+    let mut image = image::DynamicImage::from_decoder(decoder)?;
+    image.apply_orientation(orientation);
+    Ok(image)
 }
 
 const READ_BUFFER_SIZE: usize = 128 * 1_024;
@@ -165,5 +180,33 @@ mod tests {
         )
         .expect("compare");
         assert_eq!(compared[0].status, CompareStatus::Different);
+    }
+
+    #[test]
+    fn converted_photos_stay_upright() {
+        let fixture = tempfile::tempdir().unwrap();
+        let (source, converted) = (
+            fixture.path().join("photo.jpg"),
+            fixture.path().join("photo.png"),
+        );
+        let mut plain = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(40, 20)
+            .write_to(&mut plain, image::ImageFormat::Jpeg)
+            .unwrap();
+        let plain = plain.into_inner();
+        // An Exif block with orientation 6: turned a quarter to the right.
+        let exif = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0";
+        let length = u16::try_from(exif.len() + 2).unwrap().to_be_bytes();
+        let photo = [&plain[..2], &[0xff, 0xe1], &length, exif, &plain[2..]].concat();
+        fs::write(&source, photo).unwrap();
+        super::convert_image(
+            &LocalFs,
+            &source.as_path().into(),
+            &converted.as_path().into(),
+            super::ImageOutputFormat::Png,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        assert_eq!(image::image_dimensions(converted).unwrap(), (20, 40));
     }
 }

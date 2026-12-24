@@ -152,18 +152,14 @@ impl AppModel {
         let Some(operation) = self.operations.get(&id) else {
             return;
         };
-        if !operation.recovery.denied || operation.recovery.retried {
+        if !operation.recovery.denied || operation.recovery.retried || operation.nothing_left() {
             return;
         }
         let error = operation.error.clone().unwrap_or_default();
         let action = match &operation.retry {
             OperationRetry::Trash { pane, sources } => AdminAction::Delete {
                 pane: *pane,
-                sources: sources
-                    .iter()
-                    .filter(|source| !operation.recovery.trashed.contains(source))
-                    .cloned()
-                    .collect(),
+                sources: operation.recovery.open(sources),
             },
             _ => AdminAction::Job(id),
         };
@@ -301,15 +297,15 @@ impl AppModel {
             destructive: true,
         };
         Some(match action {
-            AdminAction::Job(id) => match &self.operations.get(id)?.retry {
+            AdminAction::Job(id) => match self.operations.get(id)?.open_retry() {
                 OperationRetry::Copy {
                     sources,
                     destination,
                     ..
                 } => Description {
                     note: Some(REPLACED),
-                    to: Some(destination.clone()),
-                    ..plain(tr("Copy"), sources.clone())
+                    to: Some(destination),
+                    ..plain(tr("Copy"), sources)
                 },
                 OperationRetry::Move {
                     sources,
@@ -317,10 +313,10 @@ impl AppModel {
                     ..
                 } => Description {
                     note: Some(REPLACED),
-                    to: Some(destination.clone()),
-                    ..plain(tr("Move"), sources.clone())
+                    to: Some(destination),
+                    ..plain(tr("Move"), sources)
                 },
-                OperationRetry::Delete { sources, .. } => deletion(sources.clone()),
+                OperationRetry::Delete { sources, .. } => deletion(sources),
                 _ => return None,
             },
             AdminAction::Delete { sources, .. } => Description {

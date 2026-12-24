@@ -9,7 +9,7 @@ pub(super) fn overridden_session(
     override_path.map_or_else(
         || saved.clone(),
         |path| PaneSession {
-            tabs: vec![path.to_string()],
+            tabs: vec![path.to_storage_string()],
             active_tab: 0,
             view_mode: saved.view_mode,
             sort_key: saved.sort_key,
@@ -119,34 +119,18 @@ pub(super) fn launch_custom_tool(
         return Err(tr!("{name} has an empty command", name = tool.name));
     }
     let launch = |path: &VPath, include_all: bool| -> Result<(), String> {
-        let path_text = path.to_string();
-        let name = path
-            .file_name()
-            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-        let parent = path
-            .parent()
-            .map_or_else(String::new, |path| path.to_string());
         let mut expanded = Vec::new();
         for token in &tokens {
             if token == "%paths%" && include_all {
-                expanded.extend(paths.iter().map(ToString::to_string));
+                expanded.extend(paths.iter().map(|path| path.as_path().into()));
             } else {
-                expanded.push(
-                    token
-                        .replace("%path%", &path_text)
-                        .replace("%name%", &name)
-                        .replace("%parent%", &parent)
-                        .replace("%paths%", &path_text),
-                );
+                expanded.push(expand_placeholders(token, path));
             }
         }
         let (program, arguments) = expanded
             .split_first()
             .ok_or_else(|| tr!("{name} has an empty command", name = tool.name))?;
-        std::process::Command::new(program)
-            .args(arguments)
-            .spawn()
-            .map(drop)
+        launch_detached(Command::new(program).args(arguments))
             .map_err(|error| tr!("Could not launch {name}: {error}", name = tool.name, error))
     };
     if tokens.iter().any(|token| token == "%paths%") {
@@ -167,19 +151,62 @@ pub(super) fn launch_custom_tool(
     ))
 }
 
+/// Fills in the file, as the bytes it is really called. A placeholder that is
+/// part of a file name stays as it is.
+fn expand_placeholders(token: &str, path: &VPath) -> OsString {
+    let parent = path.parent();
+    let values = [
+        ("%path%", path.as_path().as_os_str()),
+        ("%paths%", path.as_path().as_os_str()),
+        ("%name%", path.file_name().unwrap_or_default()),
+        (
+            "%parent%",
+            parent
+                .as_ref()
+                .map_or(OsStr::new(""), |parent| parent.as_path().as_os_str()),
+        ),
+    ];
+    let mut expanded = OsString::new();
+    let mut rest = token;
+    while let Some(start) = rest.find('%') {
+        expanded.push(&rest[..start]);
+        rest = &rest[start..];
+        if let Some((placeholder, value)) = values.iter().find(|(name, _)| rest.starts_with(name)) {
+            expanded.push(value);
+            rest = &rest[placeholder.len()..];
+        } else {
+            expanded.push("%");
+            rest = &rest[1..];
+        }
+    }
+    expanded.push(rest);
+    expanded
+}
+
+/// Starts another program and collects it when it ends, or it would stay in the
+/// process list until Commander quits.
+pub(super) fn launch_detached(command: &mut Command) -> std::io::Result<()> {
+    let mut child = command.spawn()?;
+    let _ = thread::Builder::new()
+        .name("commander-launched".to_owned())
+        .spawn(move || child.wait());
+    Ok(())
+}
+
 pub(super) fn wildcard_matches(pattern: &str, candidate: &str) -> bool {
-    let pattern = pattern.as_bytes();
-    let candidate = candidate.as_bytes();
+    // Characters, not bytes: “?” stands for one of them, also in “ä”.
+    let pattern: Vec<char> = pattern.chars().collect();
+    let candidate: Vec<char> = candidate.chars().collect();
     let (mut pattern_index, mut candidate_index) = (0, 0);
     let (mut star, mut star_candidate) = (None, 0);
     while candidate_index < candidate.len() {
         if pattern
             .get(pattern_index)
-            .is_some_and(|byte| *byte == b'?' || Some(byte) == candidate.get(candidate_index))
+            .is_some_and(|wanted| *wanted == '?' || Some(wanted) == candidate.get(candidate_index))
         {
             pattern_index += 1;
             candidate_index += 1;
-        } else if pattern.get(pattern_index) == Some(&b'*') {
+        } else if pattern.get(pattern_index) == Some(&'*') {
             star = Some(pattern_index);
             pattern_index += 1;
             star_candidate = candidate_index;
@@ -191,7 +218,7 @@ pub(super) fn wildcard_matches(pattern: &str, candidate: &str) -> bool {
             return false;
         }
     }
-    pattern[pattern_index..].iter().all(|byte| *byte == b'*')
+    pattern[pattern_index..].iter().all(|wanted| *wanted == '*')
 }
 
 pub(super) fn format_timestamp(seconds: i64) -> String {
@@ -390,6 +417,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn custom_tools_get_the_real_file_names_and_do_not_linger() {
+        use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+        let folder = tempfile::tempdir().unwrap();
+        let name = OsString::from_vec(b"Caf\xe9 %name%.txt".to_vec());
+        let path = VPath::from(folder.path().join(&name));
+        assert_eq!(
+            expand_placeholders("100% %name%|%parent%|%other%", &path).as_bytes(),
+            [
+                b"100% ",
+                name.as_bytes(),
+                b"|",
+                folder.path().as_os_str().as_bytes(),
+                b"|%other%"
+            ]
+            .concat()
+        );
+
+        let output = folder.path().join("arguments");
+        let tool = CustomToolSession {
+            name: "Record".to_owned(),
+            command: format!(
+                "sh -c 'echo $$ > \"$0.pid\"; printf \"%s\\n\" \"$@\" > \"$0.new\"; mv \"$0.new\" \"$0\"' {} %path% %paths%",
+                output.display()
+            ),
+            applies_to: "both".to_owned(),
+            extensions: String::new(),
+            enabled: true,
+        };
+        launch_custom_tool(&tool, std::slice::from_ref(&path)).unwrap();
+        let ended = |ready: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !ready() {
+                assert!(Instant::now() < deadline, "the tool did not end");
+                thread::sleep(Duration::from_millis(5));
+            }
+        };
+        ended(&|| output.exists());
+        let line = [path.as_path().as_os_str().as_bytes(), b"\n"].concat();
+        assert_eq!(std::fs::read(&output).unwrap(), line.repeat(2));
+        let pid = std::fs::read_to_string(folder.path().join("arguments.pid")).unwrap();
+        let process = std::path::Path::new("/proc").join(pid.trim());
+        ended(&|| !process.exists());
+    }
+
+    #[test]
     fn sizes_are_human_readable() {
         assert_eq!(format_size(1_536, EntryKind::File), "1.5 KiB");
         assert_eq!(format_size(10, EntryKind::Directory), "—");
@@ -418,6 +490,9 @@ mod tests {
         assert!(wildcard_matches("*.rs", "selection.rs"));
         assert!(wildcard_matches("file-??", "file-42"));
         assert!(!wildcard_matches("*.rs", "selection.toml"));
+        assert!(wildcard_matches("?.txt", "ä.txt"));
+        assert!(!wildcard_matches("??.txt", "ä.txt"));
+        assert!(wildcard_matches("*ü?.jpg", "Grüße/Tür.jpg"));
     }
 
     #[test]

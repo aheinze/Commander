@@ -312,15 +312,16 @@ pub fn load_thumbnail(
         (rgba.into_raw(), width, height)
     };
     cancel.check().map_err(|_| ThumbnailError::Cancelled)?;
-    if let Some(local) = vfs.local_file(path) {
-        cache::store_cached(&local, max_edge, &rgba_vec, width, height);
-    }
-    Ok(Thumbnail {
+    let thumbnail = Thumbnail {
         rgba: Arc::from(rgba_vec),
         width,
         height,
         fingerprint,
-    })
+    };
+    if let Some(local) = vfs.local_file(path) {
+        cache::store_cached(&local, max_edge, &thumbnail);
+    }
+    Ok(thumbnail)
 }
 
 /// Decoded preview data that can cross from a worker to the GTK thread.
@@ -592,7 +593,8 @@ fn read_text(
     if bytes.iter().take(8_192).any(|byte| *byte == 0) {
         return Ok(None);
     }
-    let content = String::from_utf8_lossy(&bytes).into_owned();
+    // Text widgets end at a NUL, which logs can contain after a crash.
+    let content = String::from_utf8_lossy(&bytes).replace('\0', "\u{fffd}");
     Ok(Some((content, truncated)))
 }
 
@@ -846,6 +848,24 @@ mod tests {
         };
         assert_eq!(content, source);
         assert!(highlights.is_empty());
+    }
+
+    #[test]
+    fn text_after_a_late_nul_is_still_shown() {
+        let directory = tempfile::tempdir().expect("temporary directory");
+        let path = directory.path().join("app.log");
+        fs::write(
+            &path,
+            [&vec![b'a'; 9_000][..], b"\0after the crash"].concat(),
+        )
+        .expect("write text");
+        let preview =
+            load_preview(&LocalFs, VPath::from(path), &CancelToken::new()).expect("preview text");
+        let PreviewPayload::Text { content, .. } = preview.payload else {
+            panic!("expected text");
+        };
+        assert!(!content.contains('\0'));
+        assert!(content.ends_with("\u{fffd}after the crash"));
     }
 
     #[test]

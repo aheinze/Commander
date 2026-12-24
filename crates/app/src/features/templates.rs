@@ -4,7 +4,7 @@ use dualpane_core::tr;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{self, Write as _};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 
 use dualpane_core::{SizeHint, VPath};
@@ -83,8 +83,21 @@ pub fn create_from_template(
             path = candidate.as_path().display()
         ));
     }
-    copy_template(vfs, template.as_path(), &candidate)
-        .map_err(|error| tr!("Could not create from template: {error}", error))?;
+    let mut copy = TemplateCopy {
+        vfs,
+        created: false,
+        result: None,
+        parents: Vec::new(),
+    };
+    if let Err(error) = copy.copy(template.as_path(), &candidate) {
+        // Half a template would only be in the way of the next attempt.
+        if copy.created
+            && let Ok(metadata) = vfs.stat(&candidate, false)
+        {
+            let _ = dualpane_engine::remove_tree(vfs, &candidate, metadata.kind);
+        }
+        return Err(tr!("Could not create from template: {error}", error));
+    }
     Ok(candidate)
 }
 
@@ -116,31 +129,76 @@ pub fn unique_template_name(destination_dir: &VPath, template_name: &str) -> Str
     template_name.to_owned()
 }
 
-/// Templates are the user's own files; only `destination` may need `vfs`.
-fn copy_template(vfs: &dyn Vfs, source: &Path, destination: &VPath) -> io::Result<()> {
-    let written = |error: VfsError| io::Error::other(error.to_string());
-    let metadata = fs::metadata(source)?;
-    if metadata.is_dir() {
-        vfs.create_dir(destination).map_err(written)?;
-        for entry in fs::read_dir(source)? {
-            let entry = entry?;
-            let target = destination.join_name(&entry.file_name());
-            copy_template(vfs, &entry.path(), &target)?;
+/// Templates are the user's own files; only what is created may need `vfs`.
+struct TemplateCopy<'a> {
+    vfs: &'a dyn Vfs,
+    /// The new item exists, so a failure has something to clean up.
+    created: bool,
+    /// Device and inode of a new folder, which can be inside its own template.
+    result: Option<(u64, u64)>,
+    /// The template's folders on the way to the current one.
+    parents: Vec<(u64, u64)>,
+}
+
+impl TemplateCopy<'_> {
+    fn copy(&mut self, source: &Path, destination: &VPath) -> io::Result<()> {
+        let written = |error: VfsError| io::Error::other(error.to_string());
+        let identity = |metadata: &fs::Metadata| (metadata.dev(), metadata.ino());
+        let metadata = match fs::metadata(source) {
+            // Links lend their contents. One that leads nowhere, or back to a
+            // folder around it, has none and is copied itself.
+            Err(_) if source.is_symlink() => return self.copy_link(source, destination),
+            result => result?,
+        };
+        if metadata.is_dir() {
+            if self.result == Some(identity(&metadata)) {
+                return Ok(());
+            }
+            if self.parents.contains(&identity(&metadata)) {
+                return self.copy_link(source, destination);
+            }
+            let children = fs::read_dir(source)?.collect::<io::Result<Vec<_>>>()?;
+            self.vfs.create_dir(destination).map_err(written)?;
+            if !self.created {
+                self.created = true;
+                self.result = fs::symlink_metadata(destination.as_path())
+                    .ok()
+                    .map(|metadata| identity(&metadata));
+            }
+            self.parents.push(identity(&metadata));
+            for child in children {
+                let target = destination.join_name(&child.file_name());
+                self.copy(&child.path(), &target)?;
+            }
+            self.parents.pop();
+            return Ok(());
         }
-        return Ok(());
+        let mut reader = fs::File::open(source)?;
+        let mut writer = self
+            .vfs
+            .create_write(destination, SizeHint::Exact(metadata.len()))
+            .map_err(written)?;
+        self.created = true;
+        io::copy(&mut reader, &mut writer)?;
+        writer.flush()?;
+        drop(writer);
+        // Script templates stay executable. Some servers have no permissions.
+        if let Err(error) = self
+            .vfs
+            .set_mode(destination, metadata.permissions().mode() & 0o777)
+        {
+            tracing::debug!(%destination, %error, "template permissions not copied");
+        }
+        Ok(())
     }
-    let mut reader = fs::File::open(source)?;
-    let mut writer = vfs
-        .create_write(destination, SizeHint::Exact(metadata.len()))
-        .map_err(written)?;
-    io::copy(&mut reader, &mut writer)?;
-    writer.flush()?;
-    drop(writer);
-    // Script templates stay executable. Some servers have no permissions.
-    if let Err(error) = vfs.set_mode(destination, metadata.permissions().mode() & 0o777) {
-        tracing::debug!(%destination, %error, "template permissions not copied");
+
+    fn copy_link(&mut self, source: &Path, destination: &VPath) -> io::Result<()> {
+        self.vfs
+            .create_symlink(&VPath::from(fs::read_link(source)?), destination)
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        self.created = true;
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -199,6 +257,76 @@ mod tests {
         assert_eq!(
             fs::read_to_string(created_dir.as_path().join("main.rs")).unwrap(),
             "fn main() {}\n"
+        );
+    }
+
+    fn create(template: &Path, folder: &Path, name: &str) -> Result<VPath, String> {
+        create_from_template(
+            &dualpane_vfs::LocalFs,
+            &VPath::from(template),
+            &VPath::from(folder),
+            OsStr::new(name),
+        )
+    }
+
+    #[test]
+    fn a_template_can_be_created_inside_itself() {
+        let fixture = tempfile::tempdir().unwrap();
+        let template = fixture.path().join("template");
+        fs::create_dir_all(template.join("inner")).unwrap();
+        fs::write(template.join("inner/file"), "content").unwrap();
+        for folder in [template.clone(), template.join("inner")] {
+            let created = create(&template, &folder, "new").unwrap();
+            assert_eq!(
+                fs::read_to_string(created.as_path().join("inner/file")).unwrap(),
+                "content"
+            );
+            assert!(!created.as_path().join("new").exists());
+            assert!(!created.as_path().join("inner/new").exists());
+            fs::remove_dir_all(created.as_path()).unwrap();
+        }
+    }
+
+    #[test]
+    fn links_without_contents_stay_links() {
+        use std::os::unix::fs::symlink;
+        let fixture = tempfile::tempdir().unwrap();
+        let template = fixture.path().join("template");
+        fs::create_dir_all(template.join("inner")).unwrap();
+        fs::write(template.join("file"), "content").unwrap();
+        symlink("missing", template.join("dangling")).unwrap();
+        symlink("file", template.join("alias")).unwrap();
+        symlink("..", template.join("inner/up")).unwrap();
+        let created = create(&template, fixture.path(), "new").unwrap();
+        let path = |name: &str| created.as_path().join(name);
+        assert_eq!(
+            fs::read_link(path("dangling")).unwrap(),
+            Path::new("missing")
+        );
+        assert_eq!(fs::read_link(path("inner/up")).unwrap(), Path::new(".."));
+        assert!(!path("alias").is_symlink());
+        assert_eq!(fs::read_to_string(path("alias")).unwrap(), "content");
+    }
+
+    #[test]
+    fn a_failed_template_leaves_nothing_behind() {
+        let fixture = tempfile::tempdir().unwrap();
+        let template = fixture.path().join("template");
+        fs::create_dir_all(&template).unwrap();
+        fs::write(template.join("a"), "content").unwrap();
+        let secret = template.join("b");
+        fs::write(&secret, "secret").unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o000)).unwrap();
+        if fs::File::open(&secret).is_ok() {
+            return; // An administrator can read it.
+        }
+        assert!(create(&template, fixture.path(), "new").is_err());
+        assert!(!fixture.path().join("new").exists());
+        fs::write(fixture.path().join("taken"), "mine").unwrap();
+        assert!(create(&template, fixture.path(), "taken").is_err());
+        assert_eq!(
+            fs::read_to_string(fixture.path().join("taken")).unwrap(),
+            "mine"
         );
     }
 }

@@ -1038,3 +1038,350 @@ fn sftp_refreshing_an_idle_folder_reports_no_change() {
         assert!(added.rows().any(|entry| entry.name() == "new.txt"));
     });
 }
+
+/// A folder on the server with a file and a nested file.
+fn served_folder(backing: &std::path::Path, name: &str) {
+    std::fs::create_dir_all(backing.join(name).join("sub")).unwrap();
+    std::fs::write(backing.join(name).join("keep.txt"), name).unwrap();
+    std::fs::write(backing.join(name).join("sub/deep.txt"), name).unwrap();
+}
+
+#[test]
+#[ignore = "requires the isolated OpenSSH/GVfs fixture from scripts/test-sftp.py"]
+fn sftp_links_never_lead_changes_into_another_folder() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let served = tempfile::tempdir_in(backing()).unwrap();
+    let backing = served.path();
+    let link = |target: &str, name: &str| symlink(target, backing.join(name)).unwrap();
+    served_folder(backing, "real");
+    let big: Vec<u8> = (0..2 * 1024 * 1024).map(|i| (i % 241) as u8).collect();
+    std::fs::write(backing.join("app-1.2.iso"), &big).unwrap();
+    for name in ["current", "moved", "renamed"] {
+        link("real", name);
+    }
+    for name in ["old", "tree"] {
+        std::fs::create_dir(backing.join(name)).unwrap();
+        link("../real", &format!("{name}/shared"));
+        link("..", &format!("{name}/loop"));
+        link("../app-1.2.iso", &format!("{name}/latest.iso"));
+        link("missing", &format!("{name}/broken"));
+        std::fs::write(backing.join(name).join("own.txt"), name).unwrap();
+    }
+    with_mounted_folder(&served, |mounted, vfs, _| {
+        let local = tempfile::tempdir().unwrap();
+        let (engine, _) = app_engine(local.path().join("jobs"));
+        let at = |name: &str| VPath::from(mounted.as_path().join(name));
+        let done = |job: JobHandle| {
+            let summary = finish(job, |_| {});
+            assert_eq!(summary.state, JobState::Done, "{summary:?}");
+            assert!(summary.outcome.errors.is_empty(), "{summary:?}");
+            summary
+        };
+        let intact = || {
+            let expected = ["keep.txt", "sub", "sub/deep.txt"];
+            assert_eq!(server_tree(&backing.join("real")), expected);
+            assert_eq!(std::fs::read(backing.join("app-1.2.iso")).unwrap(), big);
+        };
+        let gone = |name: &str| backing.join(name).symlink_metadata().is_err();
+        for name in ["current", "old/shared", "old/loop", "old/broken"] {
+            assert_eq!(
+                vfs.stat(&at(name), false).unwrap().kind,
+                EntryKind::Symlink,
+                "{name}"
+            );
+        }
+        assert_eq!(
+            vfs.stat(&at("current"), true).unwrap().kind,
+            EntryKind::Directory
+        );
+
+        // Where GIO cannot tell, the answer is an error and not “no link”.
+        assert!(crate::gvfs_fs::is_remote_link(&at("tree/latest.iso")).unwrap());
+        assert!(!crate::gvfs_fs::is_remote_link(&at("app-1.2.iso")).unwrap());
+        let unknown = glib::user_runtime_dir().join("gvfs/sftp:host=unknown.invalid");
+        assert!(crate::gvfs_fs::is_remote_link(&VPath::from(unknown)).is_err());
+
+        // Reading a tree with a link to its parent stays inside that tree.
+        let cancel = CancelToken::new();
+        let found = crate::features::stream_search(
+            vfs.as_ref(),
+            &at("tree"),
+            &crate::features::SearchOptions {
+                query: ".txt".into(),
+                ..Default::default()
+            },
+            &cancel,
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(found.hits.len(), 1, "{:?}", found.hits);
+        let measured = crate::app::preview::measure_folder_paths(
+            vfs.as_ref(),
+            std::collections::BTreeSet::from([at("tree")]),
+            &cancel,
+        )
+        .unwrap();
+        assert!(measured.bytes < 2 * big.len() as u64, "{}", measured.bytes);
+        let duplicates =
+            crate::features::duplicates::find(vfs.as_ref(), mounted, false, &cancel).unwrap();
+        assert!(
+            duplicates.groups.iter().all(|group| group
+                .files
+                .iter()
+                .all(|file| file.path != at("tree/latest.iso"))),
+            "a link is no second copy of its file"
+        );
+
+        // Changing the permissions of a tree leaves what its links lead to.
+        let private = std::fs::Permissions::from_mode(0o600);
+        std::fs::set_permissions(backing.join("app-1.2.iso"), private).unwrap();
+        crate::app::fileops::change_permissions(
+            vfs.as_ref(),
+            &crate::app::fileops::PermissionChange {
+                path: at("tree"),
+                mode: Some(0o755),
+                owner: None,
+                group: None,
+                recursive: true,
+            },
+            &cancel,
+        )
+        .unwrap();
+        let mode = |name: &str| {
+            let metadata = std::fs::metadata(backing.join(name)).unwrap();
+            metadata.permissions().mode() & 0o777
+        };
+        assert_eq!(mode("tree/own.txt"), 0o755);
+        assert_eq!(mode("app-1.2.iso"), 0o600);
+
+        // Deleting a link, and a folder with links in it.
+        done(engine.spawn_delete_permanently(vec![at("current")], 1));
+        assert!(gone("current"));
+        intact();
+        done(engine.spawn_delete_permanently(vec![at("old")], 1));
+        assert!(gone("old"));
+        intact();
+
+        // Moving both within the server and back again.
+        std::fs::create_dir(backing.join("inside")).unwrap();
+        let moved = done(engine.spawn_move(
+            vec![at("renamed"), at("tree")],
+            at("inside"),
+            ScanOptions::default(),
+            transfer_options(),
+        ));
+        assert!(gone("renamed") && gone("tree"));
+        assert_eq!(
+            std::fs::read_link(backing.join("inside/renamed")).unwrap(),
+            std::path::Path::new("real")
+        );
+        intact();
+        let mut history = crate::app::fileops::transfer_history_with_backups(
+            JobKind::Move,
+            moved.outcome.transfers.clone(),
+            moved.outcome.backups.clone(),
+        )
+        .expect("moves are undoable");
+        crate::app::fileops::apply_history(
+            app_engine(local.path().join("undo")).0,
+            vfs.as_ref(),
+            &mut history,
+            HistoryDirection::Undo,
+        )
+        .unwrap();
+        assert!(!gone("renamed") && !gone("tree") && gone("inside/tree"));
+        intact();
+
+        // Moving both to this computer.
+        let destination = local.path().join("here");
+        std::fs::create_dir(&destination).unwrap();
+        done(engine.spawn_move(
+            vec![at("moved"), at("tree")],
+            VPath::from(destination.as_path()),
+            ScanOptions::default(),
+            transfer_options(),
+        ));
+        assert!(gone("moved") && gone("tree"));
+        intact();
+        assert_eq!(
+            std::fs::read_link(destination.join("moved")).unwrap(),
+            std::path::Path::new("real")
+        );
+        assert_eq!(
+            server_tree(&destination.join("tree")),
+            ["broken", "latest.iso", "loop", "own.txt", "shared"]
+        );
+        assert_eq!(
+            std::fs::read(destination.join("tree/latest.iso")).unwrap(),
+            big
+        );
+    });
+}
+
+#[test]
+#[ignore = "requires the isolated OpenSSH/GVfs fixture from scripts/test-sftp.py"]
+fn sftp_copies_files_behind_links_and_keeps_links_to_folders() {
+    use std::os::unix::fs::symlink;
+    let served = tempfile::tempdir_in(backing()).unwrap();
+    let backing = served.path();
+    served_folder(backing, "real");
+    let big: Vec<u8> = (0..2 * 1024 * 1024).map(|i| (i % 241) as u8).collect();
+    std::fs::write(backing.join("app-1.2.iso"), &big).unwrap();
+    std::fs::write(backing.join("small.txt"), b"small").unwrap();
+    symlink("app-1.2.iso", backing.join("latest.iso")).unwrap();
+    symlink("small.txt", backing.join("small-link.txt")).unwrap();
+    symlink("real", backing.join("current")).unwrap();
+    std::fs::create_dir(backing.join("target")).unwrap();
+    with_mounted_folder(&served, |mounted, vfs, _| {
+        let local = tempfile::tempdir().unwrap();
+        let (engine, _) = app_engine(local.path().join("jobs"));
+        let at = |name: &str| VPath::from(mounted.as_path().join(name));
+        let copy = |sources: Vec<VPath>, destination: VPath| {
+            let summary = finish(
+                engine.spawn_copy(
+                    sources,
+                    destination,
+                    ScanOptions::default(),
+                    transfer_options(),
+                ),
+                |_| {},
+            );
+            assert_eq!(summary.state, JobState::Done, "{summary:?}");
+            assert!(summary.outcome.errors.is_empty(), "{summary:?}");
+            summary
+        };
+        let links = ["latest.iso", "small-link.txt", "current"].map(at);
+        let here = local.path().join("here");
+        std::fs::create_dir(&here).unwrap();
+        // A file the link's target names must not be touched by the copy.
+        std::fs::write(here.join("app-1.2.iso"), b"mine").unwrap();
+        for destination in [VPath::from(here.as_path()), at("target")] {
+            copy(links.to_vec(), destination);
+        }
+        assert_eq!(std::fs::read(here.join("app-1.2.iso")).unwrap(), b"mine");
+        for copied in [here, backing.join("target")] {
+            for (name, contents) in [
+                ("latest.iso", big.as_slice()),
+                ("small-link.txt", b"small".as_slice()),
+            ] {
+                let path = copied.join(name);
+                assert!(path.symlink_metadata().unwrap().is_file(), "{path:?}");
+                assert_eq!(std::fs::read(&path).unwrap(), contents);
+            }
+            assert_eq!(
+                std::fs::read_link(copied.join("current")).unwrap(),
+                std::path::Path::new("real")
+            );
+        }
+
+        // An opened link shows its folder, which files can be copied into.
+        assert_eq!(listed(vfs, &at("current"), SortKey::Name).len(), 2);
+        std::fs::write(local.path().join("new.txt"), b"new").unwrap();
+        copy(
+            vec![local.path().join("new.txt").as_path().into()],
+            at("current"),
+        );
+        assert_eq!(std::fs::read(backing.join("real/new.txt")).unwrap(), b"new");
+        let added = finish(
+            engine.spawn_delete_permanently(vec![at("current/new.txt")], 1),
+            |_| {},
+        );
+        assert_eq!(added.state, JobState::Done, "{added:?}");
+        assert!(!backing.join("real/new.txt").exists());
+
+        // Links from this computer arrive as links, also where the server has
+        // the item they name, and can be replaced without harm to it.
+        let upload = local.path().join("upload");
+        std::fs::create_dir(&upload).unwrap();
+        for name in ["folder-link", "file-link"] {
+            let target = if name == "folder-link" {
+                "real"
+            } else {
+                "small.txt"
+            };
+            symlink(target, upload.join(name)).unwrap();
+        }
+        let before = std::fs::metadata(backing.join("real"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        for _ in 0..2 {
+            let uploaded = copy(
+                vec![
+                    VPath::from(upload.join("folder-link")),
+                    VPath::from(upload.join("file-link")),
+                ],
+                mounted.clone(),
+            );
+            crate::app::fileops::discard_remote_backups(vfs.as_ref(), &uploaded.outcome.backups);
+            assert_eq!(
+                std::fs::read_link(backing.join("folder-link")).unwrap(),
+                std::path::Path::new("real")
+            );
+            assert_eq!(
+                std::fs::read_link(backing.join("file-link")).unwrap(),
+                std::path::Path::new("small.txt")
+            );
+        }
+        let after = std::fs::metadata(backing.join("real"))
+            .unwrap()
+            .modified()
+            .unwrap();
+        assert_eq!(before, after, "a link's time is not its target's");
+        crate::features::links::retarget_symlink(
+            vfs.as_ref(),
+            &at("folder-link"),
+            &VPath::from("target"),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_link(backing.join("folder-link")).unwrap(),
+            std::path::Path::new("target")
+        );
+        assert_eq!(
+            server_tree(&backing.join("real")),
+            ["keep.txt", "sub", "sub/deep.txt"]
+        );
+        assert!(
+            server_tree(backing)
+                .iter()
+                .all(|path| !path.contains(".commander-") && !path.contains(".dualpane-")),
+            "{:?}",
+            server_tree(backing)
+        );
+    });
+}
+
+/// No name service knows the alias, so only ssh's own settings lead to the server.
+#[test]
+#[ignore = "requires the isolated OpenSSH/GVfs fixture from scripts/test-sftp.py"]
+fn sftp_alias_from_the_ssh_config_connects_with_its_settings() {
+    use crate::features::ssh_config::{discover_hosts_from, parse_gvfs_sftp_target};
+    let control = std::env::var_os("COMMANDER_SFTP_CONTROL").unwrap();
+    let hosts = discover_hosts_from(&std::path::Path::new(&control).join("ssh_config"));
+    let uri = hosts[0].to_sftp_uri();
+    let context = glib::MainContext::new();
+    context
+        .with_thread_default(|| {
+            context.block_on(async {
+                let connection = RemoteConnection::parse(&uri).unwrap();
+                let mounted = mount_connection(connection, None).await.unwrap();
+                let vfs = GvfsFs::default();
+                let entries = vfs.read_dir(&mounted, &CancelToken::new()).unwrap();
+                assert!(entries.count() > 0);
+                let target = parse_gvfs_sftp_target(&mounted).unwrap();
+                assert_eq!(target.host, "commander-fixture");
+                assert_eq!(target.user, hosts[0].user);
+                let mount = gio::File::for_uri(&uri)
+                    .find_enclosing_mount(gio::Cancellable::NONE)
+                    .unwrap();
+                let _ = mount
+                    .unmount_with_operation_future(
+                        gio::MountUnmountFlags::FORCE,
+                        gio::MountOperation::NONE,
+                    )
+                    .await;
+            })
+        })
+        .unwrap();
+}

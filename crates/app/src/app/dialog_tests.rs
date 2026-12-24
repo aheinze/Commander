@@ -35,7 +35,13 @@ impl Gallery {
 
     /// Waits for the dialog, checks its shape and keeps a picture.
     pub(super) fn check(&self, name: &str) -> adw::Dialog {
-        wait(|| self.visible().is_some_and(|dialog| dialog.is_mapped()));
+        // Its first frame can take a while on a busy computer.
+        wait(|| {
+            self.visible()
+                .filter(gtk::prelude::WidgetExt::is_mapped)
+                .and_then(|dialog| dialog.child())
+                .is_some_and(|sheet| sheet.width() > 0)
+        });
         self.settle(280);
         let dialog = self.visible().unwrap();
         let sheet = dialog.child().unwrap();
@@ -126,6 +132,60 @@ pub(super) fn record(
         archive: None,
         retry: None,
     }
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_an_alert_is_answered_once_and_shortcuts_are_listed_in_german() {
+    let fixture = tempfile::tempdir().unwrap();
+    let gallery = Gallery {
+        app: launch(fixture.path()),
+    };
+    let app = &gallery.app;
+    let names = || {
+        app.model()
+            .workspaces
+            .iter()
+            .map(|workspace| workspace.name.clone())
+            .collect::<Vec<_>>()
+    };
+    for name in ["one", "two", "three"] {
+        app.emit(AppMsg::SaveWorkspace(name.to_owned()));
+    }
+    wait(|| names().len() == 3);
+    // The dialog names what it deletes, wherever that is in the list by then.
+    app.emit(AppMsg::RemoveWorkspace("one".to_owned()));
+    dialogs::show_delete_workspace_dialog("two", app.sender().clone());
+    let dialog = gallery.check("workspace-delete");
+    button(&dialog, "Delete").unwrap().emit_clicked();
+    wait(|| gallery.visible().is_none() && names() == ["three"]);
+
+    // The buttons still work while the sheet fades out.
+    let answers = Rc::new(Cell::new(0));
+    let count = Rc::clone(&answers);
+    let alert = AlertSheet::new(Some("Twice"), None);
+    alert.add_response("yes", "Yes");
+    alert.connect_response(None, move |_, _| count.set(count.get() + 1));
+    alert.present(Some(app.widget()));
+    let dialog = gallery.check("answered-once");
+    let yes = button(&dialog, "Yes").unwrap();
+    yes.emit_clicked();
+    gallery.settle(60);
+    yes.emit_clicked();
+    wait(|| gallery.visible().is_none());
+    assert_eq!(answers.get(), 1);
+
+    assert!(i18n::use_language("de"));
+    dialogs::show_shortcut_reference(&app.model().keymap);
+    let dialog = gallery.check("shortcuts-german");
+    let pill = by_class(&dialog.child().unwrap(), "dialog-pill-muted")
+        .and_downcast::<gtk::Label>()
+        .unwrap();
+    let available = COMMANDS.iter().filter(|command| command.available).count();
+    assert_eq!(pill.label(), available.to_string());
+    i18n::use_language("en");
+    gallery.close(&dialog);
+    app.widget().close();
 }
 
 #[test]

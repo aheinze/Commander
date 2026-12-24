@@ -251,6 +251,8 @@ impl ArchiveBrowseState {
 pub(crate) struct OpenedArchive {
     mount: Arc<ArchiveMount>,
     location: VPath,
+    /// What the pane cannot show, as a text for the user.
+    left_out: Option<String>,
 }
 
 #[cfg(test)]
@@ -292,6 +294,7 @@ fn open_location_with_task(
         {
             return Err(tr("Use the Parent folder button to leave an archive").to_owned());
         }
+        let mut left_out = None;
         let mount = if let Some(mount) = cached.iter().rev().find(|mount| {
             mount.source == source
                 && mount.size == metadata.size
@@ -308,6 +311,7 @@ fn open_location_with_task(
                 .map_err(|error| error.to_string())?;
             let original_digest = crate::features::sha256(vfs, &source, cancel)?;
             extract_archive(vfs, &source, &VPath::from(directory.path()), task)?;
+            left_out = task.skipped().notice();
             let editable = if cached
                 .iter()
                 .any(|mount| source.as_path().starts_with(mount.root()))
@@ -336,7 +340,11 @@ fn open_location_with_task(
             })
         };
         let location = join_relative(mount.directory.path(), relative);
-        return Ok(OpenedArchive { mount, location });
+        return Ok(OpenedArchive {
+            mount,
+            location,
+            left_out,
+        });
     }
     Err(tr("No supported archive found at this location (ZIP, 7Z, TAR, TAR.GZ or TGZ)").to_owned())
 }
@@ -581,6 +589,9 @@ impl AppModel {
         self.pane_mut(pane).archive_browse.cancel();
         match result {
             Ok(mut opened) => {
+                if let Some(left_out) = &opened.left_out {
+                    notifications::info(left_out);
+                }
                 // Concurrent pane openings can finish with equivalent snapshots.
                 if let Some(current) = self.archive_mounts.mounts.iter().rev().find(|mount| {
                     mount.source == opened.mount.source

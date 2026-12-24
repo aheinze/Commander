@@ -225,6 +225,23 @@ impl SearchOptions {
     }
 }
 
+/// Matches the name first, then the path below the searched folder, whose own
+/// location is not part of the search. The range counts from the start of `shown`.
+fn find_in_path(
+    pattern: &Regex,
+    shown: &str,
+    below_root: usize,
+    options: &SearchOptions,
+) -> Option<std::ops::Range<usize>> {
+    let name = shown.rfind('/').map_or(0, |separator| separator + 1);
+    [name, below_root].into_iter().find_map(|start| {
+        let hit = pattern.find(shown.get(start..)?)?;
+        // The wildcard pattern consumes a leading path separator.
+        let separator = usize::from(options.wildcards && hit.as_str().starts_with('/'));
+        Some(start + hit.start() + separator..start + hit.end())
+    })
+}
+
 pub fn stream_search(
     vfs: &dyn Vfs,
     root: &VPath,
@@ -247,6 +264,8 @@ pub fn stream_search(
     } else {
         None
     };
+    let shown_root = root.to_string();
+    let below_root = shown_root.len() + usize::from(!shown_root.ends_with('/'));
     let mut sent = 0;
     let mut last_batch = std::time::Instant::now();
     let mut pending = vec![(root.clone(), 0_usize)];
@@ -345,14 +364,7 @@ pub fn stream_search(
             {
                 continue;
             }
-            let path_match = pattern.find(&path.to_string()).map(|hit| {
-                let mut range = hit.range();
-                // The wildcard pattern consumes a leading path separator.
-                if options.wildcards && hit.as_str().starts_with('/') {
-                    range.start += 1;
-                }
-                range
-            });
+            let path_match = find_in_path(&pattern, &path.to_string(), below_root, options);
             // Check contents even if the filename matched. Keep the path hit
             // when reading fails, and never open devices, sockets or symlinks.
             let content_match = if let Some(search) = content.as_mut()

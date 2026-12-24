@@ -170,7 +170,8 @@ impl SimpleComponent for AppModel {
             list_columns: saved.list_columns,
             folder_sizes: HashMap::new(),
             folder_sizes_revision: 0,
-            folder_sizes_cancel: None,
+            folder_size_runs: [None, None],
+            folder_size_run: 0,
             palette_open: false,
             folder_jumper: false,
             palette_query: String::new(),
@@ -918,6 +919,7 @@ impl SimpleComponent for AppModel {
                 } else if !self.recovery_errors.is_empty() {
                     notifications::error(&self.recovery_errors.join("\n"));
                 }
+                self.recovery_errors.clear();
             }
             AppMsg::RestoreArchive(path) => self.restore_archive(path, &sender),
             AppMsg::ArchiveRestoreReady { source, result } => {
@@ -1143,7 +1145,7 @@ impl SimpleComponent for AppModel {
                 }
                 self.persist_session();
             }
-            AppMsg::SyncReady(result) => self.on_sync_ready(result, &sender),
+            AppMsg::SyncReady(result, history) => self.on_sync_ready(result, history, &sender),
             AppMsg::ChecksumReady { path, result } => {
                 self.tool_cancel = None;
                 show_checksum_result(&path, result);
@@ -1174,9 +1176,12 @@ impl SimpleComponent for AppModel {
             }
             AppMsg::ArchivePasswordRequested(request) => self.on_archive_password_request(request),
             AppMsg::ArchiveProgress { id, progress } => self.on_archive_progress(id, progress),
-            AppMsg::ArchiveReady { id, pane, result } => {
-                self.on_archive_ready(id, pane, result, &sender)
-            }
+            AppMsg::ArchiveReady {
+                id,
+                pane,
+                result,
+                left_out,
+            } => self.on_archive_ready(id, pane, result, left_out, &sender),
             AppMsg::ArchiveBrowseReady { pane, id, result } => {
                 self.on_archive_browse_ready(pane, id, result, &sender)
             }
@@ -1215,7 +1220,9 @@ impl SimpleComponent for AppModel {
             }
             AppMsg::CloseAllTerminals => self.on_close_all_terminals(),
             AppMsg::TerminalStarted { id, result } => self.on_terminal_started(id, result, &sender),
-            AppMsg::TerminalEvent(id, event) => self.on_terminal_event(id, event, &sender),
+            AppMsg::TerminalEvent(id, event, shown) => {
+                self.on_terminal_event(id, event, shown, &sender);
+            }
             AppMsg::TerminalFollow(follow) => self.set_follow_shell(follow, &sender),
             AppMsg::TerminalInsertFolder => self.insert_terminal_folder(),
             AppMsg::TerminalDrop(id, paths) => self.insert_terminal_paths(id, &paths, false),
@@ -1290,6 +1297,9 @@ impl SimpleComponent for AppModel {
             }
             AppMsg::SecureDeleteReady { id, pane, result } => {
                 self.on_secure_delete_ready(id, pane, result, &sender)
+            }
+            AppMsg::LinkFollowed { pane, path, result } => {
+                self.on_link_followed(pane, path, result, &sender);
             }
             AppMsg::OpenFailed(pane, error) => self.pane_mut(pane).error = Some(error),
             AppMsg::LoadPreview { generation, path } => {
@@ -1565,13 +1575,11 @@ impl SimpleComponent for AppModel {
                 self.folder_visits.clear();
                 self.persist_session();
             }
-            AppMsg::UpdateWorkspace(index) => self.on_update_workspace(index),
+            AppMsg::UpdateWorkspace(name) => self.on_update_workspace(&name),
             AppMsg::RenameWorkspace { index, name } => self.on_rename_workspace(index, name),
-            AppMsg::RemoveWorkspace(index) => {
-                if index < self.workspaces.len() {
-                    self.workspaces.remove(index);
-                    self.persist_session();
-                }
+            AppMsg::RemoveWorkspace(name) => {
+                self.workspaces.retain(|workspace| workspace.name != name);
+                self.persist_session();
             }
             AppMsg::OpenWorkspace(index) => self.on_open_workspace(index, &sender),
             AppMsg::MoveBookmark { from, before } => self.on_move_bookmark(from, before),
@@ -1679,11 +1687,15 @@ impl SimpleComponent for AppModel {
                 uri,
                 result,
             } => match result {
-                Ok(_) => {
+                Ok(forgotten) => {
                     self.push_operation_log(
                         OperationLogTopic::Remote,
                         OperationLogStatus::Success,
-                        tr!("Forgot the saved password for {uri}", uri),
+                        if forgotten == 0 {
+                            tr!("No password was saved for {uri}", uri)
+                        } else {
+                            tr!("Forgot the saved password for {uri}", uri)
+                        },
                     );
                     self.connect_remote_in_pane(pane, tab, uri, &sender);
                 }
@@ -1905,9 +1917,7 @@ impl SimpleComponent for AppModel {
                 self.list_columns = columns;
                 self.persist_session();
                 if disable_inline {
-                    if let Some(cancel) = self.folder_sizes_cancel.take() {
-                        cancel.cancel();
-                    }
+                    self.cancel_inline_folder_sizes();
                     self.folder_sizes.clear();
                     self.folder_sizes_revision = self.folder_sizes_revision.wrapping_add(1);
                 } else if enable_inline {
@@ -1960,6 +1970,9 @@ impl SimpleComponent for AppModel {
                     }
                 }
             }
+            AppMsg::InlineFolderSizesDone(pane, id) => {
+                self.on_inline_folder_sizes_done(pane, id, &sender);
+            }
             AppMsg::InlineFolderSizeReady { path, bytes } => {
                 if self.list_columns.inline_folder_sizes {
                     self.folder_sizes.insert(path, bytes);
@@ -1991,6 +2004,7 @@ impl SimpleComponent for AppModel {
         if self.shutdown.started.is_some() {
             return;
         }
+        self.resume_miller(&sender);
         self.sync_directory_watches(&sender);
         self.flush_filesystem_changes(&sender);
         self.sync_pane_git(&sender);

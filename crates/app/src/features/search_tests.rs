@@ -494,3 +494,73 @@ fn matching_names_retain_content_locations_and_survive_read_errors() {
     assert!(res.hits[0].content_match.is_none());
     assert_eq!(res.skipped_entries, 1);
 }
+
+#[test]
+fn names_and_paths_match_below_the_searched_folder_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Commander");
+    std::fs::create_dir_all(root.join("notes/deep")).unwrap();
+    for name in ["other.txt", "notes/deep/plan.txt", "notes/commander.txt"] {
+        std::fs::write(root.join(name), "").unwrap();
+    }
+    let search = |query: &str, regex: bool| {
+        let options = SearchOptions {
+            query: query.into(),
+            regex,
+            ..Default::default()
+        };
+        let found = recursive_search(
+            &LocalFs,
+            &root.as_path().into(),
+            &options,
+            &CancelToken::new(),
+        )
+        .unwrap();
+        found
+            .hits
+            .iter()
+            .map(|hit| {
+                let shown = hit.path.to_string();
+                let below = hit.path.as_path().strip_prefix(&root).unwrap();
+                (
+                    below.to_str().unwrap().to_owned(),
+                    shown[hit.path_match.clone().unwrap()].to_owned(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let hit = |path: &str, text: &str| (path.to_owned(), text.to_owned());
+    assert_eq!(
+        search("commander", false),
+        [hit("notes/commander.txt", "commander")]
+    );
+    assert_eq!(search("^plan", true), [hit("notes/deep/plan.txt", "plan")]);
+    assert_eq!(
+        search("^notes/d", true),
+        [
+            hit("notes/deep", "notes/d"),
+            hit("notes/deep/plan.txt", "notes/d")
+        ]
+    );
+    // The name is highlighted rather than the same text in its folder.
+    let options = SearchOptions {
+        query: "deep".into(),
+        ..Default::default()
+    };
+    std::fs::write(root.join("notes/deep/deep.txt"), "").unwrap();
+    let found = recursive_search(
+        &LocalFs,
+        &root.as_path().into(),
+        &options,
+        &CancelToken::new(),
+    )
+    .unwrap();
+    let named = &found.hits[1];
+    let shown = named.path.to_string();
+    assert!(shown.ends_with("deep/deep.txt"));
+    assert_eq!(
+        named.path_match,
+        Some(shown.len() - 8..shown.len() - 4),
+        "{shown}"
+    );
+}

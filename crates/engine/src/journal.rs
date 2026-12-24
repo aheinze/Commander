@@ -1,6 +1,6 @@
 //! Durable, append-only operation records. Intents are synced before filesystem mutations.
 //! A truncated final line is recoverable; earlier records are never guessed or discarded.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
@@ -109,6 +109,9 @@ struct Writer {
     backups: Vec<BackupRecord>,
     intents: BTreeMap<u64, MutationIntent>,
     deleted_items: u64,
+    /// What the operation was asked to work on, and which of it is deleted.
+    sources: BTreeSet<VPath>,
+    deleted: Vec<VPath>,
 }
 
 #[derive(Debug)]
@@ -168,6 +171,8 @@ impl JobJournal {
                 backups: Vec::new(),
                 intents: BTreeMap::new(),
                 deleted_items: 0,
+                sources: sources.iter().cloned().collect(),
+                deleted: Vec::new(),
             }),
         };
         journal.append(&JournalEvent::Started {
@@ -225,12 +230,13 @@ impl JobJournal {
         let mut writer = self.writer.lock().expect("journal mutex poisoned");
         write_event(&mut writer.file, &JournalEvent::Applied { sequence })
             .map_err(|error| journal_error(&self.path, error))?;
-        if writer
-            .intents
-            .remove(&sequence)
-            .is_some_and(|intent| intent.action == "delete permanently")
+        if let Some(intent) = writer.intents.remove(&sequence)
+            && intent.action == "delete permanently"
         {
             writer.deleted_items += 1;
+            if writer.sources.contains(&intent.target) {
+                writer.deleted.push(intent.target);
+            }
         }
         Ok(())
     }
@@ -283,6 +289,7 @@ impl JobJournal {
             transfers: writer.transfers.ordered(),
             trash_records: writer.trash.clone(),
             backups: writer.backups.clone(),
+            deleted: writer.deleted.clone(),
             journal_path: Some(self.path.clone()),
             ..TransferOutcome::default()
         }

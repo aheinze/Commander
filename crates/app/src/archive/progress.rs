@@ -1,4 +1,5 @@
 use super::*;
+use dualpane_core::tr_n;
 use dualpane_engine::JobControl;
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,27 @@ pub struct ArchiveProgress {
     pub finishing: bool,
 }
 
+/// What an archive operation had to leave out.
+#[derive(Clone, Debug, Default)]
+pub struct Skipped {
+    count: usize,
+    first: String,
+}
+
+impl Skipped {
+    /// Says so to the user, unless everything was handled.
+    pub fn notice(&self) -> Option<String> {
+        (self.count > 0).then(|| {
+            tr_n!(
+                count = self.count,
+                "{count} item was left out: {first}",
+                "{count} items were left out. The first is {first}",
+                first = self.first
+            )
+        })
+    }
+}
+
 type PasswordPrompt<'a> = Box<dyn FnMut(&VPath, bool) -> Option<Password> + 'a>;
 
 pub struct ArchiveTask<'a> {
@@ -19,6 +41,7 @@ pub struct ArchiveTask<'a> {
     control: Option<JobControl>,
     journal: Option<std::sync::Arc<dualpane_engine::journal::JobJournal>>,
     progress: ArchiveProgress,
+    skipped: Skipped,
     callback: Box<dyn FnMut(ArchiveProgress) + 'a>,
     last_emit: Option<Instant>,
 }
@@ -32,6 +55,7 @@ impl<'a> ArchiveTask<'a> {
             control: None,
             journal: None,
             progress: ArchiveProgress::default(),
+            skipped: Skipped::default(),
             callback: Box::new(|_| {}),
             last_emit: None,
         }
@@ -94,6 +118,20 @@ impl<'a> ArchiveTask<'a> {
     pub(super) fn item_done(&mut self) {
         self.progress.items_done = self.progress.items_done.saturating_add(1);
         self.emit();
+    }
+
+    /// Counts an item that cannot be handled, which must not pass for done.
+    pub(super) fn skip(&mut self, item: &Path, reason: &str) {
+        let item = item.display();
+        tracing::warn!(%item, reason, "left out of an archive operation");
+        if self.skipped.count == 0 {
+            self.skipped.first = format!("{item} ({reason})");
+        }
+        self.skipped.count += 1;
+    }
+
+    pub fn skipped(&self) -> &Skipped {
+        &self.skipped
     }
 
     pub(super) fn finishing(&mut self) -> Result<(), String> {

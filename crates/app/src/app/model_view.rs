@@ -53,8 +53,9 @@ impl AppModel {
         }
         if mode != PaneViewMode::List {
             let state = self.pane_mut(pane);
+            let position = view_position::ViewPosition::of(state);
             state.clear_tree_expansion();
-            state.clamp_cursor_and_prune_selection();
+            position.restore(state);
         }
         self.pane_mut(pane).view_mode = mode;
         if mode == PaneViewMode::Columns {
@@ -146,7 +147,6 @@ impl AppModel {
         let pane = self.active_pane;
         let state = self.pane_mut(pane);
         state.show_hidden = !state.show_hidden;
-        state.clear_tree_expansion();
         if let Some(cancel) = state.filter_cancel.take() {
             cancel.cancel();
         }

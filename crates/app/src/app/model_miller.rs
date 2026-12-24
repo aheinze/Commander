@@ -43,6 +43,18 @@ pub(super) fn visible_column(
 }
 
 impl AppModel {
+    /// Starts a load again that was cancelled along with a closed column.
+    pub(super) fn resume_miller(&mut self, sender: &ComponentSender<Self>) {
+        for pane in [PaneId::Left, PaneId::Right] {
+            let state = self.pane(pane);
+            if state.view_mode == PaneViewMode::Columns
+                && let Some(reload) = state.miller_interrupted
+            {
+                self.refresh_miller(pane, reload, sender);
+            }
+        }
+    }
+
     pub(super) fn refresh_miller(
         &mut self,
         pane: PaneId,
@@ -55,6 +67,7 @@ impl AppModel {
         let reload = reload || self.pane(pane).loading;
         let state = self.pane_mut(pane);
         state.cancel_work();
+        state.miller_interrupted = None;
         state.reap_workers();
         state.generation = state.generation.wrapping_add(1);
         state.miller_generation = state.miller_generation.wrapping_add(1);
@@ -157,6 +170,8 @@ impl AppModel {
         state.miller_cancel = None;
         state.loading = false;
         state.filtering = false;
+        state.relist = None;
+        let position = view_position::ViewPosition::of(state);
         let mut failed = None;
         for (index, (path, result)) in snapshots.into_iter().enumerate() {
             if state
@@ -167,50 +182,25 @@ impl AppModel {
                 break;
             }
             if index > 0 {
-                let parent = &state.miller_columns[index - 1];
-                let exists = parent.base_listing.as_ref().is_some_and(|listing| {
-                    listing.rows().any(|entry| {
-                        entry.kind() == EntryKind::Directory
-                            && parent.path.join_name(entry.name()) == path
-                    })
-                });
+                let exists = state.miller_columns[index - 1]
+                    .base_listing
+                    .as_ref()
+                    .is_some_and(|listing| view_position::holds_folder(listing, &path));
                 if !exists {
                     state.miller_columns.truncate(index);
                     state.restore_names.clear();
                     break;
                 }
             }
-            let child = state
-                .miller_columns
-                .get(index + 1)
-                .map(|column| column.path.clone());
-            let column = &mut state.miller_columns[index];
-            let selected = column
-                .selected_row
-                .and_then(|row| column.listing.as_ref()?.row(row as usize))
-                .map(|entry| entry.name().to_os_string())
-                .or_else(|| column.restore_name.clone());
-            column.loading = false;
+            state.miller_columns[index].loading = false;
             match result {
                 Ok(snapshot) => {
                     debug_assert_eq!(snapshot.path, path);
-                    column.selected_row = snapshot
-                        .visible
-                        .rows()
-                        .position(|entry| {
-                            child.as_ref().map_or_else(
-                                || selected.as_ref().is_some_and(|name| name == entry.name()),
-                                |child| column.path.join_name(entry.name()) == *child,
-                            )
-                        })
-                        .map(|row| row as u32)
-                        .or_else(|| (!snapshot.visible.is_empty()).then_some(0));
-                    column.base_listing = Some(snapshot.base);
-                    column.listing = Some(snapshot.visible);
-                    column.error = None;
-                    column.restore_name = None;
+                    state.show_column(index, snapshot.base, snapshot.visible);
+                    state.miller_columns[index].error = None;
                 }
                 Err(error) => {
+                    let column = &mut state.miller_columns[index];
                     column.error = Some(error.to_string());
                     column.base_listing = None;
                     column.listing = None;
@@ -256,6 +246,7 @@ impl AppModel {
             state.active_mut().base_listing = base;
             state.active_mut().listing = listing;
         }
+        position.restore(state);
         state.restore_selection();
         state.reveal_pending_item();
         state.revision = state.revision.wrapping_add(1);

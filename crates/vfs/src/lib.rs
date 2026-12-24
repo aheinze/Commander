@@ -239,7 +239,8 @@ pub trait Vfs: Send + Sync + 'static {
 
     fn rename(&self, from: &VPath, to: &VPath) -> Result<()>;
 
-    /// Must atomically refuse to replace any existing destination.
+    /// Must refuse to replace any existing destination, atomically wherever the
+    /// filesystem offers that.
     fn rename_noreplace(&self, from: &VPath, to: &VPath) -> Result<()> {
         let _ = from;
         Err(unsupported("rename without replacement", to))

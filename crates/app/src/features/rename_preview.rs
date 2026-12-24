@@ -120,7 +120,6 @@ impl Snapshot {
 }
 
 pub fn validate(items: &[(VPath, String)], snapshot: &Snapshot) -> Vec<Option<String>> {
-    let sources: HashSet<_> = items.iter().map(|(source, _)| source.clone()).collect();
     let targets: Vec<_> = items
         .iter()
         .map(|(source, name)| source.parent().map(|p| p.join_name(OsStr::new(name))))
@@ -135,6 +134,10 @@ pub fn validate(items: &[(VPath, String)], snapshot: &Snapshot) -> Vec<Option<St
         }
         target.clone()
     };
+    let sources: HashSet<_> = items
+        .iter()
+        .map(|(source, _)| destination_key(source))
+        .collect();
     let mut counts = HashMap::new();
     for target in targets.iter().flatten() {
         *counts.entry(destination_key(target)).or_insert(0_usize) += 1;
@@ -157,7 +160,7 @@ pub fn validate(items: &[(VPath, String)], snapshot: &Snapshot) -> Vec<Option<St
                 return Some(tr("Duplicate destination name").into());
             }
             match snapshot.exists(target) {
-                Ok(true) if !sources.contains(target) => {
+                Ok(true) if !sources.contains(&destination_key(target)) => {
                     Some(tr("Destination already exists").into())
                 }
                 Err(error) => Some(error),
@@ -214,7 +217,12 @@ mod tests {
         for folder in snapshot.folders.values_mut().flatten() {
             folder.folded = Some(["a".to_owned(), "b".to_owned()].into());
         }
-        assert!(validate(&[(a, "B".into())], &snapshot)[0].is_some());
+        assert!(validate(&[(a.clone(), "B".into())], &snapshot)[0].is_some());
+        // Its own name in another spelling is free, and so are names that swap.
+        assert!(validate(&[(a.clone(), "A".into())], &snapshot)[0].is_none());
+        let b = VPath::from(temp.path().join("b"));
+        let swapped = [(a, "B".into()), (b, "A".into())];
+        assert!(validate(&swapped, &snapshot).iter().all(Option::is_none));
     }
 
     #[test]

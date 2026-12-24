@@ -210,8 +210,6 @@ struct UpdatedDirectory {
     base: Arc<Listing>,
     visible: Arc<Listing>,
     change: Change,
-    /// Positions by selection key, only when the rows changed.
-    rows: HashMap<SelectionKey, u32>,
     children: ExpandedChildren,
 }
 
@@ -293,19 +291,10 @@ impl Refresh {
                 model_miller::visible_column(&base, &self.query, self.hidden, cancel)?,
             ),
         };
-        let mut rows = HashMap::new();
-        if change == Change::Rows {
-            for (row, entry) in visible.rows().enumerate() {
-                cancel.check().map_err(|_| IndexError::Cancelled)?;
-                rows.entry(SelectionKey::for_entry(visible.parent(), entry))
-                    .or_insert(row as u32);
-            }
-        }
         Ok(UpdatedDirectory {
             base,
             visible,
             change,
-            rows,
             children: self.children(vfs, cancel)?,
         })
     }
@@ -814,10 +803,9 @@ impl AppModel {
             state.metadata_revision = state.metadata_revision.wrapping_add(1);
         }
         if !children.is_empty() {
-            let position = ViewPosition::of(state);
+            let position = view_position::ViewPosition::of(state);
             if refresh_children(state, children) {
-                position.restore(state, None);
-                state.clamp_cursor_and_prune_selection();
+                position.restore(state);
                 state.selection_size_stamp = None;
                 state.scroll_restore_epoch = state.scroll_restore_epoch.wrapping_add(1);
                 state.scroll_hold = true;
@@ -840,8 +828,7 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) -> Option<VPath> {
         let state = self.pane_mut(pane);
-        let position = ViewPosition::of(state);
-        let mut positions = HashMap::new();
+        let position = view_position::ViewPosition::of(state);
         state.cancel_work();
         state.thumbnail_cancel = CancelToken::new();
         state.generation = state.generation.wrapping_add(1);
@@ -858,21 +845,16 @@ impl AppModel {
                 failed = Some(path.clone());
             }
             if state.view_mode == PaneViewMode::Columns {
-                if let Some(column) = state
+                if let Some(index) = state
                     .miller_columns
-                    .iter_mut()
-                    .find(|column| column.path == path)
+                    .iter()
+                    .position(|column| column.path == path)
                 {
+                    let column = &mut state.miller_columns[index];
                     match update {
                         Ok(update) => {
-                            column.selected_row = retained_cursor(
-                                column.listing.as_deref(),
-                                column.selected_row,
-                                &update,
-                            );
                             column.error = None;
-                            column.base_listing = Some(update.base);
-                            column.listing = Some(update.visible);
+                            state.show_column(index, update.base, update.visible);
                         }
                         Err(error) if stalled => column.error = Some(error.to_string()),
                         Err(error) => {
@@ -898,12 +880,6 @@ impl AppModel {
                             }
                             refresh_children(state, update.children);
                         }
-                        // Expanded children are not in `rows`; those selections
-                        // are checked against the displayed rows below.
-                        if !state.uses_tree_rows() {
-                            retain_selection(&mut state.selection, &update.rows, update.change);
-                        }
-                        positions = update.rows;
                         state.active_mut().base_listing = Some(update.base);
                         state.active_mut().listing = Some(update.visible);
                         state.error = None;
@@ -927,12 +903,10 @@ impl AppModel {
                 let parent = &state.miller_columns[index - 1];
                 let child = &state.miller_columns[index];
                 if updated_paths.contains(&parent.path)
-                    && !parent.base_listing.as_ref().is_some_and(|listing| {
-                        listing.rows().any(|entry| {
-                            entry.kind() == EntryKind::Directory
-                                && child.path.file_name() == Some(entry.name())
-                        })
-                    })
+                    && !parent
+                        .base_listing
+                        .as_ref()
+                        .is_some_and(|listing| view_position::holds_folder(listing, &child.path))
                 {
                     state.miller_columns.truncate(index);
                     break;
@@ -949,10 +923,7 @@ impl AppModel {
             }
             state.miller_revision = state.miller_revision.wrapping_add(1);
         }
-        position.restore(state, Some(&positions));
-        if state.view_mode != PaneViewMode::Columns {
-            state.clamp_cursor_and_prune_selection();
-        }
+        position.restore(state);
         state.revision = state.revision.wrapping_add(1);
         state.selection_revision = state.selection_revision.wrapping_add(1);
         state.scroll_restore_epoch = state.scroll_restore_epoch.wrapping_add(1);
@@ -979,43 +950,6 @@ fn keeps_rows(
     }
 }
 
-fn retained_cursor(
-    old: Option<&Listing>,
-    row: Option<u32>,
-    update: &UpdatedDirectory,
-) -> Option<u32> {
-    if update.visible.is_empty() {
-        return None;
-    }
-    if update.change != Change::Rows {
-        return row;
-    }
-    row.and_then(|row| old?.row(row as usize))
-        .and_then(|entry| {
-            update
-                .rows
-                .get(&SelectionKey::for_entry(update.visible.parent(), entry))
-                .copied()
-        })
-        .or_else(|| {
-            Some(
-                row.unwrap_or(0)
-                    .min(update.visible.len().saturating_sub(1) as u32),
-            )
-        })
-}
-
-fn retain_selection(selection: &mut Selection, rows: &HashMap<SelectionKey, u32>, change: Change) {
-    if change == Change::Rows && !selection.is_empty() {
-        let retained = selection
-            .iter()
-            .filter(|key| rows.contains_key(*key))
-            .cloned()
-            .collect();
-        selection.retain_available(&retained);
-    }
-}
-
 /// Applies fresh children of folders expanded in place. Returns whether the
 /// displayed rows or their details changed.
 fn refresh_children(state: &mut PaneState, children: ExpandedChildren) -> bool {
@@ -1030,56 +964,6 @@ fn refresh_children(state: &mut PaneState, children: ExpandedChildren) -> bool {
         state.tree_revision = state.tree_revision.wrapping_add(1);
     }
     changed
-}
-
-/// The files under the cursor and at the start of a keyboard range, which stay
-/// with those files when rows move.
-struct ViewPosition {
-    cursor: Option<SelectionKey>,
-    anchor: Option<SelectionKey>,
-}
-
-impl ViewPosition {
-    fn of(state: &PaneState) -> Self {
-        let key = |row: u32| {
-            if state.view_mode == PaneViewMode::Columns {
-                let column = &state.miller_columns[state.active_miller_column()?];
-                let entry = column.listing.as_ref()?.row(row as usize)?;
-                Some(SelectionKey::for_entry(&column.path, entry))
-            } else {
-                state.display_row_info(row).map(|row| row.key)
-            }
-        };
-        Self {
-            cursor: key(state.cursor_row),
-            anchor: state.range_anchor.and_then(key),
-        }
-    }
-
-    /// `rows` are the known positions of a changed folder without expanded ones.
-    fn restore(&self, state: &mut PaneState, rows: Option<&HashMap<SelectionKey, u32>>) {
-        if state.view_mode == PaneViewMode::Columns {
-            // Each column keeps its own cursor.
-            state.range_anchor = self.anchor.as_ref().and_then(|key| {
-                let column = &state.miller_columns[state.active_miller_column()?];
-                let row = column
-                    .listing
-                    .as_ref()?
-                    .rows()
-                    .position(|entry| SelectionKey::for_entry(&column.path, entry) == *key)?;
-                u32::try_from(row).ok()
-            });
-            return;
-        }
-        let find = |key: &SelectionKey| match rows {
-            Some(rows) if !rows.is_empty() && !state.uses_tree_rows() => rows.get(key).copied(),
-            _ => state.find_display_row_by_key(key),
-        };
-        let cursor = self.cursor.as_ref().and_then(find);
-        let anchor = self.anchor.as_ref().and_then(find);
-        state.cursor_row = cursor.unwrap_or(state.cursor_row);
-        state.range_anchor = anchor;
-    }
 }
 
 #[cfg(test)]

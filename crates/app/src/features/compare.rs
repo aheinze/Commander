@@ -1,8 +1,9 @@
 use dualpane_core::tr;
-use dualpane_core::{CancelToken, EntryKind, Metadata, VPath};
+use dualpane_core::{CancelToken, EntryKind, Metadata, Timestamp, VPath};
 use dualpane_engine::{
     ConflictAction, ConflictDecision, ConflictPolicy, JobEvent, JobHandle, JobState,
-    OperationEngine, ScanOptions, TransferOptions,
+    OperationEngine, ScanOptions, TransferOptions, TransferRecord, TrashRecord,
+    journal::BackupRecord,
 };
 use dualpane_vfs::Vfs;
 use std::collections::{BTreeMap, BTreeSet};
@@ -93,9 +94,14 @@ pub fn compare_filtered(
     cancel: &CancelToken,
 ) -> Result<Vec<CompareEntry>, String> {
     let mut protected = BTreeSet::new();
-    let left_entries = collect_tree_checked(vfs, left, cancel, Some((exclusions, &mut protected)))?;
-    let right_entries =
-        collect_tree_checked(vfs, right, cancel, Some((exclusions, &mut protected)))?;
+    let left_entries =
+        collect_tree_checked(vfs, left, cancel, Scan::Compare(exclusions, &mut protected))?;
+    let right_entries = collect_tree_checked(
+        vfs,
+        right,
+        cancel,
+        Scan::Compare(exclusions, &mut protected),
+    )?;
     let mut paths: Vec<_> = left_entries
         .keys()
         .chain(right_entries.keys())
@@ -164,7 +170,7 @@ pub fn compare_filtered(
                 (Some(left), Some(right))
                     if left.kind != right.kind
                         || left.size != right.size
-                        || left.modified != right.modified =>
+                        || !same_time(left.modified, right.modified) =>
                 {
                     CompareStatus::Different
                 }
@@ -186,13 +192,19 @@ pub fn compare_filtered(
         .collect::<Result<Vec<_>, String>>()
 }
 
-// A final check immediately before a whole-folder Trash action must see
-// *everything*, including files that would be hidden from the comparison.
+enum Scan<'a> {
+    /// Collects the folders that hold excluded items.
+    Compare(&'a Exclusions, &'a mut BTreeSet<PathBuf>),
+    /// A final check immediately before a whole-folder Trash action must see
+    /// *everything*. Collects the files that are hidden from the comparison.
+    BeforeTrash(&'a mut Vec<VPath>),
+}
+
 fn collect_tree_checked(
     vfs: &dyn Vfs,
     root: &VPath,
     cancel: &CancelToken,
-    mut scan: Option<(&Exclusions, &mut BTreeSet<PathBuf>)>,
+    mut scan: Scan<'_>,
 ) -> Result<BTreeMap<PathBuf, Metadata>, String> {
     let mut result = BTreeMap::new();
     let mut pending = vec![(root.clone(), PathBuf::new())];
@@ -207,17 +219,14 @@ fn collect_tree_checked(
             check_cancelled(cancel)?;
             let entry = entry.map_err(|error| error.to_string())?;
             if is_recovery_artifact(entry.name()) {
-                if scan.is_none() {
-                    return Err(tr!(
-                        "{root} contains recovery files. Restore or remove them before mirroring this folder.",
-                        root
-                    ));
+                if let Scan::BeforeTrash(hidden) = &mut scan {
+                    hidden.push(directory.join_name(entry.name()));
                 }
                 continue;
             }
             let path = directory.join_name(entry.name());
             let child_relative = relative.join(Path::new(entry.name()));
-            if let Some((exclusions, protected)) = scan.as_mut()
+            if let Scan::Compare(exclusions, protected) = &mut scan
                 && exclusions.matches(&child_relative)
             {
                 for ancestor in relative.ancestors() {
@@ -254,6 +263,27 @@ fn check_cancelled(cancel: &CancelToken) -> Result<(), String> {
     cancel
         .check()
         .map_err(|_| tr("Folder operation cancelled").to_owned())
+}
+
+/// Whether two dates are the same one, kept by drives of different precision. FAT
+/// stores every second second, exFAT hundredths and many remote drives whole
+/// seconds. They cut off the rest, so only an exactly cut date counts as equal.
+pub fn same_time(left: Option<Timestamp>, right: Option<Timestamp>) -> bool {
+    const PRECISIONS: [u32; 5] = [100, 1_000, 1_000_000, 10_000_000, 1_000_000_000];
+    let (Some(left), Some(right)) = (left, right) else {
+        return left == right;
+    };
+    let (cut, exact) = (left.min(right), left.max(right));
+    if cut.seconds == exact.seconds {
+        cut == exact
+            || PRECISIONS
+                .iter()
+                .any(|step| cut.nanoseconds == exact.nanoseconds / step * step)
+    } else {
+        cut.nanoseconds == 0
+            && cut.seconds % 2 == 0
+            && cut.seconds.checked_add(1) == Some(exact.seconds)
+    }
 }
 
 fn same_metadata(left: Option<&Metadata>, right: Option<&Metadata>) -> bool {
@@ -351,13 +381,68 @@ pub fn plan_sync(
     .into_plan())
 }
 
-/// Apply only a still-current reviewed plan. Copies use staging, verification,
-/// durable writes and the engine's retained replacement backups.
+/// What a sync changed, also when it stopped early. Undo needs it, and the
+/// replaced originals must not be left behind without anyone knowing them.
+#[derive(Debug, Default)]
+pub struct SyncRecord {
+    pub transfers: Vec<TransferRecord>,
+    pub backups: Vec<BackupRecord>,
+    pub trashed: Vec<TrashRecord>,
+}
+
+#[cfg(test)]
 pub fn execute_sync_plan(
     vfs: &dyn Vfs,
     engine: &OperationEngine,
     plan: &SyncPlan,
     cancel: &CancelToken,
+    progress: impl FnMut(usize, &str),
+) -> Result<usize, String> {
+    execute_recorded(
+        vfs,
+        engine,
+        plan,
+        cancel,
+        &mut SyncRecord::default(),
+        progress,
+    )
+}
+
+/// Apply only a still-current reviewed plan. Copies use staging, verification,
+/// durable writes and the engine's retained replacement backups.
+pub fn execute_recorded(
+    vfs: &dyn Vfs,
+    engine: &OperationEngine,
+    plan: &SyncPlan,
+    cancel: &CancelToken,
+    record: &mut SyncRecord,
+    progress: impl FnMut(usize, &str),
+) -> Result<usize, String> {
+    let mut created = Vec::new();
+    let result = apply_actions(vfs, engine, plan, cancel, (record, &mut created), progress);
+    // Folders change while they are filled, so they are recorded at the end.
+    for (source, destination) in created {
+        if let Ok(metadata) = vfs.stat(&destination, false) {
+            record.transfers.push(TransferRecord {
+                source,
+                destination,
+                metadata,
+                created: true,
+                source_removed: false,
+                fingerprint: None,
+                source_metadata: None,
+            });
+        }
+    }
+    result
+}
+
+fn apply_actions(
+    vfs: &dyn Vfs,
+    engine: &OperationEngine,
+    plan: &SyncPlan,
+    cancel: &CancelToken,
+    (record, created): (&mut SyncRecord, &mut Vec<(VPath, VPath)>),
     mut progress: impl FnMut(usize, &str),
 ) -> Result<usize, String> {
     check_cancelled(cancel)?;
@@ -487,9 +572,12 @@ pub fn execute_sync_plan(
                 cancel,
             )?;
             match action.kind {
-                SyncActionKind::CreateDirectory => vfs
-                    .create_dir(&destination)
-                    .map_err(|error| error.to_string()),
+                SyncActionKind::CreateDirectory => {
+                    vfs.create_dir(&destination)
+                        .map_err(|error| error.to_string())?;
+                    created.push((source, destination));
+                    Ok(())
+                }
                 SyncActionKind::Copy | SyncActionKind::Replace => {
                     let job = engine.spawn_copy(
                         vec![source],
@@ -508,6 +596,7 @@ pub fn execute_sync_plan(
                         vfs,
                         job,
                         cancel,
+                        record,
                         Some((
                             destination,
                             action.destination.as_ref(),
@@ -528,7 +617,19 @@ pub fn execute_sync_plan(
                                 destination
                             ));
                         }
-                        let descendants = collect_tree_checked(vfs, &destination, cancel, None)?;
+                        let mut hidden = Vec::new();
+                        let descendants = collect_tree_checked(
+                            vfs,
+                            &destination,
+                            cancel,
+                            Scan::BeforeTrash(&mut hidden),
+                        )?;
+                        if !kept_for_undo_only(vfs, engine, hidden) {
+                            return Err(tr!(
+                                "{root} contains recovery files. Restore or remove them before mirroring this folder.",
+                                root = destination
+                            ));
+                        }
                         let expected: Vec<_> = plan
                             .entries
                             .iter()
@@ -590,7 +691,8 @@ pub fn execute_sync_plan(
                     check_parents(vfs, source_root, absent)?;
                     let missing = VPath::from(source_root.as_path().join(absent));
                     require_reviewed(vfs, &missing, None, None, None, cancel)?;
-                    await_sync_job(vfs, engine.spawn_trash(vec![destination]), cancel, None)
+                    let job = engine.spawn_trash(vec![destination]);
+                    await_sync_job(vfs, job, cancel, record, None)
                 }
                 SyncActionKind::Blocked => unreachable!("blocked plans were rejected"),
             }
@@ -606,6 +708,44 @@ pub fn execute_sync_plan(
         completed += 1;
     }
     Ok(completed)
+}
+
+/// Whether the hidden files are unchanged originals of completed operations. Those
+/// serve only Undo, which finds them again once the folder is back from the Trash.
+/// Files of interrupted operations may be the only copy and have to stay.
+fn kept_for_undo_only(vfs: &dyn Vfs, engine: &OperationEngine, mut hidden: Vec<VPath>) -> bool {
+    if hidden.is_empty() {
+        return true;
+    }
+    let journals = engine
+        .journal_directory()
+        .and_then(|directory| std::fs::read_dir(directory).ok());
+    for journal in journals.into_iter().flatten().flatten() {
+        let path = journal.path();
+        if path
+            .extension()
+            .is_none_or(|extension| extension != "jsonl")
+        {
+            continue;
+        }
+        let Ok(job) = dualpane_engine::journal::read_journal(&path) else {
+            continue;
+        };
+        if job.state == Some(JobState::Done) && job.errors.is_empty() {
+            hidden.retain(|path| {
+                !job.backups.iter().any(|backup| {
+                    backup.backup == *path
+                        && vfs.stat(path, false).is_ok_and(|current| {
+                            same_metadata(Some(&current), Some(&backup.metadata))
+                        })
+                })
+            });
+            if hidden.is_empty() {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 type ReviewedTarget<'a> = (
@@ -667,6 +807,7 @@ fn await_sync_job(
     vfs: &dyn Vfs,
     job: JobHandle,
     cancel: &CancelToken,
+    record: &mut SyncRecord,
     expected: Option<ReviewedTarget<'_>>,
 ) -> Result<(), String> {
     let mut space_error = None;
@@ -731,7 +872,12 @@ fn await_sync_job(
             |error| error.message.clone(),
         ));
     }
-    crate::app::fileops::discard_remote_backups(vfs, &summary.outcome.backups);
+    let outcome = summary.outcome;
+    record.transfers.extend(outcome.transfers);
+    record.trashed.extend(outcome.trash_records);
+    if !crate::app::fileops::discard_remote_backups(vfs, &outcome.backups) {
+        record.backups.extend(outcome.backups);
+    }
     Ok(())
 }
 

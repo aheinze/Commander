@@ -1780,25 +1780,23 @@ pub(super) fn measure_folder_paths(
     Ok(result)
 }
 
-pub(super) fn git_info_for_path(path: &VPath) -> Option<GitInfo> {
+pub(super) fn git_info_for_path(path: &VPath, cancel: &CancelToken) -> Option<GitInfo> {
     let native = path.as_path();
     let directory = if native.is_dir() {
         native
     } else {
         native.parent()?
     };
-    let git = |args: &[&str]| -> Option<String> {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(directory)
-            .args(args)
-            .output()
-            .ok()?;
-        output
-            .status
-            .success()
-            .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    let repository = pane_git::ReadOnlyGit::open(directory, cancel, Duration::from_secs(10))?;
+    // A link to a folder shows the repository it leads to, which the path of the
+    // link itself may not belong to.
+    let item = if native.is_symlink() && native.is_dir() {
+        OsStr::new(".")
+    } else {
+        native.as_os_str()
     };
+    let git = |args: &[&str]| repository.text(args);
+    let git_item = |args: &[&str]| repository.text(args.iter().map(OsStr::new).chain([item]));
     let root = git(&["rev-parse", "--show-toplevel"])?.trim().to_owned();
     let branch = git(&["branch", "--show-current"])
         .map(|branch| branch.trim().to_owned())
@@ -1819,24 +1817,15 @@ pub(super) fn git_info_for_path(path: &VPath) -> Option<GitInfo> {
             Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
         })
         .unwrap_or((0, 0));
-    let item_path = native.to_string_lossy().into_owned();
-    let item_entries = git(&[
+    let item_entries = parse_porcelain(&git_item(&[
         "status",
         "--porcelain=v1",
         "-z",
         "--untracked-files=all",
+        "--ignore-submodules=dirty",
         "--",
-        &item_path,
-    ])
-    .map(|output| parse_porcelain(&output))
-    .unwrap_or_default();
-    let ignored = item_entries.is_empty()
-        && Command::new("git")
-            .arg("-C")
-            .arg(directory)
-            .args(["check-ignore", "-q", "--", &item_path])
-            .status()
-            .is_ok_and(|status| status.success());
+    ])?);
+    let ignored = item_entries.is_empty() && git_item(&["check-ignore", "-q", "--"]).is_some();
     let (item_state, item_summary) = if ignored {
         (
             GitItemState::Ignored,
@@ -1847,27 +1836,24 @@ pub(super) fn git_info_for_path(path: &VPath) -> Option<GitInfo> {
     } else {
         describe_file(item_entries.first().map(|(code, _)| code.as_str()))
     };
-    let tree_entries = git(&["status", "--porcelain=v1", "-z"])
-        .map(|output| parse_porcelain(&output))
-        .unwrap_or_default();
+    let tree_entries = parse_porcelain(&git(&[
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--ignore-submodules=dirty",
+    ])?);
     let tree_summary = summarize_entries(&tree_entries).1;
-    let last_commit = git(&[
-        "log",
-        "-1",
-        "--format=%h%x1f%s%x1f%ar%x1f%an",
-        "--",
-        &item_path,
-    ])
-    .and_then(|line| {
-        let mut fields = line.trim_end().split('\u{1f}');
-        Some(GitCommit {
-            hash: fields.next()?.to_owned(),
-            subject: fields.next()?.to_owned(),
-            relative_time: fields.next()?.to_owned(),
-            author: fields.next()?.to_owned(),
+    let last_commit = git_item(&["log", "-1", "--format=%h%x1f%s%x1f%ar%x1f%an", "--"])
+        .and_then(|line| {
+            let mut fields = line.trim_end().split('\u{1f}');
+            Some(GitCommit {
+                hash: fields.next()?.to_owned(),
+                subject: fields.next()?.to_owned(),
+                relative_time: fields.next()?.to_owned(),
+                author: fields.next()?.to_owned(),
+            })
         })
-    })
-    .filter(|commit| !commit.hash.is_empty());
+        .filter(|commit| !commit.hash.is_empty());
     Some(GitInfo {
         branch,
         upstream,
@@ -1887,15 +1873,16 @@ pub(super) fn parse_porcelain(output: &str) -> Vec<(String, String)> {
     let mut entries = Vec::new();
     let mut records = output.split('\0').filter(|record| !record.is_empty());
     while let Some(record) = records.next() {
-        if record.len() < 4 {
+        let Some((code, path)) = record.split_at_checked(2) else {
             continue;
-        }
-        let code = record[..2].to_owned();
-        let path = record[3..].to_owned();
-        if code.starts_with('R') || code.starts_with('C') {
+        };
+        // Either column can report a rename or copy.
+        if code.contains(['R', 'C']) {
             records.next();
         }
-        entries.push((code, path));
+        if let Some(path) = path.strip_prefix(' ') {
+            entries.push((code.to_owned(), path.to_owned()));
+        }
     }
     entries
 }
@@ -1912,7 +1899,7 @@ pub(super) fn describe_file(code: Option<&str>) -> (GitItemState, String) {
     if is_conflict(code) {
         return (GitItemState::Conflict, tr("Merge conflict").to_owned());
     }
-    let (index, worktree) = (&code[..1], &code[1..]);
+    let (index, worktree) = code.split_at_checked(1).unwrap_or((code, ""));
     match (index, worktree) {
         ("?", "?") => (GitItemState::Untracked, tr("Untracked").to_owned()),
         ("!", "!") => (
@@ -2118,6 +2105,18 @@ mod git_tests {
         let codes: Vec<&str> = entries.iter().map(|(code, _)| code.as_str()).collect();
         assert_eq!(codes, vec![" M", "??", "R ", "MM"]);
         assert_eq!(entries[2].1, "old.rs");
+    }
+
+    #[test]
+    fn worktree_renames_skip_their_source_and_never_split_a_character() {
+        let entries = parse_porcelain(" R Maße.txt\0Größe.txt\0 C b.txt\0a.txt\0?? new.txt\0");
+        let codes: Vec<&str> = entries.iter().map(|(code, _)| code.as_str()).collect();
+        assert_eq!(codes, vec![" R", " C", "??"]);
+        assert_eq!(entries[0].1, "Maße.txt");
+        for damaged in ["ößä", "é", "a", "Größe.txt", "MM"] {
+            assert!(parse_porcelain(damaged).is_empty(), "{damaged}");
+        }
+        describe_file(Some("ö"));
     }
 
     #[test]

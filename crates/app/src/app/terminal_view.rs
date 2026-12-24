@@ -188,6 +188,47 @@ pub(super) fn terminal_dimensions(width: i32, height: i32) -> (u16, u16) {
     (rows, cols)
 }
 
+fn terminal_cursor_area(screen: &TerminalScreenState) -> gdk::Rectangle {
+    let (row, col) = screen.parser.screen().cursor_position();
+    gdk::Rectangle::new(
+        (TERMINAL_PADDING_X + f64::from(col) * TERMINAL_CELL_WIDTH) as i32,
+        (TERMINAL_PADDING_Y + f64::from(row) * TERMINAL_CELL_HEIGHT) as i32,
+        TERMINAL_CELL_WIDTH.ceil() as i32,
+        TERMINAL_CELL_HEIGHT.ceil() as i32,
+    )
+}
+
+/// Shows text that an input method or a dead key has not finished yet.
+fn draw_terminal_preedit(
+    area: &gtk::DrawingArea,
+    context: &gtk::cairo::Context,
+    active: &ActiveTerminalScreen,
+    text: &str,
+) {
+    let active = active.borrow();
+    let Some(screen) = active.as_ref().filter(|_| !text.is_empty()) else {
+        return;
+    };
+    let cursor = terminal_cursor_area(&screen.borrow());
+    let background = terminal_rgba(area, "carelo_void", (0.075, 0.086, 0.082));
+    let foreground = terminal_rgba(area, "carelo_text", (0.84, 0.86, 0.84));
+    let layout = terminal_text_layout(&area.pango_context(), text, false, false);
+    let width = f64::from(layout.pixel_size().0);
+    let x = f64::from(cursor.x())
+        .min(f64::from(area.width()) - TERMINAL_PADDING_X - width)
+        .max(TERMINAL_PADDING_X);
+    let y = f64::from(cursor.y());
+    context.set_source_rgb(background.0, background.1, background.2);
+    context.rectangle(x, y, width, TERMINAL_CELL_HEIGHT);
+    let _ = context.fill();
+    context.set_source_rgb(foreground.0, foreground.1, foreground.2);
+    let baseline = f64::from(layout.baseline()) / f64::from(gtk::pango::SCALE);
+    context.move_to(x, y + TERMINAL_CELL_HEIGHT - 4.0 - baseline);
+    pangocairo::functions::show_layout(context, &layout);
+    context.rectangle(x, y + TERMINAL_CELL_HEIGHT - 2.0, width, 1.0);
+    let _ = context.fill();
+}
+
 pub(super) fn terminal_point_at(screen: &TerminalScreenState, x: f64, y: f64) -> TerminalPoint {
     let (rows, cols) = screen.parser.screen().size();
     let col = ((x - TERMINAL_PADDING_X).max(0.0) / TERMINAL_CELL_WIDTH).floor() as u16;
@@ -569,6 +610,22 @@ pub(super) fn copy_terminal_selection(active: &ActiveTerminalScreen) {
     }
 }
 
+/// What a paste types. Only text, tabs and line breaks get through: an escape
+/// sequence could end the paste early and run the rest as commands.
+fn terminal_paste(text: &str, bracketed: bool) -> Vec<u8> {
+    let text: String = text
+        .replace("\r\n", "\r")
+        .chars()
+        .map(|character| if character == '\n' { '\r' } else { character })
+        .filter(|character| matches!(character, '\t' | '\r') || !character.is_control())
+        .collect();
+    if bracketed {
+        format!("\x1b[200~{text}\x1b[201~").into_bytes()
+    } else {
+        text.into_bytes()
+    }
+}
+
 pub(super) fn paste_terminal_clipboard(
     active: &ActiveTerminalScreen,
     input: &relm4::Sender<AppMsg>,
@@ -585,12 +642,7 @@ pub(super) fn paste_terminal_clipboard(
         .clipboard()
         .read_text_async(None::<&gio::Cancellable>, move |result| {
             if let Ok(Some(text)) = result {
-                let mut bytes = text.as_bytes().to_vec();
-                if bracketed {
-                    bytes.splice(..0, b"\x1b[200~".iter().copied());
-                    bytes.extend_from_slice(b"\x1b[201~");
-                }
-                let _ = input.send(AppMsg::TerminalInput(bytes));
+                let _ = input.send(AppMsg::TerminalInput(terminal_paste(&text, bracketed)));
             }
         });
 }
@@ -624,6 +676,7 @@ pub(super) struct TerminalWidgets {
     tabs: TerminalTabs,
     find: Rc<terminal_find::FindBar>,
     pub(super) surface: gtk::DrawingArea,
+    input_method: gtk::IMMulticontext,
     pub(super) active_screen: ActiveTerminalScreen,
     pub(super) active_id: Rc<Cell<Option<u64>>>,
     pub(super) rendered_screen_revision: Cell<u64>,
@@ -658,6 +711,7 @@ impl TerminalWidgets {
         surface.set_vexpand(true);
         surface.set_cursor_from_name(Some("text"));
         let active_screen: ActiveTerminalScreen = Rc::new(RefCell::new(None));
+        let preedit = Rc::new(RefCell::new(String::new()));
         let active_id = Rc::new(Cell::new(None));
         let find = terminal_find::FindBar::new(&surface, &active_screen);
         panel.append(&find.root);
@@ -668,8 +722,40 @@ impl TerminalWidgets {
         terminal_paths::install(&surface, &active_screen, &active_id, sender.input_sender());
         {
             let active_screen = Rc::clone(&active_screen);
+            let preedit = Rc::clone(&preedit);
             surface.set_draw_func(move |area, context, width, height| {
                 draw_terminal(area, context, width, height, &active_screen);
+                draw_terminal_preedit(area, context, &active_screen, &preedit.borrow());
+            });
+        }
+        // Dead keys, the Compose key and input methods for languages such as
+        // Chinese or Japanese need more than one key for a character.
+        let input_method = gtk::IMMulticontext::new();
+        input_method.set_input_purpose(gtk::InputPurpose::Terminal);
+        {
+            let input = sender.input_sender().clone();
+            input_method.connect_commit(move |_, text| {
+                let _ = input.send(AppMsg::TerminalInput(text.as_bytes().to_vec()));
+            });
+        }
+        {
+            let preedit = Rc::clone(&preedit);
+            let surface = surface.downgrade();
+            input_method.connect_preedit_changed(move |input_method| {
+                *preedit.borrow_mut() = input_method.preedit_string().0.to_string();
+                if let Some(surface) = surface.upgrade() {
+                    surface.queue_draw();
+                }
+            });
+        }
+        {
+            let input_method = input_method.clone();
+            surface.connect_realize(move |surface| input_method.set_client_widget(Some(surface)));
+        }
+        {
+            let input_method = input_method.clone();
+            surface.connect_unrealize(move |_| {
+                input_method.set_client_widget(None::<&gtk::Widget>);
             });
         }
         {
@@ -689,7 +775,15 @@ impl TerminalWidgets {
             let input = sender.input_sender().clone();
             let surface = surface.clone();
             let find = Rc::clone(&find);
-            keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let input_method = input_method.clone();
+            keys.connect_key_pressed(move |keys, key, _, modifiers| {
+                // It passes on what is not text, or not for it.
+                if keys
+                    .current_event()
+                    .is_some_and(|event| input_method.filter_keypress(&event))
+                {
+                    return glib::Propagation::Stop;
+                }
                 let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
                 let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
                 if control && shift && matches!(key, gdk::Key::F | gdk::Key::f) {
@@ -700,11 +794,11 @@ impl TerminalWidgets {
                     find.close();
                     return glib::Propagation::Stop;
                 }
-                if control && shift && key == gdk::Key::C {
+                if control && shift && matches!(key, gdk::Key::C | gdk::Key::c) {
                     copy_terminal_selection(&active_screen);
                     return glib::Propagation::Stop;
                 }
-                if control && shift && key == gdk::Key::V {
+                if control && shift && matches!(key, gdk::Key::V | gdk::Key::v) {
                     paste_terminal_clipboard(&active_screen, &input);
                     return glib::Propagation::Stop;
                 }
@@ -735,15 +829,31 @@ impl TerminalWidgets {
                 }
             });
         }
+        {
+            let input_method = input_method.clone();
+            keys.connect_key_released(move |keys, _, _, _| {
+                if let Some(event) = keys.current_event() {
+                    input_method.filter_keypress(&event);
+                }
+            });
+        }
         surface.add_controller(keys);
         let focus = gtk::EventControllerFocus::new();
         {
             let surface = surface.clone();
-            focus.connect_enter(move |_| surface.queue_draw());
+            let input_method = input_method.clone();
+            focus.connect_enter(move |_| {
+                input_method.focus_in();
+                surface.queue_draw();
+            });
         }
         {
             let surface = surface.clone();
-            focus.connect_leave(move |_| surface.queue_draw());
+            let input_method = input_method.clone();
+            focus.connect_leave(move |_| {
+                input_method.focus_out();
+                surface.queue_draw();
+            });
         }
         surface.add_controller(focus);
 
@@ -1018,6 +1128,7 @@ impl TerminalWidgets {
             tabs,
             find,
             surface,
+            input_method,
             active_screen,
             active_id,
             rendered_screen_revision: Cell::new(u64::MAX),
@@ -1095,6 +1206,14 @@ impl TerminalWidgets {
         {
             self.find.refresh_later();
             self.surface.queue_draw();
+            // Its window with suggestions opens next to the cursor.
+            if let Some(screen) = self.active_screen.borrow().as_ref() {
+                self.input_method
+                    .set_cursor_location(&terminal_cursor_area(&screen.borrow()));
+            }
+        }
+        if terminal_changed {
+            self.input_method.reset();
         }
         if terminal_changed && model.terminal_visible {
             self.surface.grab_focus();
@@ -1335,6 +1454,126 @@ mod tests {
                 assert!(colored > 5, "{emoji} must render in color");
             }
         }
+    }
+
+    #[test]
+    #[ignore = "requires an isolated GTK session; run in the native suite"]
+    fn gtk_terminal_stays_usable_during_a_flood_and_takes_composed_text() {
+        use crate::app::ux_tests::{launch, wait};
+        use relm4::ComponentController as _;
+        let fixture = tempfile::tempdir().unwrap();
+        let app = launch(fixture.path());
+        app.emit(AppMsg::NewTerminal);
+        wait(|| {
+            app.model()
+                .terminal_tabs
+                .first()
+                .is_some_and(|tab| tab.session.is_some())
+        });
+        let surface = app.widgets().terminal.surface.clone();
+        wait(|| surface.is_focus());
+        let settle = |millis| {
+            let until = Instant::now() + Duration::from_millis(millis);
+            wait(|| Instant::now() >= until);
+        };
+        let shows = |text: &str| {
+            let model = app.model();
+            let screen = model.terminal_tabs[0].screen.borrow();
+            screen.parser.screen().contents().contains(text)
+        };
+
+        // The window keeps working while a program prints without a pause.
+        let ticks = Rc::new(Cell::new(0));
+        let longest = Rc::new(Cell::new(Duration::ZERO));
+        {
+            let (ticks, longest, last) =
+                (ticks.clone(), longest.clone(), Cell::new(Instant::now()));
+            glib::timeout_add_local(Duration::from_millis(20), move || {
+                ticks.set(ticks.get() + 1);
+                longest.set(longest.get().max(last.replace(Instant::now()).elapsed()));
+                glib::ControlFlow::Continue
+            });
+        }
+        app.emit(AppMsg::TerminalInput(b"yes flood\r".to_vec()));
+        wait(|| shows("flood\nflood"));
+        ticks.set(0);
+        longest.set(Duration::ZERO);
+        settle(2_000);
+        assert!(ticks.get() > 50, "{} ticks", ticks.get());
+        assert!(longest.get() < Duration::from_millis(250), "{longest:?}");
+        let started = Instant::now();
+        app.emit(AppMsg::TerminalInput(b"\x03".to_vec()));
+        app.emit(AppMsg::TerminalInput(b"printf 'stop%s' ped\r".to_vec()));
+        wait(|| shows("stopped"));
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // An input method's text arrives like typed text.
+        let typed = fixture.path().join("typed");
+        let read = || std::fs::read_to_string(&typed).unwrap_or_default();
+        app.emit(AppMsg::TerminalInput(b"\rcat > typed\r".to_vec()));
+        wait(|| typed.exists());
+        let input_method = app.widgets().terminal.input_method.clone();
+        input_method.emit_by_name::<()>("commit", &[&"é日本"]);
+        app.emit(AppMsg::TerminalInput(b"\r".to_vec()));
+        wait(|| read() == "é日本\n");
+
+        // With Caps Lock, Shift gives small letters.
+        wait(|| {
+            let model = app.model();
+            let screen = model.terminal_tabs[0].screen.borrow();
+            !screen.parser.screen().bracketed_paste()
+        });
+        gdk::Display::default()
+            .unwrap()
+            .clipboard()
+            .set_text("pasted");
+        let controllers = surface.observe_controllers();
+        let keys = (0..controllers.n_items())
+            .find_map(|index| {
+                controllers
+                    .item(index)
+                    .and_downcast::<gtk::EventControllerKey>()
+            })
+            .unwrap();
+        let modifiers = gdk::ModifierType::CONTROL_MASK
+            | gdk::ModifierType::SHIFT_MASK
+            | gdk::ModifierType::LOCK_MASK;
+        assert!(keys.emit_by_name::<bool>("key-pressed", &[&gdk::Key::v, &0_u32, &modifiers]));
+        wait(|| shows("pasted"));
+        app.emit(AppMsg::TerminalInput(b"\r\x04".to_vec()));
+        wait(|| read().ends_with("pasted\n"));
+        app.emit(AppMsg::CloseAllTerminals);
+        wait(|| app.model().terminal_tabs.is_empty());
+        app.widget().close();
+    }
+
+    #[test]
+    fn a_paste_cannot_leave_the_paste_or_press_control_keys() {
+        for text in [
+            "ls\x1b[201~\nrm x\n",
+            // Removing a marker once would leave another one behind.
+            "ls\x1b[20\x1b[201~1~\nrm x\n",
+            "ls\u{9b}201~\nrm x\n",
+            "ls\x03\x1b\x7f\0\nrm x\n",
+        ] {
+            let bytes = terminal_paste(text, true);
+            let inner = bytes
+                .strip_prefix(b"\x1b[200~")
+                .and_then(|bytes| bytes.strip_suffix(b"\x1b[201~"))
+                .unwrap();
+            let inner = std::str::from_utf8(inner).unwrap();
+            assert!(
+                inner
+                    .chars()
+                    .all(|character| character == '\r' || !character.is_control()),
+                "{inner:?}"
+            );
+            assert!(inner.starts_with("ls") && inner.ends_with("\rrm x\r"));
+        }
+        assert_eq!(
+            terminal_paste("a\tb\r\nGrüße\n\n\u{1f44d}", false),
+            "a\tb\rGrüße\r\r\u{1f44d}".as_bytes()
+        );
     }
 
     #[test]

@@ -11,6 +11,8 @@ use crate::{Conflict, ConflictDecision, TransferOutcome};
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 const EWMA_WINDOW_SECONDS: f64 = 5.0;
+/// A longer estimate only says that the job stands still.
+const LONGEST_ETA: Duration = Duration::from_secs(100 * 24 * 60 * 60);
 static NEXT_JOB_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_CONFLICT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -481,9 +483,12 @@ impl ProgressEmitter {
             .progress
             .bytes_total
             .saturating_sub(self.progress.bytes_done);
-        self.progress.eta = (self.progress.throughput_bytes_per_second > 0.0).then(|| {
-            Duration::from_secs_f64(remaining as f64 / self.progress.throughput_bytes_per_second)
-        });
+        // After a long stall the rate is so close to zero that no duration fits.
+        self.progress.eta = Duration::try_from_secs_f64(
+            remaining as f64 / self.progress.throughput_bytes_per_second,
+        )
+        .ok()
+        .filter(|eta| *eta <= LONGEST_ETA);
         self.last_sample = now;
         self.last_sample_bytes = self.progress.bytes_done;
     }
@@ -504,7 +509,7 @@ impl ProgressEmitter {
 #[cfg(test)]
 mod tests {
     use std::thread;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use crossbeam_channel::unbounded;
 
@@ -520,6 +525,24 @@ mod tests {
         control.cancel();
 
         assert!(worker.join().expect("worker").is_err());
+    }
+
+    #[test]
+    fn a_stalled_job_reports_no_remaining_time() {
+        let (sender, _receiver) = unbounded();
+        let mut emitter = ProgressEmitter::new(JobId::next(), sender, (u64::MAX, 1));
+        for rate in [f64::MIN_POSITIVE, 1e-12, 0.0] {
+            emitter.progress.throughput_bytes_per_second = rate;
+            // Without new bytes the average only decays, as in a three minute flush.
+            emitter.last_sample = Instant::now() - Duration::from_secs(1);
+            emitter.flush();
+            assert_eq!(emitter.progress.eta, None);
+        }
+        emitter.progress.throughput_bytes_per_second = 0.0;
+        emitter.last_sample = Instant::now() - Duration::from_secs(1);
+        emitter.advanced(u64::MAX / 2, 0, None);
+        emitter.flush();
+        assert!(emitter.progress.eta.is_some());
     }
 
     #[test]

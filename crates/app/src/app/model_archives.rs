@@ -83,16 +83,25 @@ impl AppModel {
                         extract_archive(vfs.as_ref(), &sources[0], &destination, &mut task)
                     };
                     task.flush();
-                    result
-                }))
-                .unwrap_or_else(|_| Err(tr("The archive worker stopped unexpectedly").to_owned()));
-                let _ = input.send(AppMsg::ArchiveReady { id, pane, result });
+                    (result, task.skipped().notice())
+                }));
+                let (result, left_out) = result.unwrap_or_else(|_| {
+                    let error = tr("The archive worker stopped unexpectedly").to_owned();
+                    (Err(error), None)
+                });
+                let _ = input.send(AppMsg::ArchiveReady {
+                    id,
+                    pane,
+                    result,
+                    left_out,
+                });
             }) {
             Ok(worker) => self.aux_workers.push(worker),
             Err(error) => self.on_archive_ready(
                 id,
                 pane,
                 Err(tr!("Could not start archive operation: {error}", error)),
+                None,
                 sender,
             ),
         }
@@ -118,6 +127,7 @@ impl AppModel {
         id: JobId,
         pane: PaneId,
         result: Result<usize, String>,
+        left_out: Option<String>,
         sender: &ComponentSender<Self>,
     ) {
         let Some(operation) = self
@@ -142,6 +152,14 @@ impl AppModel {
                         label
                     ),
                 );
+                if let Some(left_out) = left_out {
+                    notifications::info(&left_out);
+                    self.push_operation_log(
+                        OperationLogTopic::Archive,
+                        OperationLogStatus::Warning,
+                        format!("{label}: {left_out}"),
+                    );
+                }
             }
             Err(_)
                 if operation.control.cancel_token().is_cancelled()

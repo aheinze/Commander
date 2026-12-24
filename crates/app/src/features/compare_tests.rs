@@ -70,6 +70,61 @@ fn content_comparison_detects_equal_metadata_with_different_bytes() {
 }
 
 #[test]
+fn dates_cut_off_by_the_destination_drive_count_as_equal() {
+    let at = |seconds, nanoseconds| {
+        Some(Timestamp {
+            seconds,
+            nanoseconds,
+        })
+    };
+    let exact = at(1_700_000_001, 987_654_321);
+    for (drive, cut) in [
+        ("the same", exact),
+        ("FAT", at(1_700_000_000, 0)),
+        ("SFTP", at(1_700_000_001, 0)),
+        ("exFAT", at(1_700_000_001, 980_000_000)),
+        ("GVfs", at(1_700_000_001, 987_654_000)),
+        ("NTFS", at(1_700_000_001, 987_654_300)),
+    ] {
+        assert!(super::same_time(exact, cut), "{drive}");
+        assert!(super::same_time(cut, exact), "{drive}");
+    }
+    // An edit right after the sync leaves another date than a cut one.
+    for different in [
+        None,
+        at(1_699_999_999, 0),
+        at(1_700_000_002, 0),
+        at(1_700_000_001, 900_000_001),
+        at(1_700_000_001, 987_654_320),
+        at(1_700_000_000, 987_654_321),
+    ] {
+        assert!(!super::same_time(exact, different), "{different:?}");
+        assert!(!super::same_time(different, exact), "{different:?}");
+    }
+    assert!(super::same_time(None, None));
+
+    let (_fixture, left, right) = folders();
+    write(&left, "file", "AAAA");
+    write(&right, "file", "BBBB");
+    for (root, nanoseconds) in [(&left, 987_654_321), (&right, 0)] {
+        fs::File::options()
+            .write(true)
+            .open(root.as_path().join("file"))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::new(1_700_000_000, nanoseconds))
+            .unwrap();
+    }
+    let status = |verify| {
+        compare_with_contents(&LocalFs, &left, &right, verify, &CancelToken::new()).unwrap()[0]
+            .status
+    };
+    assert_eq!(status(false), CompareStatus::Same);
+    assert_eq!(status(true), CompareStatus::Different);
+    write(&right, "file", "longer");
+    assert_eq!(status(false), CompareStatus::Different);
+}
+
+#[test]
 fn directories_compare_by_children_and_symlinks_by_targets() {
     let (_fixture, left, right) = folders();
     write(&left, "folder/a", "same");
@@ -368,7 +423,7 @@ fn redirected_destination_parents_cannot_receive_unreviewed_writes() {
 }
 
 #[test]
-fn mirror_cannot_trash_a_folder_containing_excluded_recovery_backups() {
+fn mirror_cannot_trash_a_folder_containing_unknown_recovery_backups() {
     let (fixture, left, right) = folders();
     let backup = "extra/.commander-undo-123abc-1";
     write(&right, backup, "recoverable original");

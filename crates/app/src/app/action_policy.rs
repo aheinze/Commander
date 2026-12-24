@@ -70,6 +70,12 @@ pub(super) fn transfer(
     Ok(())
 }
 
+/// What is shown of an archive is a temporary copy, so changes made there by
+/// anything but the archive actions would be lost.
+pub(super) fn not_in_archives() -> &'static str {
+    tr("This action is not available inside archives. Copy the items to a regular folder first.")
+}
+
 impl Context {
     pub(super) fn custom_tool_reason(self) -> Option<&'static str> {
         self.action(CommandId::EditFile).reason
@@ -115,13 +121,17 @@ impl Context {
                     | PdfTools
                     | CreateArchive
                     | EditFile
+                    | QuickEdit
                     | BatchRename
                     | OpenWith
+                    | NewFromTemplate
+                    | CreateSymlink
+                    | CreateHardlink
+                    | EditSymlinkTarget
+                    | GenerateChecksumManifest
             ) {
                 decision.visible = false;
-                decision.reason = Some(tr(
-                    "This action is not available inside archives. Copy the items to a regular folder first.",
-                ));
+                decision.reason = Some(not_in_archives());
                 return decision;
             }
             // Shift+Delete is an alias of archive removal, not a second menu action.
@@ -213,13 +223,11 @@ impl AppModel {
         } else if state.view_mode == PaneViewMode::Columns {
             usize::from(state.miller_focus.is_some())
         } else {
+            // Expanded folders only add rows, so most cursors need no closer look.
+            let rows = state.active().listing.as_ref().map_or(0, |rows| rows.len());
             usize::from(
-                state
-                    .active()
-                    .listing
-                    .as_ref()
-                    .and_then(|listing| listing.row(state.cursor_row as usize))
-                    .is_some(),
+                (state.cursor_row as usize) < rows
+                    || state.display_row_info(state.cursor_row).is_some(),
             )
         };
         Context {
@@ -271,7 +279,13 @@ mod tests {
             CommandId::Cut,
             CommandId::Move,
             CommandId::EditFile,
+            CommandId::QuickEdit,
             CommandId::OpenWith,
+            CommandId::NewFromTemplate,
+            CommandId::CreateSymlink,
+            CommandId::CreateHardlink,
+            CommandId::EditSymlinkTarget,
+            CommandId::GenerateChecksumManifest,
             CommandId::Permissions,
             CommandId::BatchRename,
             CommandId::SecureDelete,

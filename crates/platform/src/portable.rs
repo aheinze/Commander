@@ -102,6 +102,11 @@ pub const fn default_creation_mode(_directory: bool) -> Option<u32> {
     None
 }
 
+#[must_use]
+pub const fn is_pseudo_filesystem(_path: &Path) -> bool {
+    false
+}
+
 pub fn open_write(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).open(path)
 }

@@ -199,6 +199,10 @@ fn gtk_pdf_scrolls_navigates_zooms_and_switches_documents() {
     wait_until(|| reader.document.borrow().as_ref().unwrap().current == 4);
     apply_appearance(AppearanceMode::Light);
     snapshot(app.widget(), "pdf-quick-look-light");
+    let searched =
+        || descendant::<gtk::Label>(reader.search_bar.upcast_ref(), "pdf-preview-page").text();
+    reader.search_entry.set_text("Project");
+    wait_until(|| searched().starts_with("1/120"));
     // A file switch while rendering cannot put pages from the old document in the new one.
     reader.zoom_by(1);
     app.emit(AppMsg::MoveCursor(1, false));
@@ -222,6 +226,10 @@ fn gtk_pdf_scrolls_navigates_zooms_and_switches_documents() {
     assert!(!reader.next.is_sensitive());
     assert!(!reader.bookmarks.is_sensitive());
     assert_eq!(reader.page.text(), "1");
+    assert_eq!(
+        (reader.search_entry.text(), searched()),
+        ("".into(), "".into())
+    );
     app.emit(AppMsg::ToggleQuickLook);
     wait_until(|| !app.model().quick_look_open);
     assert!(reader.document.borrow().is_none());
@@ -291,6 +299,17 @@ fn write_pdf(path: &std::path::Path, count: usize) {
     let root = pdf.add_object(catalog);
     pdf.trailer.set("Root", root);
     pdf.save(path).unwrap();
+}
+
+fn descendant<T: IsA<gtk::Widget>>(root: &gtk::Widget, class: &str) -> T {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if widget.has_css_class(class) {
+            return widget.downcast().unwrap();
+        }
+        child = widget.next_sibling();
+    }
+    panic!("no {class}");
 }
 
 fn wait_until(mut ready: impl FnMut() -> bool) {

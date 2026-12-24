@@ -310,7 +310,7 @@ impl AppWidgets {
                 let name = workspace.name.clone();
                 update.connect_clicked(move |_| {
                     menu.popdown();
-                    show_update_workspace_dialog(index, &name, input.clone());
+                    show_update_workspace_dialog(&name, input.clone());
                 });
             }
             actions.append(&update);
@@ -337,7 +337,7 @@ impl AppWidgets {
                 let name = workspace.name.clone();
                 remove.connect_clicked(move |_| {
                     menu.popdown();
-                    show_delete_workspace_dialog(index, &name, input.clone());
+                    show_delete_workspace_dialog(&name, input.clone());
                 });
             }
             actions.append(&remove);

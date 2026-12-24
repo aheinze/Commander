@@ -164,7 +164,7 @@ impl ConnectionForm {
                     w.protocol.set_selected(sftp_index as u32);
                 }
                 w.name.set_text(&entry.alias);
-                w.host.set_text(entry.effective_host());
+                w.host.set_text(entry.connect_host());
                 w.port.set_text(
                     &entry
                         .port

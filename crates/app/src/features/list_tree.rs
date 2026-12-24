@@ -1,14 +1,11 @@
 //! Pure-Rust column formatters and inline expandable tree state for List view.
 
-use dualpane_core::tr;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Arc;
 
-use dualpane_core::{
-    CancelToken, EntryKind, Metadata, SelectionKey, SortDirection, SortKey, SortSpec, VPath,
-};
+use dualpane_core::{CancelToken, EntryKind, Metadata, SelectionKey, SortSpec, VPath};
 use dualpane_index::{IndexError, Listing, ListingRequest, ListingTask};
 use dualpane_vfs::Vfs;
 
@@ -25,7 +22,9 @@ pub struct ExpandedNode {
 impl ExpandedNode {
     #[must_use]
     pub fn selection_key(&self) -> SelectionKey {
-        SelectionKey::Path(self.path.clone())
+        // A child always lies below the folder that was expanded.
+        let parent = self.path.parent().unwrap_or_else(|| self.path.clone());
+        SelectionKey::new(&parent, &self.name)
     }
 
     /// Returns whether both nodes show the same row, whatever their depth.
@@ -77,13 +76,17 @@ pub fn build_tree_rows(listing: &Listing, expansion: &TreeExpansionState) -> Vec
         let Some(entry) = listing.entry(source_index) else {
             continue;
         };
-        let full_path = listing.parent().join_name(entry.name());
-        let expanded = entry.kind().is_directory() && expansion.is_expanded(&full_path);
+        // Few rows are folders, and joining a path for each of the others is slow.
+        let folder = entry
+            .kind()
+            .is_directory()
+            .then(|| listing.parent().join_name(entry.name()))
+            .filter(|path| expansion.is_expanded(path));
         rows.push(TreeRow::Root {
             source_index,
-            expanded,
+            expanded: folder.is_some(),
         });
-        if expanded {
+        if let Some(full_path) = folder {
             descendants.clear();
             expansion.collect_descendants(&full_path, &mut descendants);
             for node in descendants.drain(..) {
@@ -297,48 +300,7 @@ pub fn load_tree_children(
             depth: 1,
         });
     }
-    sort_expanded_nodes(&mut nodes, sort);
     Ok(nodes)
-}
-
-pub fn sort_expanded_nodes(nodes: &mut [ExpandedNode], sort: SortSpec) {
-    nodes.sort_by(|left, right| {
-        if sort.directories_first {
-            let dir_ord = right.kind.is_directory().cmp(&left.kind.is_directory());
-            if dir_ord != std::cmp::Ordering::Equal {
-                return dir_ord;
-            }
-        }
-        let primary = match sort.key {
-            SortKey::Name => left
-                .name
-                .to_string_lossy()
-                .to_lowercase()
-                .cmp(&right.name.to_string_lossy().to_lowercase()),
-            SortKey::Size => {
-                let left_size = left.metadata.as_ref().map_or(0, |meta| meta.size);
-                let right_size = right.metadata.as_ref().map_or(0, |meta| meta.size);
-                left_size.cmp(&right_size)
-            }
-            SortKey::Modified => {
-                let left_time = left.metadata.as_ref().and_then(|meta| meta.modified);
-                let right_time = right.metadata.as_ref().and_then(|meta| meta.modified);
-                left_time.cmp(&right_time)
-            }
-            SortKey::Kind => format_entry_kind(left.kind, &left.name)
-                .cmp(&format_entry_kind(right.kind, &right.name)),
-        };
-        let ordered = match sort.direction {
-            SortDirection::Ascending => primary,
-            SortDirection::Descending => primary.reverse(),
-        };
-        ordered.then_with(|| {
-            left.name
-                .to_string_lossy()
-                .to_lowercase()
-                .cmp(&right.name.to_string_lossy().to_lowercase())
-        })
-    });
 }
 
 /// Formats a Unix permission mode (e.g. `0o755`) as `rwxr-xr-x`.
@@ -361,26 +323,6 @@ pub fn format_unix_mode(mode: u32) -> String {
     out
 }
 
-/// Formats a concise entry type label for the List view Type column.
-pub fn format_entry_kind(kind: EntryKind, name: &OsStr) -> String {
-    match kind {
-        EntryKind::Directory => tr("Folder").to_owned(),
-        EntryKind::Symlink => tr("Symlink").to_owned(),
-        EntryKind::File => Path::new(name)
-            .extension()
-            .and_then(OsStr::to_str)
-            .filter(|ext| !ext.is_empty() && ext.len() <= 8)
-            .map_or_else(
-                || tr("File").to_owned(),
-                |ext| tr!("{kind} file", kind = ext.to_uppercase()),
-            ),
-        EntryKind::Fifo => tr("FIFO").to_owned(),
-        EntryKind::Socket => tr("Socket").to_owned(),
-        EntryKind::BlockDevice => tr("Block device").to_owned(),
-        _ => tr("Item").to_owned(),
-    }
-}
-
 /// Formats the local file owner (`uid:gid`) without blocking on remote paths.
 pub fn format_local_owner(path: &Path) -> String {
     #[cfg(unix)]
@@ -400,8 +342,10 @@ pub fn format_local_owner(path: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsStr;
     use std::fs;
 
+    use dualpane_core::{SortDirection, SortKey};
     use dualpane_vfs::LocalFs;
 
     use super::*;
@@ -410,18 +354,9 @@ mod tests {
     fn formats_permissions_and_entry_kinds() {
         assert_eq!(format_unix_mode(0o755), "rwxr-xr-x");
         assert_eq!(format_unix_mode(0o644), "rw-r--r--");
-        assert_eq!(
-            format_entry_kind(EntryKind::Directory, OsStr::new("src")),
-            "Folder"
-        );
-        assert_eq!(
-            format_entry_kind(EntryKind::File, OsStr::new("main.rs")),
-            "RS file"
-        );
-        assert_eq!(
-            format_entry_kind(EntryKind::Symlink, OsStr::new("lnk")),
-            "Symlink"
-        );
+        assert_eq!(EntryKind::Directory.type_name(OsStr::new("src")), "Folder");
+        assert_eq!(EntryKind::File.type_name(OsStr::new("main.rs")), "RS file");
+        assert_eq!(EntryKind::Symlink.type_name(OsStr::new("lnk")), "Symlink");
     }
 
     #[test]

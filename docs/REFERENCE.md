@@ -191,6 +191,16 @@ stays hidden outside repositories, when Git is unavailable, or when a query is
 unsupported or fails. Narrow panes hide the free-space label first, then the
 branch name. Hover over the Git icon to see the branch in either layout.
 
+Looking at a folder or file never runs programs that the repository's own settings
+name, such as hooks, filters, or a file system monitor, and never contacts a remote.
+Filters from your own Git settings still apply. Uncommitted changes inside a submodule
+are not counted, and items inside archives show no Git information.
+
+Dead keys, the Compose key, and input methods work as in other text fields. A paste
+types text, tabs, and line breaks only; other control characters are left out. When a
+program prints faster than the window can show, the terminal slows the program down
+instead of collecting its output in memory.
+
 Terminal tabs retain visible close buttons. New and selected tabs scroll into
 view; arrows and mouse-wheel scrolling keep additional tabs reachable. Tabs with
 the same folder name show a session
@@ -267,7 +277,7 @@ a command to see all its bindings.
 The sort button beside the breadcrumbs offers Name, Size, Modified, Type, and
 a Descending toggle. In List view, click a column header to sort or click it
 again to reverse the order. The sort menu keeps Type available even when its
-column is hidden. Sorting by Size or Modified reads the details of every file in
+column is hidden, and groups files by the type that column shows. Sorting by Size or Modified reads the details of every file in
 the folder first, so large remote folders take longer to open in these orders.
 
 Dates show the time where it tells files apart: **Today, 14:32** for today, day
@@ -353,6 +363,9 @@ Opening a folder normally or in a new tab starts with no selected files, even if
 files were selected on a previous visit. Back and Forward restore the selection
 from the folder you left. Search results still select the specific file being revealed.
 
+A link to a folder opens like the folder itself, and the location bar keeps the path
+of the link. If the target of a link no longer exists, Commander says so.
+
 Breadcrumbs open the exact folder you click, including in Columns. Clicking the
 current folder keeps its selection and history intact. The parent-folder menu
 keeps every ancestor reachable on deep paths and narrow panes. Location edits
@@ -421,6 +434,9 @@ across directory and tab navigation and is saved for the next launch.
 List, Grid, and every open Miller column update when files are created, edited,
 renamed, or deleted by another application. The focused preview and Quick Look
 reload after external edits. Updates retain surviving selections and scroll positions.
+The keyboard cursor stays on its file here and when you sort, refresh, or show hidden
+files; if the file is gone, it moves to the neighboring row. Typing a filter moves it
+to the best match.
 
 Native notifications are shared when panes show the same folder and batched for
 200 ms. Snapshot updates, metadata reads, sorting, and filtering run on background
@@ -541,7 +557,14 @@ after restarting Commander. Existing UTF-8 session values remain compatible.
 
 ## File-operation guarantees and limits
 
-Trash uses the local filesystem's XDG trash. On GVfs remote connections, including
+Trash uses the local filesystem's XDG trash. Items on the disk of your home folder
+go to the home trash, which the Trash location shows and **Empty Trash** clears.
+Items on another disk go to a trash folder at the top of that disk, which Commander
+does not show. The item's real place decides, even if you reached it through a link.
+A folder goes to Trash as a whole, even if parts of it can't be read. **Empty Trash**
+goes on after an item it can't delete and reports how many stay.
+
+On GVfs remote connections, including
 SFTP, choosing Trash offers permanent deletion instead, with the selected paths
 and an explicit confirmation. Cancel leaves the items untouched. Shift+Delete
 opens permanent deletion directly. The confirmation keeps the reviewed paths even
@@ -579,6 +602,7 @@ recorded. Copy/move retries rescan the sources and verify recorded destinations 
 reusing completed files, including nested files and names chosen with Keep Both.
 Changed files still use the normal conflict choices. A completed move whose source
 is already gone is skipped only when its recorded destination still matches.
+Trash and delete retries only take the items that are still there.
 The previous attempt and its error remain in Jobs until dismissed or aged out.
 Progress reaching 100% can be followed by a finishing phase while the
 engine verifies and synchronizes writes. Copying, verification, and finishing have
@@ -620,6 +644,11 @@ that folder selected for archiving until an item in another column is selected.
 Archive creation rejects destinations inside a source folder to avoid including its
 own temporary output.
 
+Creating and extracting keep modification times, permissions, and symbolic links;
+TAR also keeps hard links. Special permission bits such as setuid are not restored.
+Items that the archive or its format cannot hold are left out, and so are links that
+lead out of the extracted folder. The finished job says how many and why.
+
 Copies started in the app verify regular-file contents before publishing and
 synchronize writes. Cross-filesystem moves use the same verified copy path. Moving into the same directory is a no-op; moving or copying
 a directory into itself (including through a symbolic-link alias) is rejected.
@@ -630,7 +659,20 @@ each name receives a separately verified copy of its contents. A failed multi-fi
 move can leave completed entries at the destination and failed entries at the source;
 its job record identifies what completed.
 
-Recursive permission changes skip symbolic links and finish children before
+Merging into an existing folder leaves that folder's own permissions and tags as
+they are; only folders created by the copy take over those of the source.
+A folder replaces a file only once it has been copied completely. A copied program
+loses its set-user-ID and set-group-ID permissions if the copy belongs to another
+user or group. If a move can't keep all attributes, such as tags or permissions, a
+message says how many items are affected.
+
+On servers, a link to a folder stays a link: copying, moving or deleting it leaves
+the folder it leads to alone, and search and folder sizes do not enter it. Opening
+it shows that folder. A link to a file counts as the file, so a copy has its contents;
+moving or deleting it still removes only the link. If GVfs cannot tell a folder from a
+link, the operation stops with an error.
+
+Recursive permission changes skip symbolic links, also on servers, and finish children before
 changing each directory, so removing directory access does not strand its children.
 Selecting a symbolic link itself for a permission change is rejected; select its
 target explicitly instead. The dialog also changes the owner and group, by name or
@@ -643,7 +685,11 @@ size and time. **Keep Both**, **Replace** and **Skip** answer directly; **More**
 offers **Replace if Newer** and **Replace if Contents Differ**, which compares
 checksums and always answers for that one file only.
 
-Keep Both selects a distinct name for every conflict. Batch rename, undo, and redo
+A folder copied to where it already is, and items of the same name from different
+folders, ask the same way.
+
+Keep Both selects a distinct name for every conflict, shortening a very long name
+to make room for the addition. Batch rename, undo, and redo
 stage overlapping names and refuse unexpected destination collisions. Failed
 operations are reported as failed and remain available for inspection/retry.
 
@@ -660,7 +706,8 @@ that each destination-only item is still absent from the source immediately
 before moving the destination item to Trash.
 
 Undo uses the actual transfer outputs, including Keep Both, local overwrites, and directory
-merges. On local storage, original overwritten items are retained beside their destinations
+merges. Undoing a merging move also brings back the permissions and times of the
+folders it removed. On local storage, original overwritten items are retained beside their destinations
 under hidden `.commander-undo-…` names. Undo checks identity, size, and modification times
 and refuses outputs with unexpected edits or new children. Copy redo restores the copied
 data from Trash, even if its source changed. On remote storage (GVfs, including SFTP),
@@ -755,6 +802,8 @@ replacement or batch rename can leave recovery items containing `.dualpane-tmp-`
 or `.omacommander-rename-` in their names. Keep those items until their contents
 have been inspected. These checks do not provide a
 filesystem-wide lock against other programs changing files at the same time.
+Some filesystems, such as NTFS through ntfs-3g and NFS, can't refuse to replace an
+item while renaming. There Commander looks for an existing item itself first.
 
 Regression coverage includes skipped moves, renamed destinations, conditional
 conflicts, overlapping renames, rollback failures, directory aliases, cancellation,
@@ -817,8 +866,16 @@ Menu key, or `Shift+F10` opens the command palette (sidebar entries use Menu and
 `Shift+F10` for their context menus); the palette supports type-to-filter,
 arrow/page navigation, and Enter-to-run without an input focus delay. `F9` toggles the
 sidebar, `Ctrl+Shift+B` focuses it, `Ctrl+Alt+I` focuses the inspector, and `Ctrl+F6`
-returns focus to the active file view. State is written atomically by a background
-worker.
+returns focus to the active file view. While a sidebar entry, tab, or button has the
+focus, arrows, Enter, Space, and typing belong to it. `Ctrl` and `Alt` shortcuts and
+function keys still act on the file pane, except those that trash or delete. Clicking
+a button with the mouse leaves the focus with the files.
+
+State is written atomically by a background worker. Windows share it: each adds only
+what it changed, so favorites, tags, tools, and settings saved by another window stay,
+and a new window has them all. Tabs and folders come from the window that saved last.
+If the settings cannot be read, Commander starts with the standard ones, keeps the
+file next to them as `session-unreadable-….toml`, and tells you where it is.
 
 Press **Ctrl+K** in either keyboard profile to jump to a recent folder. Type part
 of a folder name or several path components in any order, use the arrows to choose
@@ -881,15 +938,22 @@ time and checks again on save. If another program has changed the file,
 copy any edits you want to keep before reloading. Reloading a modified draft
 requires confirmation.
 
+Commander writes a complete copy next to the file and swaps it in, so the file is
+never half written. The copy keeps the file's owner, permissions, access lists, and
+extended attributes. A file with hard links, or with an owner or attributes a new
+file cannot get, is written in place while its old content is kept next to it. On
+network folders, Commander reads the file back before it reports the save.
+
 Protected files can be opened and saved [as administrator](#working-with-protected-files).
-The window title then says **Administrator** until you close the editor. Commander
-writes a complete copy next to the file and swaps it in, so the file is never half
-written.
+The window title then says **Administrator** until you close the editor. This also
+applies to files that are write-protected themselves. Files with hard links cannot be
+saved as administrator.
 
 ### Actionable search results
 
-**Ctrl+P** searches names and paths below the active folder. **Ctrl+Shift+F**
-also searches inside files. Matches appear in batches. The final list sorts by
+**Ctrl+P** searches names and paths below the active folder; the location of that
+folder itself does not count. A regular expression with `^` can start at a name or
+at the path below the folder. **Ctrl+Shift+F** also searches inside files. Matches appear in batches. The final list sorts by
 path and preserves selected items. **Stop** keeps the results already displayed.
 
 The line above the results shows the submitted query, applied filters, and
@@ -989,6 +1053,8 @@ a preset keeps the files and order in the current preview.
 **Rename items** is disabled if a step is invalid, requested metadata is missing,
 a destination is invalid or conflicts, or the plan changes nothing. The engine
 checks destinations again before writing. Undo and Redo cover the whole batch.
+Here and in **Rename**, a name can change only its upper and lower case, even in a
+folder that ignores case, as on exFAT drives and SMB shares.
 Tags follow each file, including when two files exchange names, and tag-filtered
 results refresh after the tags have moved.
 
@@ -1030,6 +1096,8 @@ Open the two folders in the file panes and press **Ctrl+Shift+D**. Choose
 Commander compares file sizes and modification times by default. Turn on
 **Compare file contents** to check SHA-256 hashes, including files with
 matching sizes and timestamps. Symbolic links are compared by their targets.
+Drives such as FAT and many servers store times less precisely. With matching
+sizes, a time that was only cut off to such a step counts as equal.
 
 In **Exclude**, enter patterns such as `*.log, .git, node_modules` and press
 **Enter**. Patterns are case-sensitive and use the same wildcards as Search.
@@ -1058,6 +1126,13 @@ full incoming size of each selected regular file, including replacements.
 Available space is sampled during comparison. The transfer engine checks
 space again during copying. Completed actions remain in place if you stop a
 sync or an operation fails. Compare again before retrying.
+
+A sync enters the Undo history like the copy and Trash jobs it consists of, also
+when it stopped early. **Undo** first restores what Mirror moved to Trash, a second
+**Undo** the replaced and added items. Replaced originals follow the
+[usual rules](#file-operation-guarantees-and-limits) for retained files. If a
+folder that Mirror removes still holds originals from completed operations, they
+go to Trash with it. Files left by an interrupted operation stop Mirror instead.
 
 Use **Profiles** to save both folder paths, direction, verification mode,
 mirror mode, and exclusions under a name. Opening a profile starts a fresh
@@ -1105,12 +1180,12 @@ possible. A removed folder falls back to the archive root. Updating an outer
 archive invalidates nested archive views, which return to that outer archive.
 
 Unchanged unencrypted ZIP entries retain their compressed data, permissions, and
-archive comment. Encrypted ZIP entries are re-encrypted with AES-256 using the same
+archive comment; their dates stay exact to two seconds. Encrypted ZIP entries are re-encrypted with AES-256 using the same
 password; new files are encrypted too. Edited encrypted 7Z archives retain password
 protection and hide file names. Undo, redo, and recovery restore the encrypted
-archive bytes without storing the password. TAR headers and links are retained;
-sparse or extended-metadata TARs are rejected instead of silently losing those
-attributes. Archives with ambiguous duplicate entry paths and archives above
+archive bytes without storing the password. TAR headers, symbolic links and hard
+links are retained; sparse or extended-metadata TARs, and TARs followed by more
+data, are rejected instead of silently losing something. Archives with ambiguous duplicate entry paths and archives above
 100,000 entries are not editable. Nested archives and files without write permission are shown as
 read-only; copy a nested archive out to edit it. Imports accept regular files and
 folders, not symbolic links or special files. Cut/move across archive boundaries,
@@ -1128,6 +1203,17 @@ original tab. Already mounted connections are not unmounted by cancelling an att
 Before reporting a connection ready, Commander checks its native filesystem path
 on a worker and briefly retries transient reconnect errors. This prevents browsing
 or Recovery from starting against a GVfs view that is still being replaced.
+
+Hosts from `~/.ssh/config` connect to their `HostName`. If an entry, or a `Host` pattern
+that fits its alias, sets more than the host, user and port, such as a key or a jump
+host, the alias is used as the address so that `ssh` applies those settings. This needs
+an alias in small letters, because GVfs does not keep capitals.
+
+**S3 / Object Storage** lists up to 10,000 items of a folder and says when there are
+more. If a name is already taken, downloads and uploads ask whether to **Replace** it or
+**Keep Both**. Interrupted transfers leave nothing behind. Closing the window stops a
+running transfer. Actions use the connection of the listing, even if the fields have
+been edited since.
 
 Closing Commander during a file operation, history operation, tool, or connection
 asks whether to **Keep working** (the default) or **Cancel operations and quit**.

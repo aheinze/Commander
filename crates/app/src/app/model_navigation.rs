@@ -9,6 +9,36 @@ enum NavigationMode {
     FollowShell,
 }
 
+/// What opening a link does with a folder or a file at its end. One double click
+/// asks for several of these; the later ones include the earlier.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum LinkUse {
+    /// Show a folder in the next column.
+    Show,
+    /// Go into a folder.
+    Enter,
+    /// Go into a folder, or open a file.
+    Open,
+}
+
+/// Finds out what a link leads to, or why it leads nowhere.
+fn follow(vfs: &dyn Vfs, link: &VPath) -> Result<EntryKind, String> {
+    let error = match vfs.stat(link, true) {
+        Ok(metadata) => return Ok(metadata.kind),
+        Err(error) => error,
+    };
+    if error.io_kind() == Some(std::io::ErrorKind::NotFound)
+        && let Ok(target) = vfs.read_link(link)
+    {
+        return Err(tr!(
+            "“{name}” is a link to {target}, which does not exist.",
+            name = link.file_name().map(display_name).unwrap_or_default(),
+            target = target.display()
+        ));
+    }
+    Err(tr!("Could not open the selected item: {error}", error))
+}
+
 impl AppModel {
     pub(super) fn create_directory(&mut self, name: String, sender: &ComponentSender<Self>) {
         if self.history_busy {
@@ -156,24 +186,14 @@ impl AppModel {
             (access, action),
             sender,
             move |vfs| {
-                vfs.stat(&source, false)
-                    .and_then(|metadata| {
-                        vfs.rename_noreplace(&source, &destination)?;
-                        Ok(metadata)
-                    })
-                    .map_err(|error| {
-                        tr!(
-                            "Could not rename {source} to {destination}: {error}",
-                            source,
-                            destination,
-                            error
-                        )
-                    })
-                    .map(|metadata| RenameRecord {
-                        from: source,
-                        to: destination,
-                        metadata: Some(metadata),
-                    })
+                fileops::rename_item(vfs, &source, &destination).map_err(|error| {
+                    tr!(
+                        "Could not rename {source} to {destination}: {error}",
+                        source,
+                        destination,
+                        error
+                    )
+                })
             },
             move |result| AppMsg::RenameFinished { pane, result },
         );
@@ -212,6 +232,9 @@ impl AppModel {
             state.loading = true;
             state.listing_error = None;
             state.error = None;
+            if state.relist.is_none() {
+                state.relist = Some(view_position::ViewPosition::of(state));
+            }
             state.active_mut().base_listing = None;
             state.active_mut().listing = None;
             state.revision = state.revision.wrapping_add(1);
@@ -323,23 +346,7 @@ impl AppModel {
         sender: &ComponentSender<Self>,
     ) {
         let state = self.pane(pane);
-        let row = (state.view_mode == PaneViewMode::Columns)
-            .then(|| {
-                let parent = path.parent()?;
-                let column = state
-                    .miller_columns
-                    .iter()
-                    .position(|column| column.path == parent)?;
-                let listing = state.miller_columns[column].listing.as_ref()?;
-                let row = (0..listing.len()).find(|&row| {
-                    listing
-                        .row(row)
-                        .is_some_and(|entry| Some(entry.name()) == path.file_name())
-                })?;
-                Some((column, u32::try_from(row).ok()?))
-            })
-            .flatten();
-        match row {
+        match state.miller_row_of(&path) {
             Some((column, row)) => self.open_miller_row(pane, column, row, false, sender),
             None => self.navigate_exact(pane, path, sender),
         }
@@ -527,9 +534,16 @@ impl AppModel {
         target: VPath,
         sender: &ComponentSender<Self>,
     ) {
-        if kind == EntryKind::Directory {
-            self.navigate(pane, target, sender);
-            return;
+        match kind {
+            EntryKind::Directory => {
+                self.navigate(pane, target, sender);
+                return;
+            }
+            EntryKind::Symlink => {
+                self.follow_link(pane, target, LinkUse::Open, sender);
+                return;
+            }
+            _ => {}
         }
         if self.workflow.browse_archives && is_archive_path(&target) {
             self.start_archive_browse(pane, target, sender);
@@ -552,6 +566,78 @@ impl AppModel {
         );
     }
 
+    /// Looks up what a link leads to. A slow drive must not stop the window.
+    pub(super) fn follow_link(
+        &mut self,
+        pane: PaneId,
+        path: VPath,
+        link_use: LinkUse,
+        sender: &ComponentSender<Self>,
+    ) {
+        if let Some((pending, pending_use)) = &mut self.pane_mut(pane).pending_link
+            && *pending == path
+        {
+            *pending_use = link_use.max(*pending_use);
+            return;
+        }
+        let vfs = Arc::clone(&self.vfs);
+        let input = sender.input_sender().clone();
+        let link = path.clone();
+        match thread::Builder::new()
+            .name("commander-follow-link".to_owned())
+            .spawn(move || {
+                let result = follow(vfs.as_ref(), &link);
+                let _ = input.send(AppMsg::LinkFollowed {
+                    pane,
+                    path: link,
+                    result,
+                });
+            }) {
+            Ok(worker) => {
+                self.aux_workers.push(worker);
+                self.pane_mut(pane).pending_link = Some((path, link_use));
+            }
+            Err(error) => {
+                self.pane_mut(pane).error =
+                    Some(tr!("Could not open the selected item: {error}", error));
+            }
+        }
+    }
+
+    pub(super) fn on_link_followed(
+        &mut self,
+        pane: PaneId,
+        path: VPath,
+        result: Result<EntryKind, String>,
+        sender: &ComponentSender<Self>,
+    ) {
+        let pending = &mut self.pane_mut(pane).pending_link;
+        let Some((_, link_use)) = pending.take_if(|(link, _)| *link == path) else {
+            // Something else was opened or selected meanwhile.
+            return;
+        };
+        match result {
+            Ok(EntryKind::Directory) => {
+                if self.search_open {
+                    self.on_close_search();
+                }
+                match self.pane(pane).miller_row_of(&path) {
+                    Some((column, row)) => {
+                        let enter = link_use > LinkUse::Show;
+                        self.open_miller_entry(pane, column, row, enter, true, sender);
+                        if enter {
+                            self.enter_open_column(pane, column + 1);
+                        }
+                    }
+                    None => self.navigate(pane, path, sender),
+                }
+            }
+            Ok(kind) if link_use == LinkUse::Open => self.open_path(pane, kind, path, sender),
+            Err(error) if link_use == LinkUse::Open => self.pane_mut(pane).error = Some(error),
+            Ok(_) | Err(_) => {}
+        }
+    }
+
     pub(super) fn sync_miller_root(&mut self, pane: PaneId) {
         if self.pane(pane).view_mode != PaneViewMode::Columns {
             return;
@@ -570,29 +656,23 @@ impl AppModel {
                 state.miller_revision = state.miller_revision.wrapping_add(1);
                 return;
             }
-            let selected_name = root.restore_name.clone().or_else(|| {
-                root.selected_row
-                    .and_then(|row| root.listing.as_ref()?.row(row as usize))
-                    .map(|entry| entry.name().to_os_string())
-            });
-            if !state.loading {
-                root.restore_name = None;
-            }
-            root.selected_row = listing.as_ref().and_then(|listing| {
-                selected_name
-                    .as_ref()
-                    .and_then(|name| {
-                        listing
-                            .rows()
-                            .position(|entry| entry.name() == name)
-                            .map(|row| row as u32)
-                    })
-                    .or_else(|| (!listing.is_empty()).then_some(0))
-            });
-            root.base_listing = state.tabs[state.active_tab].base_listing.clone();
-            root.listing = listing;
             root.loading = state.loading;
             root.error.clone_from(&state.listing_error);
+            let base = state.active().base_listing.clone();
+            if let (false, Some(base), Some(listing)) = (state.loading, base, listing.clone()) {
+                state.show_column(0, base, listing);
+            } else {
+                let base = state.active().base_listing.clone();
+                let root = &mut state.miller_columns[0];
+                root.selected_row = listing.as_ref().and_then(|listing| {
+                    root.restore_name
+                        .as_ref()
+                        .and_then(|name| listing.row_of(name))
+                        .or_else(|| (!listing.is_empty()).then_some(0))
+                });
+                root.base_listing = base;
+                root.listing = listing;
+            }
         } else {
             let saved_width = state
                 .folder_views
@@ -652,6 +732,46 @@ impl AppModel {
         enter_child: bool,
         sender: &ComponentSender<Self>,
     ) {
+        if let Some(link) = self.open_miller_entry(pane, column, row, enter_child, false, sender) {
+            let link_use = if enter_child {
+                LinkUse::Enter
+            } else {
+                LinkUse::Show
+            };
+            self.follow_link(pane, link, link_use, sender);
+        }
+    }
+
+    /// Opens a row and moves the cursor into its folder.
+    pub(super) fn enter_miller_row(
+        &mut self,
+        pane: PaneId,
+        column: usize,
+        row: u32,
+        sender: &ComponentSender<Self>,
+    ) {
+        self.open_miller_row(pane, column, row, true, sender);
+        self.enter_open_column(pane, column + 1);
+    }
+
+    fn enter_open_column(&mut self, pane: PaneId, column: usize) {
+        let next = self.pane(pane).miller_columns.get(column);
+        if let Some(row) = next.and_then(|next| next.selected_row) {
+            self.set_miller_cursor(pane, column, row, false);
+        }
+    }
+
+    /// Selects a row, and opens it beside its column if it is a folder. Returns a
+    /// link that first has to be followed; `followed` means this one leads to one.
+    fn open_miller_entry(
+        &mut self,
+        pane: PaneId,
+        column: usize,
+        row: u32,
+        enter_child: bool,
+        followed: bool,
+        sender: &ComponentSender<Self>,
+    ) -> Option<VPath> {
         let target = self
             .pane(pane)
             .miller_columns
@@ -666,9 +786,7 @@ impl AppModel {
                     SelectionKey::for_entry(parent, entry),
                 )
             });
-        let Some((path, kind, key)) = target else {
-            return;
-        };
+        let (path, kind, key) = target?;
         self.active_pane = pane;
         self.pane_mut(pane).remember_navigation();
         let next_width = self
@@ -686,12 +804,11 @@ impl AppModel {
                 |next| next.width,
             );
         // Re-activating an already open folder must not discard its scroll position.
-        if kind == EntryKind::Directory
-            && self
-                .pane(pane)
-                .miller_columns
-                .get(column + 1)
-                .is_some_and(|next| next.path == path && next.error.is_none())
+        if self
+            .pane(pane)
+            .miller_columns
+            .get(column + 1)
+            .is_some_and(|next| next.path == path && next.error.is_none())
         {
             let state = self.pane_mut(pane);
             state.selection.replace([key]);
@@ -701,19 +818,18 @@ impl AppModel {
             state.focus_miller_column(column);
             state.miller_focus = Some((path, kind));
             state.miller_revision = state.miller_revision.wrapping_add(1);
-            return;
+            return None;
         }
+        let folder = followed || kind == EntryKind::Directory;
         {
             let state = self.pane_mut(pane);
-            if column + 1 < state.miller_columns.len() || kind == EntryKind::Directory {
+            if column + 1 < state.miller_columns.len() || folder {
                 state.selection.replace([key]);
                 state.selection_revision = state.selection_revision.wrapping_add(1);
                 state.clear_restore_selection();
                 state.range_anchor = None;
             }
-            if let Some(cancel) = state.miller_cancel.take() {
-                cancel.cancel();
-            }
+            state.interrupt_miller();
             state.miller_columns.truncate(column + 1);
             if let Some(current) = state.miller_columns.get_mut(column) {
                 current.selected_row = Some(row);
@@ -721,7 +837,7 @@ impl AppModel {
             state.focus_miller_column(column);
             state.miller_focus = Some((path.clone(), kind));
             state.miller_generation = state.miller_generation.wrapping_add(1);
-            if kind == EntryKind::Directory {
+            if folder {
                 state.miller_columns.push(MillerColumnState {
                     base_listing: None,
                     restore_name: state
@@ -741,7 +857,7 @@ impl AppModel {
                     width: next_width,
                 });
             }
-            if kind == EntryKind::Directory {
+            if folder {
                 if enter_child {
                     state.miller_active_column = Some(path.clone());
                     state.miller_enter_pending = Some(path.clone());
@@ -754,12 +870,13 @@ impl AppModel {
             state.miller_revision = state.miller_revision.wrapping_add(1);
         }
         self.start_preview(sender);
-        if kind != EntryKind::Directory {
-            return;
+        if !folder {
+            return (kind == EntryKind::Symlink).then_some(path);
         }
         self.pane_mut(pane).filter_query.clear();
         self.refresh_miller(pane, false, sender);
         self.persist_session();
+        None
     }
 
     pub(super) fn handle_listing(
@@ -821,15 +938,22 @@ impl AppModel {
                     total_ms = timings.total.as_secs_f64() * 1_000.0,
                     "directory listing complete"
                 );
-                state.clear_tree_expansion();
-                state.active_mut().base_listing = Some(Arc::clone(&listing));
-                state.active_mut().listing =
-                    Some(if state.filter_query.is_empty() && !state.show_hidden {
-                        listing.without_hidden()
+                if state.filter_query.is_empty() {
+                    let visible = if state.show_hidden {
+                        listing.clone()
                     } else {
-                        listing
-                    });
-                state.clamp_cursor_and_prune_selection();
+                        listing.without_hidden()
+                    };
+                    state.show_listing(listing, visible);
+                } else {
+                    // The filter runs next, and the cursor returns with its rows.
+                    if state.relist.is_none() {
+                        state.relist = Some(view_position::ViewPosition::of(state));
+                    }
+                    state.clear_tree_expansion();
+                    state.active_mut().base_listing = Some(Arc::clone(&listing));
+                    state.active_mut().listing = Some(listing);
+                }
                 state.loading = false;
                 state.listing_cancel = None;
                 state.revision = state.revision.wrapping_add(1);
@@ -896,6 +1020,7 @@ impl AppModel {
     ) {
         match result {
             Ok(record) => {
+                self.pane_mut(pane).follow_rename(&record.from, &record.to);
                 self.move_rename_tags(std::slice::from_ref(&record), HistoryDirection::Redo);
                 let renamed = record.to.file_name().map(display_name);
                 self.record_history(HistoryEntry::Rename(Box::new(record)));
@@ -1011,13 +1136,13 @@ impl AppModel {
         }
     }
 
-    pub(super) fn on_update_workspace(&mut self, index: usize) {
-        if let Some(name) = self
+    pub(super) fn on_update_workspace(&mut self, name: &str) {
+        if let Some(index) = self
             .workspaces
-            .get(index)
-            .map(|workspace| workspace.name.clone())
+            .iter()
+            .position(|workspace| workspace.name == name)
         {
-            self.workspaces[index] = self.workspace_snapshot(&name);
+            self.workspaces[index] = self.workspace_snapshot(name);
             self.persist_session();
         }
     }

@@ -4,6 +4,9 @@ use super::*;
 use std::io::{BufRead, BufReader};
 use std::process::Stdio;
 
+mod read_only;
+pub(super) use read_only::ReadOnlyGit;
+
 const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const QUERY_TIMEOUT: Duration = Duration::from_secs(3);
 
@@ -178,78 +181,28 @@ pub(super) fn install_refresh(window: &adw::ApplicationWindow, sender: &Componen
 }
 
 fn read_status(path: &VPath, cancel: &CancelToken) -> Option<GitStatus> {
-    let mut command = Command::new("git");
-    // Directory context must come from the pane, even if Commander was launched by Git.
-    for variable in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_COMMON_DIR",
-        "GIT_INDEX_FILE",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-        "GIT_PREFIX",
-    ] {
-        command.env_remove(variable);
-    }
-    command
-        .arg("--no-optional-locks")
-        .args(["-c", "core.fsmonitor=false", "-C"])
-        .arg(path.as_path())
-        .args([
-            "status",
-            "--porcelain=v2",
-            "--branch",
-            "--ahead-behind",
-            "-z",
-            "--untracked-files=normal",
-            "--ignore-submodules=dirty",
-            "--no-renames",
-        ]);
+    let git = ReadOnlyGit::open(path.as_path(), cancel, QUERY_TIMEOUT)?;
+    let command = git.command([
+        "status",
+        "--porcelain=v2",
+        "--branch",
+        "--ahead-behind",
+        "-z",
+        "--untracked-files=normal",
+        // Looking for changes inside a submodule would run Git with the
+        // submodule's own configuration.
+        "--ignore-submodules=dirty",
+        "--no-renames",
+    ]);
     query(command, cancel, QUERY_TIMEOUT)
 }
 
-fn query(mut command: Command, cancel: &CancelToken, timeout: Duration) -> Option<GitStatus> {
-    if cancel.is_cancelled() {
-        return None;
-    }
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    // Stream records without retaining file lists or blocking Git on a full output pipe.
-    let reader = match thread::Builder::new()
-        .name("commander-git-output".to_owned())
-        .spawn(move || parse_status(BufReader::new(stdout)))
-    {
-        Ok(reader) => reader,
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
-        }
-    };
-    let deadline = Instant::now() + timeout;
-    let success = loop {
-        if cancel.is_cancelled() || Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            break false;
-        }
-        match child.try_wait() {
-            Ok(Some(status)) => break status.success(),
-            Ok(None) => thread::sleep(Duration::from_millis(20)),
-            Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break false;
-            }
-        }
-    };
-    let info = reader.join().ok().flatten();
-    success.then_some(info).flatten()
+fn query(command: Command, cancel: &CancelToken, timeout: Duration) -> Option<GitStatus> {
+    // Stream records without retaining file lists.
+    let (status, info) = read_only::run(command, cancel, timeout, |output| {
+        parse_status(BufReader::new(output))
+    })?;
+    status.success().then_some(info).flatten()
 }
 
 fn parse_status(reader: impl BufRead) -> Option<GitStatus> {

@@ -23,6 +23,7 @@ struct View {
     navigation: gtk::Box,
     zoom_bar: gtk::Box,
     search_bar: gtk::Box,
+    search_entry: gtk::SearchEntry,
     scroll: gtk::ScrolledWindow,
     canvas: gtk::Fixed,
     page: gtk::Entry,
@@ -219,6 +220,7 @@ impl PdfView {
             navigation,
             zoom_bar,
             search_bar,
+            search_entry: search_entry.clone(),
             scroll,
             canvas,
             page,
@@ -502,6 +504,8 @@ impl View {
             self.outline.remove(&child);
         }
         self.canvas.set_size_request(1, 1);
+        // The result of a search belongs to the document that was searched.
+        self.search_entry.set_text("");
     }
 
     fn go_to(self: &Rc<Self>, page: usize) {

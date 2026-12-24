@@ -33,6 +33,7 @@ fn created_records(roots: &[&std::path::Path]) -> Vec<TransferRecord> {
             created: true,
             source_removed: false,
             fingerprint: None,
+            source_metadata: None,
         });
     }
     records
@@ -40,6 +41,8 @@ fn created_records(roots: &[&std::path::Path]) -> Vec<TransferRecord> {
 
 struct TestFs {
     trash: PathBuf,
+    /// Treats names that differ in upper and lower case as the same item.
+    ignores_case: bool,
     fail_rename_at: usize,
     rename_count: AtomicUsize,
 }
@@ -47,9 +50,25 @@ impl TestFs {
     fn new(trash: PathBuf) -> Self {
         Self {
             trash,
+            ignores_case: false,
             fail_rename_at: 0,
             rename_count: AtomicUsize::new(0),
         }
+    }
+
+    fn found(&self, p: &VPath) -> VPath {
+        let name = |path: &std::path::Path| path.file_name().unwrap().to_ascii_lowercase();
+        if self.ignores_case
+            && let Ok(entries) = fs::read_dir(p.as_path().parent().unwrap())
+        {
+            for entry in entries {
+                let entry = entry.unwrap().path();
+                if name(&entry) == name(p.as_path()) {
+                    return path(entry);
+                }
+            }
+        }
+        p.clone()
     }
 }
 impl Vfs for TestFs {
@@ -61,7 +80,7 @@ impl Vfs for TestFs {
         LocalFs.read_dir(p, c)
     }
     fn stat(&self, p: &VPath, f: bool) -> VfsResult<Metadata> {
-        LocalFs.stat(p, f)
+        LocalFs.stat(&self.found(p), f)
     }
     fn open_read(&self, p: &VPath) -> VfsResult<Box<dyn ReadSeek>> {
         LocalFs.open_read(p)
@@ -95,7 +114,7 @@ impl Vfs for TestFs {
                 source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
             });
         }
-        LocalFs.rename_noreplace(s, d)
+        LocalFs.rename_noreplace(&self.found(s), &self.found(d))
     }
     fn remove(&self, p: &VPath, k: EntryKind) -> VfsResult<()> {
         LocalFs.remove(p, k)
@@ -812,6 +831,7 @@ fn transfers_that_changed_nothing_keep_history() {
             created,
             source_removed,
             fingerprint: None,
+            source_metadata: None,
         }
     };
     let directory = EntryKind::Directory;
@@ -874,6 +894,7 @@ fn remote_overwrites_are_not_recorded_for_undo() {
         created: false,
         source_removed: false,
         fingerprint: None,
+        source_metadata: None,
     };
     let backup = dualpane_engine::journal::BackupRecord {
         directory_fingerprint: None,
@@ -914,6 +935,7 @@ fn remote_overwrites_are_not_recorded_for_undo() {
                     created: false,
                     source_removed: false,
                     fingerprint: None,
+                    source_metadata: None,
                 },
                 TransferRecord {
                     source: path(&local_file),
@@ -922,6 +944,7 @@ fn remote_overwrites_are_not_recorded_for_undo() {
                     created: true,
                     source_removed: false,
                     fingerprint: None,
+                    source_metadata: None,
                 },
             ],
             Vec::new(),
@@ -1285,4 +1308,108 @@ fn batch_rename_rechecks_all_identities_before_moving_any_item() {
     );
     assert_eq!(fs::read(a.as_path()).unwrap(), b"C");
     assert_eq!(fs::read(b.as_path()).unwrap(), b"A");
+}
+
+fn names(folder: &std::path::Path) -> Vec<String> {
+    let mut names = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect::<Vec<_>>();
+    names.sort();
+    names
+}
+
+#[test]
+fn names_can_change_only_their_case_where_the_folder_ignores_it() {
+    let f = tempdir().unwrap();
+    let folder = f.path().join("folder");
+    fs::create_dir(&folder).unwrap();
+    let at = |name: &str| path(folder.join(name));
+    fs::write(folder.join("a"), b"A").unwrap();
+    fs::write(folder.join("b"), b"B").unwrap();
+    let mut vfs = TestFs::new(f.path().join("trash"));
+    vfs.ignores_case = true;
+
+    let record = rename_item(&vfs, &at("a"), &at("A")).unwrap();
+    assert_eq!(names(&folder), ["A", "b"]);
+    let mut entry = HistoryEntry::Rename(Box::new(record));
+    let mut replay = |direction| {
+        apply_history(OperationEngine::default(), &vfs, &mut entry, direction).unwrap();
+        names(&folder)
+    };
+    assert_eq!(replay(HistoryDirection::Undo), ["a", "b"]);
+    assert_eq!(replay(HistoryDirection::Redo), ["A", "b"]);
+    assert_eq!(replay(HistoryDirection::Undo), ["a", "b"]);
+
+    // Another item is in the way in any spelling.
+    assert!(rename_item(&vfs, &at("a"), &at("B")).is_err());
+    let cancel = CancelToken::new();
+    assert!(batch_rename(&vfs, &[(at("a"), "B".into())], &cancel).is_err());
+    assert_eq!(names(&folder), ["a", "b"]);
+    batch_rename(
+        &vfs,
+        &[(at("a"), "B".into()), (at("b"), "A".into())],
+        &cancel,
+    )
+    .unwrap();
+    assert_eq!(names(&folder), ["A", "B"]);
+    assert_eq!(fs::read(folder.join("A")).unwrap(), b"B");
+    assert_eq!(fs::read(folder.join("B")).unwrap(), b"A");
+}
+
+#[test]
+fn a_second_link_to_the_same_file_is_not_another_spelling() {
+    let f = tempdir().unwrap();
+    let (one, two) = (f.path().join("name"), f.path().join("Name"));
+    fs::write(&one, b"x").unwrap();
+    fs::hard_link(&one, &two).unwrap();
+    assert!(rename_item(&LocalFs, &path(&one), &path(&two)).is_err());
+    let items = [(path(&one), "Name".to_owned())];
+    assert!(batch_rename(&LocalFs, &items, &CancelToken::new()).is_err());
+    assert_eq!(names(f.path()), ["Name", "name"]);
+}
+
+#[test]
+fn undoing_a_merging_move_brings_back_each_folder_as_it_was() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = tempdir().unwrap();
+    let source = f.path().join("docs");
+    let target = f.path().join("destination");
+    let mode = |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    for (folder, file, bits) in [
+        (source.clone(), "new", 0o751),
+        (target.join("docs"), "old", 0o710),
+    ] {
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(file), file).unwrap();
+        fs::set_permissions(&folder, fs::Permissions::from_mode(bits)).unwrap();
+    }
+    let engine = OperationEngine::default().with_journal_directory(f.path().join("jobs"));
+    let job = engine
+        .spawn_move(
+            vec![path(&source)],
+            path(&target),
+            ScanOptions::default(),
+            TransferOptions {
+                conflict_policy: ConflictPolicy::Overwrite,
+                ..TransferOptions::default()
+            },
+        )
+        .join();
+    assert_eq!(job.state, JobState::Done, "{:?}", job.outcome.errors);
+    assert_eq!(mode(&target.join("docs")), 0o710);
+    let TransferHistory::Record(mut entry) =
+        classify_transfer(JobKind::Move, job.outcome.transfers, job.outcome.backups)
+    else {
+        panic!("a merging move can be undone");
+    };
+    // It outlives a restart.
+    entry = serde_json::from_str(&serde_json::to_string(&entry).unwrap()).unwrap();
+    apply_history(engine, &LocalFs, &mut entry, HistoryDirection::Undo).unwrap();
+    assert_eq!(
+        (names(&source), mode(&source)),
+        (vec!["new".to_owned()], 0o751)
+    );
+    assert_eq!(names(&target.join("docs")), ["old"]);
+    assert_eq!(mode(&target.join("docs")), 0o710);
 }

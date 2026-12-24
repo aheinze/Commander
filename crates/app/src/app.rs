@@ -76,6 +76,8 @@ mod secure_delete;
 #[cfg(test)]
 mod selection_navigation_tests;
 mod settings;
+#[cfg(test)]
+mod shortcut_tests;
 mod shortcuts;
 mod shutdown;
 mod sidebar;
@@ -87,6 +89,7 @@ mod topbar;
 mod util;
 #[cfg(test)]
 mod ux_tests;
+mod view_position;
 mod widgets;
 
 use std::cell::{Cell, RefCell};
@@ -358,8 +361,8 @@ struct RetryState {
     elevated: bool,
     /// The system refused it, and an administrator could finish it.
     denied: bool,
-    /// Items that did reach the trash before the job failed.
-    trashed: Vec<VPath>,
+    /// Items that did reach the trash, or were deleted, before the job failed.
+    removed: BTreeSet<VPath>,
     /// An answer to a name conflict could leave the existing item in place.
     kept_existing: bool,
     /// It ended without transferring anything.
@@ -612,6 +615,7 @@ pub(crate) struct GitCommit {
 
 struct InspectorGitState {
     generation: u64,
+    cancel: Option<CancelToken>,
     loading: bool,
     info: Option<GitInfo>,
 }
@@ -620,12 +624,16 @@ impl InspectorGitState {
     const fn new() -> Self {
         Self {
             generation: 0,
+            cancel: None,
             loading: false,
             info: None,
         }
     }
 
     fn reset(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
         self.generation = self.generation.wrapping_add(1);
         self.loading = false;
         self.info = None;
@@ -988,10 +996,12 @@ impl TabState {
     }
 
     fn navigate(&mut self, path: VPath) {
-        self.history.truncate(self.history_index + 1);
-        self.history.push(path.clone());
-        self.history_index = self.history.len() - 1;
-        self.path = path;
+        if self.path != path {
+            self.history.truncate(self.history_index + 1);
+            self.history.push(path.clone());
+            self.history_index = self.history.len() - 1;
+            self.path = path;
+        }
         self.base_listing = None;
         self.listing = None;
     }
@@ -1049,7 +1059,12 @@ struct PaneState {
     restore_paths: Vec<VPath>,
     restore_marked: bool,
     restore_cursor: Option<String>,
+    /// Where the cursor belongs in a listing that is still to come. Nothing means
+    /// where it is now; an empty position means the first row.
+    relist: Option<view_position::ViewPosition>,
     pending_reveal: Option<VPath>,
+    /// A link being followed, and what happens once it is known where it leads.
+    pending_link: Option<(VPath, model_navigation::LinkUse)>,
     reveal_epoch: u64,
     scroll_y: u32,
     miller_scroll_x: u32,
@@ -1108,6 +1123,8 @@ struct PaneState {
     miller_generation: u64,
     miller_revision: u64,
     miller_cancel: Option<CancelToken>,
+    /// Work was cancelled that the remaining columns still need, and whether it read folders.
+    miller_interrupted: Option<bool>,
     workers: Vec<JoinHandle<()>>,
 }
 
@@ -1134,7 +1151,9 @@ impl PaneState {
             restore_paths: Vec::new(),
             restore_marked: false,
             restore_cursor: None,
+            relist: None,
             pending_reveal: None,
+            pending_link: None,
             reveal_epoch: 0,
             scroll_y: 0,
             miller_scroll_x: 0,
@@ -1202,6 +1221,7 @@ impl PaneState {
             miller_generation: 0,
             miller_revision: 0,
             miller_cancel: None,
+            miller_interrupted: None,
             workers: Vec::new(),
         };
         state.restore_navigation();
@@ -1334,14 +1354,37 @@ impl PaneState {
             .collect()
     }
 
+    /// The keys of a range of rows, which builds expanded rows only once.
+    pub(super) fn display_keys(&self, range: std::ops::RangeInclusive<usize>) -> Vec<SelectionKey> {
+        let Some(listing) = self.active().listing.as_ref() else {
+            return Vec::new();
+        };
+        if !self.uses_tree_rows() {
+            return range
+                .map_while(|row| listing.row(row))
+                .map(|entry| SelectionKey::for_entry(listing.parent(), entry))
+                .collect();
+        }
+        crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion)
+            .get(*range.start()..)
+            .unwrap_or_default()
+            .iter()
+            .take(range.end() - range.start() + 1)
+            .filter_map(|row| crate::features::list_tree::resolve_tree_row(listing, row))
+            .map(|row| row.key)
+            .collect()
+    }
+
     pub(super) fn find_display_row_by_path(&self, path: &VPath) -> Option<(u32, SelectionKey)> {
         let listing = self.active().listing.as_ref()?;
         if !self.uses_tree_rows() {
-            return listing.rows().enumerate().find_map(|(row, entry)| {
-                let entry_path = listing.parent().join_name(entry.name());
-                (entry_path == *path)
-                    .then(|| (row as u32, SelectionKey::for_entry(listing.parent(), entry)))
-            });
+            let name = path
+                .file_name()
+                .filter(|_| path.parent().as_ref() == Some(listing.parent()))?;
+            return Some((
+                listing.row_of(name)?,
+                SelectionKey::new(listing.parent(), name),
+            ));
         }
         let rows = crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion);
         rows.iter().enumerate().find_map(|(index, row)| {
@@ -1353,9 +1396,9 @@ impl PaneState {
     pub(super) fn find_display_row_by_key(&self, key: &SelectionKey) -> Option<u32> {
         let listing = self.active().listing.as_ref()?;
         if !self.uses_tree_rows() {
-            return listing.rows().enumerate().find_map(|(row, entry)| {
-                (SelectionKey::for_entry(listing.parent(), entry) == *key).then_some(row as u32)
-            });
+            return (key.parent() == listing.parent())
+                .then(|| listing.row_of(key.name()))
+                .flatten();
         }
         let rows = crate::features::list_tree::build_tree_rows(listing, &self.tree_expansion);
         rows.iter().enumerate().find_map(|(index, row)| {
@@ -1389,12 +1432,18 @@ impl PaneState {
                 .min(u32::try_from(count - 1).unwrap_or(u32::MAX))
         };
         if !self.selection.is_empty() {
-            let available: std::collections::BTreeSet<_> = self
-                .all_display_rows()
-                .into_iter()
-                .map(|row| row.key)
-                .filter(|key| self.selection.contains(key))
-                .collect();
+            let available: BTreeSet<_> = if self.uses_tree_rows() {
+                self.all_display_rows()
+                    .into_iter()
+                    .map(|row| row.key)
+                    .filter(|key| self.selection.contains(key))
+                    .collect()
+            } else {
+                let listing = self.active().listing.iter();
+                listing
+                    .flat_map(|listing| view_position::selected_keys(&self.selection, listing))
+                    .collect()
+            };
             let previous = self.selection.len();
             self.selection.retain_available(&available);
             if self.selection.len() != previous {
@@ -1411,6 +1460,8 @@ impl PaneState {
     fn reset_directory_view(&mut self) {
         self.listing_error = None;
         self.pending_reveal = None;
+        self.pending_link = None;
+        self.relist = Some(view_position::ViewPosition::default());
         self.filter_generation = self.filter_generation.wrapping_add(1);
         self.miller_generation = self.miller_generation.wrapping_add(1);
         self.filter_query.clear();
@@ -1425,6 +1476,7 @@ impl PaneState {
         self.glob_query.clear();
         self.clear_tree_expansion();
         self.miller_columns.clear();
+        self.miller_interrupted = None;
         self.miller_focus = None;
         self.miller_active_column = None;
         self.miller_enter_pending = None;
@@ -1586,7 +1638,8 @@ pub struct AppModel {
     list_columns: crate::session::ListColumnSettings,
     folder_sizes: HashMap<VPath, u64>,
     folder_sizes_revision: u64,
-    folder_sizes_cancel: Option<dualpane_engine::JobControl>,
+    folder_size_runs: [Option<model_commands::FolderSizeRun>; 2],
+    folder_size_run: u64,
     palette_open: bool,
     folder_jumper: bool,
     palette_query: String,
@@ -1708,6 +1761,9 @@ pub struct FinishedOperation {
     pub errors: Vec<dualpane_engine::JobError>,
     pub trash_records: Vec<TrashRecord>,
     pub transfers: Vec<TransferRecord>,
+    pub deleted: Vec<VPath>,
+    /// Items whose attributes could not all be kept.
+    pub incomplete_items: u64,
 }
 
 #[derive(Debug)]
@@ -1815,7 +1871,7 @@ pub enum AppMsg {
     RefreshSearch,
     SetSyncProfile(String, Option<crate::session::SyncProfile>),
     SetRenamePreset(String, Option<crate::features::rename_preview::Preset>),
-    SyncReady(Result<usize, String>),
+    SyncReady(Result<usize, String>, Vec<HistoryEntry>),
     ChecksumReady {
         path: VPath,
         result: Result<String, String>,
@@ -1857,6 +1913,8 @@ pub enum AppMsg {
         id: JobId,
         pane: PaneId,
         result: Result<usize, String>,
+        /// Tells the user what the archive could not take or give back.
+        left_out: Option<String>,
     },
     ArchiveBrowseReady {
         pane: PaneId,
@@ -1884,7 +1942,8 @@ pub enum AppMsg {
         id: u64,
         result: Result<(TerminalSession, std::sync::mpsc::Receiver<TerminalEvent>), String>,
     },
-    TerminalEvent(u64, TerminalEvent),
+    /// The sender reports when the window is done with it.
+    TerminalEvent(u64, TerminalEvent, std::sync::mpsc::Sender<Duration>),
     TerminalInput(Vec<u8>),
     TerminalFollow(bool),
     TerminalInsertFolder,
@@ -1946,6 +2005,11 @@ pub enum AppMsg {
         result: Result<usize, String>,
     },
     OpenFailed(PaneId, String),
+    LinkFollowed {
+        pane: PaneId,
+        path: VPath,
+        result: Result<EntryKind, String>,
+    },
     PreviewReady {
         generation: u64,
         path: VPath,
@@ -2043,12 +2107,12 @@ pub enum AppMsg {
     ResetPreviewWidth,
     WindowSize(i32, i32),
     SaveWorkspace(String),
-    UpdateWorkspace(usize),
+    UpdateWorkspace(String),
     RenameWorkspace {
         index: usize,
         name: String,
     },
-    RemoveWorkspace(usize),
+    RemoveWorkspace(String),
     OpenWorkspace(usize),
     MoveBookmark {
         from: usize,
@@ -2254,6 +2318,7 @@ pub enum AppMsg {
         generation: u64,
         result: Result<Vec<crate::features::list_tree::ExpandedNode>, String>,
     },
+    InlineFolderSizesDone(PaneId, u64),
     InlineFolderSizeReady {
         path: VPath,
         bytes: u64,

@@ -1,8 +1,10 @@
 //! Archive transactions stream unchanged entries and publish only complete output.
 use super::*;
+use dualpane_core::Metadata;
 use dualpane_vfs::LocalFs;
+use pack::Packer as _;
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
 };
 
@@ -29,7 +31,7 @@ pub struct Snapshot {
 pub struct Changes {
     pub removed: BTreeSet<String>,
     pub added: BTreeMap<String, PathBuf>,
-    pub directories: BTreeSet<String>,
+    pub directories: BTreeMap<String, Metadata>,
     pub renamed: BTreeMap<String, String>,
 }
 impl Changes {
@@ -63,7 +65,7 @@ impl Changes {
     }
 }
 fn checked_name(name: &str) -> Result<String, String> {
-    if name.contains(['\\', '\0']) || !safe_relative_path(Path::new(name)) {
+    if name.contains('\0') || !safe_relative_path(Path::new(name)) {
         return Err(tr!("Unsafe archive path: “{name}”", name));
     }
     let normalized = Path::new(name)
@@ -78,6 +80,18 @@ fn checked_name(name: &str) -> Result<String, String> {
         return Err(tr!("Empty archive path: “{name}”", name));
     }
     Ok(normalized)
+}
+fn zip_name<R: Read>(entry: &zip::read::ZipFile<'_, R>) -> Result<(String, bool), String> {
+    let (path, folder) = zip_path(entry).ok_or_else(|| unsafe_path(entry.name()))?;
+    Ok((checked_name(&path.to_string_lossy())?, folder))
+}
+fn tar_input(source: &VPath, format: ArchiveFormat) -> Result<Box<dyn Read>, String> {
+    let file = File::open(source.as_path()).map_err(|e| e.to_string())?;
+    Ok(if format == ArchiveFormat::TarGz {
+        Box::new(MultiGzDecoder::new(file))
+    } else {
+        Box::new(file)
+    })
 }
 fn root_directory(path: &Path, header: &TarHeader) -> bool {
     header.entry_type().is_dir() && path.components().all(|part| part == Component::CurDir)
@@ -133,27 +147,17 @@ pub fn inspect_with_password(
                 if entry.encrypted() && password.is_none() {
                     return Err(tr("Unlock this archive before editing it").into());
                 }
-                items.push(Item {
-                    name: checked_name(entry.name())?,
-                    directory: entry.is_dir(),
-                });
+                let (name, directory) = zip_name(&entry)?;
+                items.push(Item { name, directory });
             }
         }
         ArchiveFormat::Tar | ArchiveFormat::TarGz => {
-            let reader: Box<dyn Read> = if format == ArchiveFormat::TarGz {
-                Box::new(GzDecoder::new(file))
-            } else {
-                Box::new(file)
-            };
-            let reader = Cancellable {
-                inner: reader,
+            let mut archive = TarArchive::new(Cancellable {
+                inner: tar_input(source, format)?,
                 cancel,
                 control: None,
-            };
-            for entry in TarArchive::new(reader)
-                .entries()
-                .map_err(|e| e.to_string())?
-            {
+            });
+            for entry in archive.entries().map_err(|e| e.to_string())? {
                 if items.len() >= 100_000 {
                     return Err(tr("Archive exceeds 100,000 entries").into());
                 }
@@ -180,6 +184,9 @@ pub fn inspect_with_password(
                     )?,
                     directory: entry.header().entry_type().is_dir(),
                 });
+            }
+            if tar_remainder(archive, &ArchiveTask::new(cancel)).unwrap_or(true) {
+                return Err(tr("More data follows the end of this TAR archive. Changing the archive would lose it.").into());
             }
         }
         ArchiveFormat::SevenZ => {
@@ -276,7 +283,7 @@ pub fn save_with_task(
         .removed
         .iter()
         .chain(changes.added.keys())
-        .chain(changes.directories.iter())
+        .chain(changes.directories.keys())
         .chain(changes.renamed.keys())
         .chain(changes.renamed.values())
     {
@@ -297,7 +304,7 @@ pub fn save_with_task(
             return Err(tr!("Archive path already exists: {name}", name));
         }
     }
-    for name in &changes.directories {
+    for name in changes.directories.keys() {
         if final_items.insert(name.clone(), true).is_some() {
             return Err(tr!("Archive path already exists: {name}", name));
         }
@@ -353,77 +360,48 @@ pub fn save_with_task(
             for index in 0..input.len() {
                 task.check()
                     .map_err(|_| tr("Archive save cancelled").to_owned())?;
-                let mut entry = if let Some(password) = &snapshot.password {
+                let entry = if let Some(password) = &snapshot.password {
                     input.by_index_decrypt(index, password.expose().as_bytes())
                 } else {
                     input.by_index(index)
                 }
                 .map_err(|e| e.to_string())?;
-                let name = checked_name(entry.name())?;
+                let (name, folder) = zip_name(&entry)?;
                 if !changes.excludes(&name) {
-                    let size = entry.size();
                     task.begin(&snapshot.source.as_path().join(&name).into());
-                    let mut destination = changes.renamed_path(&name);
-                    if entry.is_dir() {
-                        destination.push('/');
-                    }
-                    if entry.encrypted() && !entry.is_dir() {
-                        let password = snapshot
-                            .password
-                            .as_ref()
-                            .ok_or(tr("Unlock this archive before editing it"))?;
-                        let options = entry
-                            .options()
-                            .compression_method(CompressionMethod::Deflated)
-                            .with_aes_encryption(zip::AesMode::Aes256, password.expose())
-                            .into_full_options()
-                            .with_file_comment(entry.comment());
-                        writer
-                            .start_file(destination, options)
-                            .map_err(|e| e.to_string())?;
-                        copy_reader(&mut entry, &mut writer, task)?;
-                    } else {
-                        writer
-                            .raw_copy_file_rename(entry, destination)
-                            .map_err(|e| e.to_string())?;
-                        task.advanced(size);
-                    }
+                    let destination = changes.renamed_path(&name);
+                    copy_zip_entry(entry, &mut writer, &destination, folder, snapshot, task)?;
                     task.item_done();
                 }
             }
-            for name in &changes.directories {
+            for (name, metadata) in &changes.directories {
                 task.check()
                     .map_err(|_| tr("Archive save cancelled").to_owned())?;
-                writer
-                    .add_directory(
-                        format!("{name}/"),
-                        FileOptions::default().unix_permissions(0o755),
-                    )
-                    .map_err(|e| e.to_string())?;
+                ZipPacker {
+                    archive: &mut writer,
+                    options: FileOptions::default(),
+                }
+                .folder(Path::new(name), metadata)?;
                 task.item_done();
             }
+            let mut packer = ZipPacker {
+                archive: &mut writer,
+                options: password::zip_options(snapshot.password.as_ref()),
+            };
             for (name, source) in &changes.added {
-                add_zip_path(
-                    &LocalFs,
-                    &mut writer,
-                    &VPath::from(source.as_path()),
-                    PathBuf::from(name),
-                    password::zip_options(snapshot.password.as_ref()),
-                    task,
-                )?;
+                let source = VPath::from(source.as_path());
+                pack::add(&LocalFs, &mut packer, &source, Path::new(name), task)?;
             }
             writer.finish().map_err(|e| e.to_string())?;
         }
         ArchiveFormat::Tar | ArchiveFormat::TarGz => {
-            let input: Box<dyn Read> = if snapshot.format == ArchiveFormat::TarGz {
-                Box::new(GzDecoder::new(file))
-            } else {
-                Box::new(file)
-            };
+            let links =
+                HardLinks::find(tar_input(&snapshot.source, snapshot.format)?, changes, task)?;
+            let input = tar_input(&snapshot.source, snapshot.format)?;
             if snapshot.format == ArchiveFormat::TarGz {
                 let mut writer =
                     TarBuilder::new(GzEncoder::new(output.as_file_mut(), Compression::default()));
-                rewrite_tar(input, &mut writer, changes, task)?;
+                rewrite_tar(input, &mut writer, changes, &links, task)?;
                 writer
                     .into_inner()
                     .map_err(|e| e.to_string())?
@@ -431,7 +409,7 @@ pub fn save_with_task(
                     .map_err(|e| e.to_string())?;
             } else {
                 let mut writer = TarBuilder::new(output.as_file_mut());
-                rewrite_tar(input, &mut writer, changes, task)?;
+                rewrite_tar(input, &mut writer, changes, &links, task)?;
                 writer.finish().map_err(|e| e.to_string())?;
             }
         }
@@ -483,25 +461,16 @@ pub fn save_with_task(
                     Ok(true)
                 })
                 .map_err(|e| e.to_string())?;
-            for name in &changes.directories {
+            let mut packer = SevenZPacker(&mut writer);
+            for (name, metadata) in &changes.directories {
                 task.check()
                     .map_err(|_| tr("Archive save cancelled").to_owned())?;
-                let mut entry = SevenZEntry::new_directory(name);
-                entry.is_anti_item = true; // Compensate for the streamless-entry writer bit.
-                writer
-                    .push_archive_entry(entry, None::<io::Empty>)
-                    .map_err(|e| e.to_string())?;
+                packer.folder(Path::new(name), metadata)?;
                 task.item_done();
             }
             for (name, source) in &changes.added {
-                let file = File::open(source).map_err(|e| e.to_string())?;
-                writer
-                    .push_archive_entry(
-                        SevenZEntry::new_file(name),
-                        Some(ProgressReader { inner: file, task }),
-                    )
-                    .map_err(|e| e.to_string())?;
-                task.item_done();
+                let source = VPath::from(source.as_path());
+                pack::add(&LocalFs, &mut packer, &source, Path::new(name), task)?;
             }
             writer.finish().map_err(|e| e.to_string())?;
         }
@@ -509,10 +478,118 @@ pub fn save_with_task(
     transaction::publish(snapshot, output, task)
 }
 
+/// Unchanged files keep their compressed contents. Everything the library would
+/// reset on the way is set again: the kinds of links and folders, and exact dates.
+fn copy_zip_entry<R: Read, W: Write + io::Seek>(
+    mut entry: zip::read::ZipFile<'_, R>,
+    writer: &mut ZipWriter<W>,
+    destination: &str,
+    folder: bool,
+    snapshot: &Snapshot,
+    task: &mut ArchiveTask<'_>,
+) -> Result<(), String> {
+    let attributes = Attributes::of_zip(&entry);
+    let encrypted = entry.encrypted() && !folder;
+    if !folder && !encrypted && !attributes.is_link() && destination == entry.name() {
+        let size = entry.size();
+        match attributes.dos_date() {
+            Some(date) => writer.raw_copy_file_touch(entry, date, None),
+            None => writer.raw_copy_file(entry),
+        }
+        .map_err(|e| e.to_string())?;
+        task.advanced(size);
+        return Ok(());
+    }
+    let mut options = entry.options();
+    if let Some(mode) = attributes.mode {
+        options = options.unix_permissions(mode);
+    }
+    if encrypted {
+        let password = snapshot
+            .password
+            .as_ref()
+            .ok_or(tr("Unlock this archive before editing it"))?;
+        options = options
+            .compression_method(CompressionMethod::Deflated)
+            .with_aes_encryption(zip::AesMode::Aes256, password.expose());
+    }
+    let options = attributes::dated(options.into_full_options(), attributes.modified)?
+        .with_file_comment(entry.comment());
+    if folder {
+        writer
+            .add_directory(format!("{destination}/"), options)
+            .map_err(|e| e.to_string())
+    } else if attributes.is_link() {
+        let target = link_target(&mut entry)?;
+        let target = target.to_str().ok_or(tr("Invalid archive link name"))?;
+        writer
+            .add_symlink(destination, target, options)
+            .map_err(|e| e.to_string())
+    } else {
+        writer
+            .start_file(destination, options)
+            .map_err(|e| e.to_string())?;
+        copy_reader(&mut entry, writer, task).map(drop)
+    }
+}
+
+/// Hard links have no contents of their own. Where the entry that has them goes
+/// away, the first link that stays takes its place.
+#[derive(Default)]
+struct HardLinks {
+    /// The entry with the contents of each link.
+    origins: HashMap<String, String>,
+    heirs: HashMap<String, String>,
+}
+
+impl HardLinks {
+    fn find(
+        input: Box<dyn Read>,
+        changes: &Changes,
+        task: &ArchiveTask<'_>,
+    ) -> Result<Self, String> {
+        let mut links = Self::default();
+        let mut contents = BTreeSet::new();
+        for entry in TarArchive::new(Cancellable {
+            inner: input,
+            cancel: &task.cancel,
+            control: task.control(),
+        })
+        .entries()
+        .map_err(|e| e.to_string())?
+        {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let path = entry.path().map_err(|e| e.to_string())?.into_owned();
+            if root_directory(&path, entry.header()) {
+                continue;
+            }
+            let name = checked_name(path.to_str().ok_or(tr("Invalid archive name"))?)?;
+            if !entry.header().entry_type().is_hard_link() {
+                contents.insert(name);
+                continue;
+            }
+            let Some(target) = entry.link_name().map_err(|e| e.to_string())? else {
+                continue;
+            };
+            let target = checked_name(target.to_str().ok_or(tr("Invalid archive link name"))?)?;
+            let origin = links.origins.get(&target).cloned().unwrap_or(target);
+            if contents.contains(&origin) && changes.excludes(&origin) && !changes.excludes(&name) {
+                links
+                    .heirs
+                    .entry(origin.clone())
+                    .or_insert_with(|| name.clone());
+            }
+            links.origins.insert(name, origin);
+        }
+        Ok(links)
+    }
+}
+
 fn rewrite_tar<W: Write>(
     input: Box<dyn Read>,
     writer: &mut TarBuilder<W>,
     changes: &Changes,
+    links: &HardLinks,
     task: &mut ArchiveTask<'_>,
 ) -> Result<(), String> {
     let cancel = task.cancel.clone();
@@ -534,21 +611,28 @@ fn rewrite_tar<W: Write>(
         } else {
             checked_name(path.to_str().ok_or(tr("Invalid archive name"))?)?
         };
-        if root || !changes.excludes(&name) {
-            let mut header = entry.header().clone();
-            if header.entry_type().is_hard_link()
-                && let Some(link) = entry.link_name().map_err(|e| e.to_string())?
-            {
-                let name = checked_name(link.to_str().ok_or(tr("Invalid archive link name"))?)?;
-                header
-                    .set_link_name(changes.renamed_path(&name))
-                    .map_err(|e| e.to_string())?;
+        let destination = if root {
+            path
+        } else if !changes.excludes(&name) {
+            PathBuf::from(changes.renamed_path(&name))
+        } else if let Some(heir) = links.heirs.get(&name) {
+            PathBuf::from(changes.renamed_path(heir))
+        } else {
+            continue;
+        };
+        let mut header = entry.header().clone();
+        if let Some(origin) = links.origins.get(&name) {
+            let target = links.heirs.get(origin).unwrap_or(origin);
+            if *target == name {
+                continue;
             }
-            let destination = if root {
-                path
-            } else {
-                PathBuf::from(changes.renamed_path(&name))
-            };
+            let target = changes.renamed_path(target);
+            pack::append_tar_link(writer, &mut header, &destination, Path::new(&target))?;
+        } else if header.entry_type().is_symlink()
+            && let Some(target) = entry.link_name().map_err(|e| e.to_string())?
+        {
+            pack::append_tar_link(writer, &mut header, &destination, &target)?;
+        } else {
             writer
                 .append_data(
                     &mut header,
@@ -559,30 +643,19 @@ fn rewrite_tar<W: Write>(
                     },
                 )
                 .map_err(|e| e.to_string())?;
-            task.item_done();
         }
+        task.item_done();
     }
-    for name in &changes.directories {
+    let mut packer = TarPacker::new(writer);
+    for (name, metadata) in &changes.directories {
         task.check()
             .map_err(|_| tr("Archive save cancelled").to_owned())?;
-        let mut header = TarHeader::new_gnu();
-        header.set_entry_type(tar::EntryType::Directory);
-        header.set_mode(0o755);
-        header.set_size(0);
-        header.set_cksum();
-        writer
-            .append_data(&mut header, name, io::empty())
-            .map_err(|e| e.to_string())?;
+        packer.folder(Path::new(name), metadata)?;
         task.item_done();
     }
     for (name, source) in &changes.added {
-        add_tar_path(
-            &LocalFs,
-            writer,
-            &VPath::from(source.as_path()),
-            PathBuf::from(name),
-            task,
-        )?;
+        let source = VPath::from(source.as_path());
+        pack::add(&LocalFs, &mut packer, &source, Path::new(name), task)?;
     }
     Ok(())
 }

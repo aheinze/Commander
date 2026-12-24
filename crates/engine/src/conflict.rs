@@ -1,5 +1,3 @@
-use std::ffi::OsString;
-
 use dualpane_core::{Metadata, VPath};
 
 /// Per-item conflict policy.
@@ -81,16 +79,13 @@ pub fn resolve_conflict(
 #[must_use]
 pub fn unique_renamed_path(destination: &VPath, mut exists: impl FnMut(&VPath) -> bool) -> VPath {
     let parent = destination.parent().unwrap_or_else(|| VPath::from("."));
-    let native = destination.as_path();
-    let stem = native.file_stem().unwrap_or_default();
-    let extension = native.extension();
+    let original = destination.file_name().unwrap_or_default();
     for suffix in 2_u64.. {
-        let mut name = OsString::from(stem);
-        name.push(format!(" ({suffix})"));
-        if let Some(extension) = extension {
-            name.push(".");
-            name.push(extension);
-        }
+        let name = crate::names::extended(
+            original,
+            &format!(" ({suffix})"),
+            crate::names::LONGEST_NAME,
+        );
         let candidate = parent.join_name(&name);
         if !exists(&candidate) {
             return candidate;
@@ -113,6 +108,14 @@ mod tests {
     fn rename_suffix_stays_before_the_extension() {
         let renamed = unique_renamed_path(&VPath::from("/tmp/archive.tar"), |_| false);
         assert_eq!(renamed.to_string(), "/tmp/archive (2).tar");
+    }
+
+    #[test]
+    fn rename_suffix_fits_beside_a_long_name() {
+        let long = format!("/tmp/{}.txt", "я".repeat(125));
+        let renamed = unique_renamed_path(&VPath::from(long.as_str()), |_| false);
+        let name = renamed.file_name().unwrap().to_str().unwrap();
+        assert!(name.len() <= 255 && name.ends_with("я (2).txt"), "{name}");
     }
 
     #[test]

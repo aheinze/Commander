@@ -1,5 +1,5 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Component, PathBuf};
 
 use dualpane_core::VPath;
 use thiserror::Error;
@@ -45,10 +45,31 @@ pub fn parse() -> Result<ParseOutcome, CliError> {
 }
 
 fn parse_path_or_uri(argument: OsString) -> VPath {
-    match argument.to_str() {
+    let path = match argument.to_str() {
         Some(value) => crate::file_manager_dbus::uri_or_path_to_vpath(value),
         None => VPath::from(PathBuf::from(argument)),
+    };
+    from_working_directory(path)
+}
+
+/// Panes need the full path, for their title and for the way up.
+fn from_working_directory(path: VPath) -> VPath {
+    if path.as_path().is_absolute() {
+        return path;
     }
+    let Ok(mut full) = std::env::current_dir() else {
+        return path;
+    };
+    for component in path.as_path().components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                full.pop();
+            }
+            other => full.push(other),
+        }
+    }
+    VPath::from(full)
 }
 
 fn parse_from(arguments: impl IntoIterator<Item = OsString>) -> Result<ParseOutcome, CliError> {
@@ -205,5 +226,31 @@ mod tests {
         };
         assert_eq!(options.left.as_ref().unwrap().as_path(), dir.path());
         assert_eq!(options.reveal_left.as_ref().unwrap().as_path(), file);
+    }
+
+    #[test]
+    fn relative_paths_start_at_the_working_directory() {
+        let here = std::env::current_dir().unwrap();
+        for (argument, left, reveal) in [
+            (".", here.clone(), None),
+            ("..", here.parent().unwrap().to_owned(), None),
+            ("src/../src", here.join("src"), None),
+            ("Cargo.toml", here.clone(), Some(here.join("Cargo.toml"))),
+            (
+                "./src/cli.rs",
+                here.join("src"),
+                Some(here.join("src/cli.rs")),
+            ),
+        ] {
+            let ParseOutcome::Run(options) = parse_from([OsString::from(argument)]).unwrap() else {
+                panic!("unexpected help");
+            };
+            assert_eq!(options.left.unwrap().as_path(), left, "{argument}");
+            assert_eq!(
+                options.reveal_left.map(|path| path.as_path().to_owned()),
+                reveal,
+                "{argument}"
+            );
+        }
     }
 }

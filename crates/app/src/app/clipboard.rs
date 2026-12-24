@@ -198,6 +198,7 @@ mod tests {
             created: true,
             source_removed: true,
             fingerprint: None,
+            source_metadata: None,
         };
         assert_eq!(
             remaining_cut_sources(&[one.clone(), two.clone()], &[record]),

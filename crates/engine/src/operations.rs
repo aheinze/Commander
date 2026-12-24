@@ -10,6 +10,9 @@ use crate::{
     scan_sources,
 };
 
+/// Ending of the file that records where a trashed item came from.
+const INFO: &str = ".trashinfo";
+
 /// Moves sources by rename when possible and verified copy-delete otherwise.
 ///
 /// # Errors
@@ -190,6 +193,7 @@ pub fn move_paths(
                         fingerprint: directory_plan
                             .as_ref()
                             .and_then(crate::ScanPlan::directory_fingerprint),
+                        source_metadata: None,
                     });
                     if let Err(error) = control.applied(intent) {
                         outcome.errors.push(error);
@@ -276,11 +280,29 @@ pub fn move_paths(
         copied
             .transfers
             .sort_by_key(|record| std::cmp::Reverse(record.source.as_path().components().count()));
+        // A copy whose folder entry may not outlive a power loss replaces no source.
+        let unflushed = copied
+            .errors
+            .iter()
+            .filter(|error| error.operation == crate::transfer::UNFLUSHED_DIRECTORY)
+            .map(|error| error.path.clone())
+            .collect::<Vec<_>>();
+        let mut folders = FolderCheck::new(vfs);
         for record in &mut copied.transfers {
             control.checkpoint()?;
             let Some(entry) = scanned.get(&record.source) else {
                 continue;
             };
+            if unflushed
+                .iter()
+                .any(|folder| record.destination.as_path().starts_with(folder.as_path()))
+            {
+                continue;
+            }
+            if !folders.lead_to(entry) {
+                copied.errors.push(changed_source(entry));
+                continue;
+            }
             record.fingerprint = match verify_move_entry(vfs, entry, record, control) {
                 Ok(fingerprint) => fingerprint,
                 Err(error) => {
@@ -393,9 +415,13 @@ pub fn delete_permanently(
         return Ok(outcome);
     }
     let plan = scan_sources(vfs, sources, ScanOptions::default(), control, |_| {})?;
-    outcome.errors.extend(plan.errors);
+    let mut folders = FolderCheck::new(vfs);
     for entry in plan.entries.iter().rev() {
         control.checkpoint()?;
+        if !folders.lead_to(entry) {
+            continue;
+        }
+        let kind = folders.kind_of(entry);
         let intent = match control.intent("delete permanently", None, &entry.source) {
             Ok(intent) => intent,
             Err(error) => {
@@ -403,9 +429,12 @@ pub fn delete_permanently(
                 break;
             }
         };
-        match vfs.remove(&entry.source, entry.metadata.kind) {
+        match vfs.remove(&entry.source, kind) {
             Ok(()) => {
                 outcome.completed_items = outcome.completed_items.saturating_add(1);
+                if entry.relative_path.components().count() == 1 {
+                    outcome.deleted.push(entry.source.clone());
+                }
                 if let Err(error) = control.applied(intent) {
                     outcome.errors.push(error);
                 }
@@ -422,7 +451,74 @@ pub fn delete_permanently(
             )),
         }
     }
+    // An unreadable folder that was empty is gone all the same.
+    outcome.errors.splice(
+        0..0,
+        plan.errors
+            .into_iter()
+            .filter(|error| !path_is_missing(vfs, &error.path)),
+    );
     Ok(outcome)
+}
+
+/// Looks again at every folder a scan went through, just before something inside is
+/// removed. One that is a link by now leads to files nobody chose.
+struct FolderCheck<'a> {
+    vfs: &'a dyn Vfs,
+    kinds: std::collections::HashMap<std::path::PathBuf, Option<EntryKind>>,
+}
+
+impl<'a> FolderCheck<'a> {
+    fn new(vfs: &'a dyn Vfs) -> Self {
+        Self {
+            vfs,
+            kinds: std::collections::HashMap::new(),
+        }
+    }
+
+    fn kind(&mut self, path: &std::path::Path) -> Option<EntryKind> {
+        if let Some(kind) = self.kinds.get(path) {
+            return *kind;
+        }
+        let kind = self
+            .vfs
+            .stat(&VPath::from(path), false)
+            .ok()
+            .map(|metadata| metadata.kind);
+        self.kinds.insert(path.to_path_buf(), kind);
+        kind
+    }
+
+    /// Whether every folder between the selected item and `entry` is still one.
+    fn lead_to(&mut self, entry: &crate::PlanEntry) -> bool {
+        let depth = entry.relative_path.components().count();
+        entry
+            .source
+            .as_path()
+            .ancestors()
+            .skip(1)
+            .take(depth.saturating_sub(1))
+            .all(|folder| self.kind(folder) == Some(EntryKind::Directory))
+    }
+
+    /// The scanned kind, or a link that took the place of a scanned folder.
+    fn kind_of(&mut self, entry: &crate::PlanEntry) -> EntryKind {
+        if entry.metadata.kind == EntryKind::Directory
+            && self.kind(entry.source.as_path()) == Some(EntryKind::Symlink)
+        {
+            return EntryKind::Symlink;
+        }
+        entry.metadata.kind
+    }
+}
+
+fn changed_source(entry: &crate::PlanEntry) -> JobError {
+    JobError {
+        path: entry.source.clone(),
+        operation: "verify move source",
+        kind: JobErrorKind::IoError,
+        message: "source changed during the move; it has been retained".to_owned(),
+    }
 }
 
 fn trash_one(vfs: &dyn Vfs, source: &VPath, control: &JobControl) -> Result<TrashRecord, JobError> {
@@ -441,32 +537,52 @@ fn trash_one(vfs: &dyn Vfs, source: &VPath, control: &JobControl) -> Result<Tras
             .map_err(|error| io_error(source.clone(), "resolve trash path", error))?
             .join(source.as_path())
     };
+    let recorded = location
+        .files
+        .parent()
+        .and_then(|trash| trash_top_directory(trash.as_path()))
+        .and_then(|top| path_below(vfs, &original, &top))
+        .unwrap_or(original);
     let contents = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
-        percent_encode(original.as_os_str().as_encoded_bytes()),
+        percent_encode(recorded.as_os_str().as_encoded_bytes()),
         location.deletion_date
     );
     let mut file = vfs
         .create_write(&info_temp, SizeHint::Exact(contents.len() as u64))
         .map_err(|error| JobError::from_vfs(info_temp.clone(), "create trash info", &error))?;
-    if let Err(error) = file
+    let written = file
         .write_all(contents.as_bytes())
-        .and_then(|()| file.flush())
-    {
-        drop(file);
-        let _ = vfs.remove(&info_temp, EntryKind::File);
-        return Err(io_error(info_temp, "write trash info", error));
-    }
+        .and_then(|()| file.flush());
     drop(file);
-    vfs.sync_file(&info_temp)
-        .map_err(|error| JobError::from_vfs(info_temp.clone(), "sync trash info", &error))?;
-    vfs.rename_noreplace(&info_temp, &info)
-        .map_err(|error| JobError::from_vfs(info.clone(), "publish trash info", &error))?;
-    let intent = control.intent("trash", Some(source), &trashed)?;
-    if let Err(error) = vfs.rename_noreplace(source, &trashed) {
-        let _ = vfs.remove(&info, EntryKind::File);
-        return Err(JobError::from_vfs(source.clone(), "move to trash", &error));
+    let published = written
+        .map_err(|error| io_error(info_temp.clone(), "write trash info", error))
+        .and_then(|()| {
+            vfs.sync_file(&info_temp)
+                .map_err(|error| JobError::from_vfs(info_temp.clone(), "sync trash info", &error))
+        })
+        .and_then(|()| {
+            vfs.rename_noreplace(&info_temp, &info)
+                .map_err(|error| JobError::from_vfs(info.clone(), "publish trash info", &error))
+        });
+    if let Err(error) = published {
+        let _ = vfs.remove(&info_temp, EntryKind::File);
+        return Err(error);
     }
+    let moved = control
+        .intent("trash", Some(source), &trashed)
+        .and_then(|intent| {
+            vfs.rename_noreplace(source, &trashed)
+                .map_err(|error| JobError::from_vfs(source.clone(), "move to trash", &error))
+                .map(|()| intent)
+        });
+    let intent = match moved {
+        Ok(intent) => intent,
+        Err(error) => {
+            let _ = vfs.remove(&info, EntryKind::File);
+            return Err(error);
+        }
+    };
     control.applied(intent)?;
     if let Some(parent) = trashed.parent() {
         let _ = vfs.sync_file(&parent);
@@ -478,6 +594,39 @@ fn trash_one(vfs: &dyn Vfs, source: &VPath, control: &JobControl) -> Result<Tras
         info_contents: contents,
         metadata: Some(metadata),
     })
+}
+
+/// The top folder of the disk whose own trash is at `trash_root`, for the two names
+/// the trash specification gives such a folder. Paths recorded there start at this
+/// folder, so they stay right when the disk is mounted elsewhere. `None` for the
+/// trash in the home folder.
+#[must_use]
+pub fn trash_top_directory(trash_root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let parent = trash_root.parent()?;
+    let own = trash_root
+        .file_name()?
+        .as_encoded_bytes()
+        .strip_prefix(b".Trash-")
+        .is_some_and(|user| !user.is_empty() && user.iter().all(u8::is_ascii_digit));
+    if own {
+        Some(parent.to_path_buf())
+    } else if parent.file_name()? == ".Trash" {
+        parent.parent().map(std::path::Path::to_path_buf)
+    } else {
+        None
+    }
+}
+
+/// `path` relative to `top`, following links on the way to the item.
+fn path_below(
+    vfs: &dyn Vfs,
+    path: &std::path::Path,
+    top: &std::path::Path,
+) -> Option<std::path::PathBuf> {
+    let parent = VPath::from(path.parent()?);
+    let parent = vfs.canonicalize(&parent).unwrap_or(parent);
+    let below = parent.as_path().strip_prefix(top).ok()?;
+    Some(below.join(path.file_name()?))
 }
 
 fn unique_trash_paths(
@@ -492,15 +641,29 @@ fn unique_trash_paths(
         kind: JobErrorKind::Unsupported,
         message: "trashing a filesystem root is not supported".to_owned(),
     })?;
+    // The item's full name is in its info file, whose own name has to fit too.
+    let info_name = |suffix: u64, limit: usize| {
+        let number = if suffix > 0 {
+            format!(".{suffix}")
+        } else {
+            String::new()
+        };
+        let mut shortened = crate::names::extended(name, "", limit - INFO.len() - number.len());
+        shortened.push(number);
+        let trashed = files.join_name(&shortened);
+        shortened.push(INFO);
+        (trashed, info.join_name(&shortened))
+    };
+    let too_long = vfs
+        .stat(&info_name(0, crate::names::LONGEST_NAME).1, false)
+        .is_err_and(|error| error.raw_os_error() == Some(36));
+    let limit = if too_long {
+        crate::names::LONGEST_ENCRYPTED_NAME
+    } else {
+        crate::names::LONGEST_NAME
+    };
     for suffix in 0_u64..10_000 {
-        let mut candidate_name = OsString::from(name);
-        if suffix > 0 {
-            candidate_name.push(format!(".{suffix}"));
-        }
-        let trashed = files.join_name(&candidate_name);
-        let mut info_name = candidate_name;
-        info_name.push(".trashinfo");
-        let info_path = info.join_name(&info_name);
+        let (trashed, info_path) = info_name(suffix, limit);
         if path_is_missing(vfs, &trashed) && path_is_missing(vfs, &info_path) {
             return Ok((trashed, info_path));
         }
@@ -549,12 +712,7 @@ fn verify_move_entry(
         || (current.kind != EntryKind::Directory
             && (current.size != entry.metadata.size || current.modified != entry.metadata.modified))
     {
-        return Err(JobError {
-            path: entry.source.clone(),
-            operation: "verify move source",
-            kind: JobErrorKind::IoError,
-            message: "source changed during the move; it has been retained".to_owned(),
-        });
+        return Err(changed_source(entry));
     }
     let metadata = vfs
         .stat(destination, false)
@@ -680,6 +838,7 @@ mod tests {
                 created: true,
                 source_removed: false,
                 fingerprint: None,
+                source_metadata: None,
             };
             verify_move_entry(&LocalFs, &entry, &record, &JobControl::new()).unwrap();
             if change != "timestamp" {

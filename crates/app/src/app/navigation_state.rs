@@ -47,6 +47,7 @@ impl PaneState {
             return;
         };
         self.cursor_row = row as u32;
+        self.relist = None;
         self.range_anchor = None;
         self.selection
             .replace([SelectionKey::for_entry(listing.parent(), entry)]);
@@ -100,10 +101,7 @@ impl PaneState {
             |listing| {
                 listing
                     .rows()
-                    .filter(|entry| {
-                        self.selection
-                            .contains(&SelectionKey::for_entry(listing.parent(), entry))
-                    })
+                    .filter(|entry| self.selection.contains_entry(listing.parent(), entry))
                     .map(|entry| crate::session::stored_name(entry.name()))
                     .collect()
             },

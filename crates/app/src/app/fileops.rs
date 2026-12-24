@@ -279,7 +279,7 @@ pub(super) fn current_metadata(
     if remote {
         // A missing path is reported by the stat below. Any other failure
         // would leave cached attributes in place, which must not pass as current.
-        if let Err(error) = dualpane_platform::refresh_metadata(path.as_path())
+        if let Err(error) = crate::gvfs_fs::refresh_metadata(path.as_path())
             && error.kind() != std::io::ErrorKind::NotFound
         {
             return Err(tr!(
@@ -630,7 +630,11 @@ pub(super) fn change_permissions(
             .check()
             .map_err(|_| tr("Permissions update cancelled").to_owned())?;
         let metadata = vfs.stat(&path, false).map_err(|error| error.to_string())?;
-        let link = metadata.kind == EntryKind::Symlink;
+        // GVfs shows a link to a file as that file; changing it could reach a
+        // file outside this folder.
+        let link = metadata.kind == EntryKind::Symlink
+            || (metadata.kind == EntryKind::File
+                && crate::gvfs_fs::is_remote_link(&path).map_err(|error| error.to_string())?);
         if link && path == *root {
             return Err(
                 tr("Select the target itself to change a symbolic link's permissions").into(),
@@ -733,7 +737,10 @@ pub(super) fn rename_paths(
             });
         }
         match vfs.stat(target, false) {
-            Ok(_) if !sources.contains(target) => {
+            Ok(existing)
+                if !sources.contains(target)
+                    && !is_spelling_of_source(vfs, &sources, target, &existing) =>
+            {
                 return Err(tr!("{target} already exists", target));
             }
             Err(error) if error.io_kind() != Some(std::io::ErrorKind::NotFound) => {
@@ -829,6 +836,68 @@ pub(super) fn rename_paths(
         }
     }
     Ok(moves)
+}
+
+/// Whether `target`, which exists, is only another spelling of a source's name, as
+/// in a folder that ignores upper and lower case. Its own entry would be listed.
+fn is_spelling_of_source(
+    vfs: &dyn Vfs,
+    sources: &BTreeSet<VPath>,
+    target: &VPath,
+    existing: &dualpane_core::Metadata,
+) -> bool {
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return false;
+    };
+    let folded = |name: &OsStr| name.to_str().map(str::to_lowercase);
+    sources.iter().any(|source| {
+        // Network folders number each spelling differently.
+        let same_letters =
+            folded(name).is_some() && source.file_name().and_then(folded) == folded(name);
+        source.parent().as_ref() == Some(&parent)
+            && (same_letters
+                || existing.identity.is_some()
+                    && vfs
+                        .stat(source, false)
+                        .is_ok_and(|metadata| metadata.identity == existing.identity))
+    }) && vfs
+        .read_dir(&parent, &CancelToken::new())
+        .and_then(|mut entries| {
+            entries.try_fold(
+                true,
+                |unlisted, entry| Ok(unlisted && entry?.name() != name),
+            )
+        })
+        .unwrap_or(false)
+}
+
+/// Renames one item. Changing only upper and lower case goes through another name
+/// where the folder takes both spellings for the same item.
+pub(super) fn rename_item(
+    vfs: &dyn Vfs,
+    source: &VPath,
+    target: &VPath,
+) -> Result<RenameRecord, String> {
+    let metadata = vfs.stat(source, false).map_err(|error| error.to_string())?;
+    if let Err(error) = vfs.rename_noreplace(source, target) {
+        let respelled = error.io_kind() == Some(std::io::ErrorKind::AlreadyExists)
+            && vfs.stat(target, false).is_ok_and(|existing| {
+                is_spelling_of_source(vfs, &[source.clone()].into(), target, &existing)
+            });
+        if !respelled {
+            return Err(error.to_string());
+        }
+        rename_paths(
+            vfs,
+            &[(source.clone(), target.clone())],
+            &CancelToken::new(),
+        )?;
+    }
+    Ok(RenameRecord {
+        from: source.clone(),
+        to: target.clone(),
+        metadata: Some(metadata),
+    })
 }
 
 fn restore_staged(vfs: &dyn Vfs, plans: &[(VPath, VPath, VPath)]) -> String {
@@ -1096,7 +1165,13 @@ fn apply_replaced_history(
         }
         if undo {
             for record in merged_dirs.iter().rev() {
-                vfs.preserve_metadata(&record.destination, &record.source, &record.metadata)
+                // The folder it was merged into kept its own attributes. Older
+                // entries copied the source's to it and know no others.
+                let (from, metadata) = match &record.source_metadata {
+                    Some(metadata) => (&record.source, metadata),
+                    None => (&record.destination, &record.metadata),
+                };
+                vfs.preserve_metadata(from, &record.source, metadata)
                     .map_err(|error| error.to_string())?;
             }
         }

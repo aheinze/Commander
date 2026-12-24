@@ -27,6 +27,9 @@ TESTS = [ROUND_TRIP,
     PREFIX + "sftp_selecting_one_file_of_a_large_folder_selects_only_that_file",
     PREFIX + "sftp_sorting_by_size_and_date_covers_a_large_folder",
     PREFIX + "sftp_refreshing_an_idle_folder_reports_no_change",
+    PREFIX + "sftp_links_never_lead_changes_into_another_folder",
+    PREFIX + "sftp_copies_files_behind_links_and_keeps_links_to_folders",
+    PREFIX + "sftp_alias_from_the_ssh_config_connects_with_its_settings",
 ]
 
 
@@ -223,6 +226,13 @@ Subsystem sftp internal-sftp
                         time.sleep(0.01)
                     proxy_port = json.loads((fixture / "proxy.json").read_text())["port"]
                     (ssh / "known_hosts").write_text(f"[127.0.0.1]:{proxy_port} {host_key[0]} {host_key[1]}\n")
+                    with client_config.open("a") as entry:
+                        entry.write(f"""Host commander-fixture
+    HostName 127.0.0.1
+    User {user}
+    Port {proxy_port}
+    IdentityFile "{ssh / 'id_ed25519'}"
+""")
                     result = run_tests(private_binary, fixture, output, f"sftp://{user}@127.0.0.1:{proxy_port}{quote(str(files))}", [test for test in TESTS if args.filter in test], wrappers)
                     print(f"{'PASS' if result == 0 else 'FAIL'}: SFTP checks. Logs: {output}")
                     return result

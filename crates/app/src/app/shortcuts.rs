@@ -100,163 +100,8 @@ pub(super) fn install_shortcuts(
             }
             return glib::Propagation::Proceed;
         }
-        let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
-        let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
-        let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
         let focused = gtk::prelude::GtkWindowExt::focus(&key_window);
-        if (key == gdk::Key::Menu
-            || (key == gdk::Key::F10 && modifiers == gdk::ModifierType::SHIFT_MASK))
-            && focused.as_ref().is_some_and(|focus| {
-                widget_has_ancestor_css_class(focus, &["sidebar-row", "favorite-group-heading"])
-            })
-        {
-            // Let the focused sidebar entry open its own context menu.
-            return glib::Propagation::Proceed;
-        }
-        if focused.as_ref().is_some_and(|focus| {
-            widget_has_ancestor_css_class(
-                focus,
-                &["markdown-content", "table-preview", "pdf-preview"],
-            )
-        }) && !matches!(
-            keymap.command_for(key, modifiers),
-            Some(
-                CommandId::FocusFiles
-                    | CommandId::CommandPalette
-                    | CommandId::JumpFolder
-                    | CommandId::ClearLayered
-                    | CommandId::QuickLook
-            )
-        ) {
-            // Copy and selection keys belong to the document, not the file pane.
-            return glib::Propagation::Proceed;
-        }
-        if focused.as_ref().is_some_and(|focus| {
-            widget_has_ancestor_css_class(
-                focus,
-                &[
-                    "file-context-menu",
-                    "topbar-popover",
-                    "selection-review",
-                    "quick-look-dialog",
-                    "preview-properties",
-                    "breadcrumb-ancestors",
-                    "tools-dialog",
-                    "search-dialog",
-                    "settings-dialog",
-                    "shortcut-capture-dialog",
-                ],
-            )
-        }) {
-            // These surfaces own navigation, typing, and activation while focused.
-            return glib::Propagation::Proceed;
-        }
-        if key == gdk::Key::Escape
-            && focused.as_ref().is_some_and(|focus| {
-                widget_has_ancestor_css_class(focus, &["path-entry", "toolbar-search"])
-            })
-        {
-            return glib::Propagation::Proceed;
-        }
-        if !control
-            && !alt
-            && (matches!(
-                key,
-                gdk::Key::Return
-                    | gdk::Key::KP_Enter
-                    | gdk::Key::space
-                    | gdk::Key::Left
-                    | gdk::Key::Right
-                    | gdk::Key::KP_Left
-                    | gdk::Key::KP_Right
-                    | gdk::Key::Up
-                    | gdk::Key::Down
-                    | gdk::Key::Home
-                    | gdk::Key::End
-            ) || key
-                .to_unicode()
-                .is_some_and(|character| !character.is_control()))
-            && focused.as_ref().is_some_and(|focus| {
-                widget_has_ancestor_css_class(
-                    focus,
-                    &[
-                        "breadcrumbs",
-                        "breadcrumb-icon",
-                        "sidebar-heading-row",
-                        "toolbar-primary",
-                        "pane-status",
-                        "inspector-actions",
-                        "inspector-section",
-                        "preview-feedback",
-                        "pane-empty-state",
-                        "miller-placeholder",
-                    ],
-                )
-            })
-        {
-            return glib::Propagation::Proceed;
-        }
-        let terminal_focused = focused.as_ref().is_some_and(|focus| {
-            widget_has_ancestor_css_class(focus, &["terminal-surface", "terminal-find"])
-        });
-        if terminal_focused {
-            if keymap.command_for(key, modifiers) == Some(CommandId::ToggleTerminal) {
-                let _ = input.send(AppMsg::ToggleTerminal);
-                return glib::Propagation::Stop;
-            }
-            return glib::Propagation::Proceed;
-        }
-        let editing_text = focused.as_ref().is_some_and(|focus| {
-            focus.is::<gtk::Text>() || focus.is::<gtk::Entry>() || focus.is::<gtk::SearchEntry>()
-        });
-        let browsing_files = focused.as_ref().is_none_or(|focus| {
-            widget_has_ancestor_css_class(focus, &["file-list", "file-grid", "column-browser"])
-        });
-        let shifted_navigation = if !editing_text && shift && !control && !alt {
-            match key {
-                gdk::Key::Up | gdk::Key::KP_Up => Some(AppMsg::MoveCursorVertical(-1, true)),
-                gdk::Key::Down | gdk::Key::KP_Down => Some(AppMsg::MoveCursorVertical(1, true)),
-                gdk::Key::Left | gdk::Key::KP_Left => Some(AppMsg::MoveCursorHorizontal(-1, true)),
-                gdk::Key::Right | gdk::Key::KP_Right => Some(AppMsg::MoveCursorHorizontal(1, true)),
-                gdk::Key::Home | gdk::Key::KP_Home => {
-                    Some(AppMsg::MoveCursorTo(CursorTarget::First, true))
-                }
-                gdk::Key::End | gdk::Key::KP_End => {
-                    Some(AppMsg::MoveCursorTo(CursorTarget::Last, true))
-                }
-                gdk::Key::Page_Up | gdk::Key::KP_Page_Up => {
-                    Some(AppMsg::MoveCursorTo(CursorTarget::PageUp, true))
-                }
-                gdk::Key::Page_Down | gdk::Key::KP_Page_Down => {
-                    Some(AppMsg::MoveCursorTo(CursorTarget::PageDown, true))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let message = if shifted_navigation.is_some() {
-            shifted_navigation
-        } else if let Some(command) = keymap.command_for(key, modifiers)
-            && (!editing_text
-                || (command == CommandId::UnifiedSearch
-                    && focused.as_ref().is_some_and(|focus| {
-                        widget_has_ancestor_css_class(focus, &["toolbar-search"])
-                    }))
-                || matches!(
-                    command,
-                    CommandId::ClearLayered | CommandId::CommandPalette | CommandId::JumpFolder
-                ))
-            && (command != CommandId::SwitchPane || browsing_files)
-        {
-            Some(AppMsg::ExecuteCommand(command))
-        } else if !editing_text && !control && !alt {
-            key.to_unicode()
-                .filter(|character| !character.is_control())
-                .map(AppMsg::AppendFilter)
-        } else {
-            None
-        };
+        let message = shortcut_message(&keymap, focused.as_ref(), key, modifiers);
         if let Some(message) = message {
             if matches!(
                 message,
@@ -276,6 +121,151 @@ pub(super) fn install_shortcuts(
         }
     });
     window.add_controller(controller);
+    install_click_focus(window);
+}
+
+/// A click on a button leaves the keyboard with the files, so that arrows, typing and
+/// Delete go on working there. Buttons reached with the keyboard keep their own keys.
+fn install_click_focus(window: &adw::ApplicationWindow) {
+    let click = gtk::GestureClick::new();
+    click.set_button(0);
+    click.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let clicked_window = window.downgrade();
+    click.connect_pressed(move |_, _, x, y| {
+        let Some(window) = clicked_window.upgrade() else {
+            return;
+        };
+        let button = window
+            .pick(x, y, gtk::PickFlags::DEFAULT)
+            .and_then(|widget| {
+                widget
+                    .clone()
+                    .downcast::<gtk::Button>()
+                    .ok()
+                    .or_else(|| widget.ancestor(gtk::Button::static_type()).and_downcast())
+            });
+        if let Some(button) = button.filter(|button| !in_overlay(button.upcast_ref())) {
+            let focused = gtk::prelude::GtkWindowExt::focus(&window);
+            button.set_focus_on_click(!files_have_focus(focused.as_ref()));
+        }
+    });
+    window.add_controller(click);
+}
+
+fn in_overlay(widget: &gtk::Widget) -> bool {
+    widget.ancestor(adw::Dialog::static_type()).is_some()
+        || widget.ancestor(gtk::Popover::static_type()).is_some()
+}
+
+fn files_have_focus(focused: Option<&gtk::Widget>) -> bool {
+    focused.is_none_or(|focus| {
+        widget_has_ancestor_css_class(focus, &["pane"])
+            && !focus.is::<gtk::Button>()
+            && !focus.is::<gtk::Editable>()
+    })
+}
+
+/// What a key does in the window, unless the focused widget keeps it for itself.
+///
+/// Dialogs, menus and the terminal own every key. Selectable text owns all but the
+/// ways out of it. Buttons, rows and other controls outside the files own the keys
+/// without modifiers, and never let a key delete the files selected elsewhere.
+pub(super) fn shortcut_message(
+    keymap: &Keymap,
+    focused: Option<&gtk::Widget>,
+    key: gdk::Key,
+    modifiers: gdk::ModifierType,
+) -> Option<AppMsg> {
+    let within = |classes: &[&str]| {
+        focused.is_some_and(|focus| widget_has_ancestor_css_class(focus, classes))
+    };
+    let focus_is = |check: fn(&gtk::Widget) -> bool| focused.is_some_and(check);
+    let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+    let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+    let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
+    let command = keymap.command_for(key, modifiers);
+    // GTK before 4.18 sends the keys of a dialog through the window behind it.
+    if focus_is(in_overlay) {
+        return None;
+    }
+    if (key == gdk::Key::Menu
+        || (key == gdk::Key::F10 && modifiers == gdk::ModifierType::SHIFT_MASK))
+        && within(&["sidebar-row", "favorite-group-heading"])
+    {
+        // Let the focused sidebar entry open its own context menu.
+        return None;
+    }
+    if (within(&["markdown-content", "table-preview", "pdf-preview"])
+        || focus_is(|focus| focus.is::<gtk::TextView>() || focus.is::<gtk::Label>()))
+        && !matches!(
+            command,
+            Some(
+                CommandId::FocusFiles
+                    | CommandId::CommandPalette
+                    | CommandId::JumpFolder
+                    | CommandId::ClearLayered
+                    | CommandId::QuickLook
+            )
+        )
+    {
+        // Copy and selection keys belong to the document, not the file pane.
+        return None;
+    }
+    if key == gdk::Key::Escape && within(&["path-entry", "toolbar-search"]) {
+        return None;
+    }
+    if within(&["terminal-surface", "terminal-find"]) {
+        return (command == Some(CommandId::ToggleTerminal)).then_some(AppMsg::ToggleTerminal);
+    }
+    if focus_is(|focus| focus.is::<gtk::Editable>()) {
+        let command = command.filter(|command| {
+            matches!(
+                command,
+                CommandId::ClearLayered | CommandId::CommandPalette | CommandId::JumpFolder
+            ) || (*command == CommandId::UnifiedSearch && within(&["toolbar-search"]))
+        });
+        return command.map(AppMsg::ExecuteCommand);
+    }
+    if !files_have_focus(focused) {
+        let function_key = (gdk::Key::F1..=gdk::Key::F12).contains(&key);
+        return command
+            .filter(|command| match command {
+                CommandId::ClearLayered | CommandId::CommandPalette | CommandId::FocusFiles => true,
+                CommandId::Trash | CommandId::DeletePermanent | CommandId::SecureDelete => false,
+                _ => control || alt || function_key,
+            })
+            .filter(|command| *command != CommandId::SwitchPane)
+            .map(AppMsg::ExecuteCommand);
+    }
+    if shift && !control && !alt {
+        let message = match key {
+            gdk::Key::Up | gdk::Key::KP_Up => Some(AppMsg::MoveCursorVertical(-1, true)),
+            gdk::Key::Down | gdk::Key::KP_Down => Some(AppMsg::MoveCursorVertical(1, true)),
+            gdk::Key::Left | gdk::Key::KP_Left => Some(AppMsg::MoveCursorHorizontal(-1, true)),
+            gdk::Key::Right | gdk::Key::KP_Right => Some(AppMsg::MoveCursorHorizontal(1, true)),
+            gdk::Key::Home | gdk::Key::KP_Home => {
+                Some(AppMsg::MoveCursorTo(CursorTarget::First, true))
+            }
+            gdk::Key::End | gdk::Key::KP_End => {
+                Some(AppMsg::MoveCursorTo(CursorTarget::Last, true))
+            }
+            gdk::Key::Page_Up | gdk::Key::KP_Page_Up => {
+                Some(AppMsg::MoveCursorTo(CursorTarget::PageUp, true))
+            }
+            gdk::Key::Page_Down | gdk::Key::KP_Page_Down => {
+                Some(AppMsg::MoveCursorTo(CursorTarget::PageDown, true))
+            }
+            _ => None,
+        };
+        if message.is_some() {
+            return message;
+        }
+    }
+    command.map(AppMsg::ExecuteCommand).or_else(|| {
+        key.to_unicode()
+            .filter(|character| !character.is_control() && !control && !alt)
+            .map(AppMsg::AppendFilter)
+    })
 }
 
 pub(super) fn palette_insert_character(entry: &gtk::SearchEntry, character: char) -> String {

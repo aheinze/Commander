@@ -2,26 +2,34 @@
 //! with pure-Rust MD5 (RFC 1321) URI hashing.
 
 use std::fs;
+use std::io::{Cursor, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, UNIX_EPOCH};
 
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 
 use crate::{Thumbnail, ThumbnailFingerprint};
 
-/// Characters percent-encoded in `file://` URIs per RFC 3986 / Freedesktop spec.
+/// Characters percent-encoded in `file://` URIs. The same ones as in GLib, or
+/// other programs would look for the thumbnail under another name.
 const URI_ENCODE_SET: &AsciiSet = &CONTROLS
     .add(b' ')
     .add(b'"')
     .add(b'#')
     .add(b'%')
+    .add(b';')
     .add(b'<')
     .add(b'>')
     .add(b'?')
+    .add(b'[')
+    .add(b'\\')
+    .add(b']')
+    .add(b'^')
     .add(b'`')
     .add(b'{')
+    .add(b'|')
     .add(b'}');
 
 static NEXT_CACHE_TMP: AtomicU64 = AtomicU64::new(1);
@@ -81,16 +89,16 @@ pub(crate) fn load_cached_in(
     fingerprint: ThumbnailFingerprint,
 ) -> Option<Thumbnail> {
     let cache_file = cache_path_for(root, path, max_edge)?;
-    let cache_meta = fs::metadata(&cache_file).ok()?;
-    if let Some(source_mtime) = fingerprint.modified {
-        let cache_mtime = cache_meta.modified().ok()?;
-        let source_secs = u64::try_from(source_mtime.seconds).ok()?;
-        let source_time = UNIX_EPOCH + Duration::from_secs(source_secs);
-        if cache_mtime < source_time {
-            return None;
-        }
+    let png = fs::read(&cache_file).ok()?;
+    // Comparing with the age of the thumbnail is not enough: another picture
+    // can take over the name and bring its older time along.
+    let modified = fingerprint.modified?.seconds.to_string();
+    if text(&png, MTIME)? != modified.as_bytes()
+        || text(&png, SIZE).is_some_and(|size| size != fingerprint.size.to_string().as_bytes())
+    {
+        return None;
     }
-    let image = image::open(&cache_file).ok()?;
+    let image = image::load_from_memory_with_format(&png, image::ImageFormat::Png).ok()?;
     let rgba = image.into_rgba8();
     let (width, height) = rgba.dimensions();
     if width == 0 || height == 0 {
@@ -105,21 +113,19 @@ pub(crate) fn load_cached_in(
 }
 
 /// Atomically writes a rendered RGBA thumbnail into `~/.cache/thumbnails`.
-pub(crate) fn store_cached(path: &Path, max_edge: u32, rgba: &[u8], width: u32, height: u32) {
+pub(crate) fn store_cached(path: &Path, max_edge: u32, thumbnail: &Thumbnail) {
     let Some(root) = thumbnails_root() else {
         return;
     };
-    store_cached_in(&root, path, max_edge, rgba, width, height);
+    store_cached_in(&root, path, max_edge, thumbnail);
 }
 
-pub(crate) fn store_cached_in(
-    root: &Path,
-    path: &Path,
-    max_edge: u32,
-    rgba: &[u8],
-    width: u32,
-    height: u32,
-) {
+pub(crate) fn store_cached_in(root: &Path, path: &Path, max_edge: u32, thumbnail: &Thumbnail) {
+    // Without the source's time nobody could tell later whether this still fits.
+    let (Some(uri), Some(modified)) = (file_uri_for_path(path), thumbnail.fingerprint.modified)
+    else {
+        return;
+    };
     let Some(cache_file) = cache_path_for(root, path, max_edge) else {
         return;
     };
@@ -129,23 +135,82 @@ pub(crate) fn store_cached_in(
     if fs::create_dir_all(parent).is_err() {
         return;
     }
-    let Some(buffer) = image::RgbaImage::from_raw(width, height, rgba.to_vec()) else {
+    let mut png = Vec::new();
+    if image::write_buffer_with_format(
+        &mut Cursor::new(&mut png),
+        &thumbnail.rgba,
+        thumbnail.width,
+        thumbnail.height,
+        image::ExtendedColorType::Rgba8,
+        image::ImageFormat::Png,
+    )
+    .is_err()
+        || png.len() < TEXT_POSITION
+    {
         return;
-    };
+    }
+    let texts = [
+        text_chunk(URI, &uri),
+        text_chunk(MTIME, &modified.seconds.to_string()),
+        text_chunk(SIZE, &thumbnail.fingerprint.size.to_string()),
+    ]
+    .concat();
+    png.splice(TEXT_POSITION..TEXT_POSITION, texts);
     let id = NEXT_CACHE_TMP.fetch_add(1, Ordering::Relaxed);
     let tmp = parent.join(format!(".commander-thumb-{}-{id}.png", std::process::id()));
-    if buffer
-        .save_with_format(&tmp, image::ImageFormat::Png)
-        .is_ok()
-    {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        }
-        let _ = fs::rename(&tmp, &cache_file);
-    } else {
+    let written = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .and_then(|mut file| file.write_all(&png))
+        .and_then(|()| fs::rename(&tmp, &cache_file));
+    if written.is_err() {
         let _ = fs::remove_file(&tmp);
+    }
+}
+
+const URI: &str = "Thumb::URI";
+const MTIME: &str = "Thumb::MTime";
+const SIZE: &str = "Thumb::Size";
+
+const SIGNATURE: usize = 8;
+/// Behind the signature and the header, which always is the first chunk.
+const TEXT_POSITION: usize = SIGNATURE + 12 + 13;
+
+/// A PNG `tEXt` chunk, which `image` cannot write.
+fn text_chunk(keyword: &str, value: &str) -> Vec<u8> {
+    let body = [b"tEXt", keyword.as_bytes(), b"\0", value.as_bytes()].concat();
+    let mut crc = u32::MAX;
+    for byte in &body {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    [
+        &((body.len() - 4) as u32).to_be_bytes()[..],
+        &body,
+        &(!crc).to_be_bytes(),
+    ]
+    .concat()
+}
+
+/// The value of a `tEXt` chunk, wherever another program put it.
+fn text<'a>(png: &'a [u8], keyword: &str) -> Option<&'a [u8]> {
+    let mut rest = png.get(SIGNATURE..)?;
+    loop {
+        let length = u32::from_be_bytes(*rest.first_chunk::<4>()?) as usize;
+        let kind = rest.get(4..8)?;
+        let data = rest.get(8..)?.get(..length)?;
+        if kind == b"tEXt"
+            && let Some(value) = data
+                .strip_prefix(keyword.as_bytes())
+                .and_then(|value| value.strip_prefix(b"\0"))
+        {
+            return Some(value);
+        }
+        rest = rest.get(length + 12..)?;
     }
 }
 
@@ -254,20 +319,73 @@ mod tests {
             }),
         };
         let pixels = vec![255_u8; 4 * 4 * 4];
-        store_cached_in(&cache_root, &source, 128, &pixels, 4, 4);
+        let thumbnail = Thumbnail {
+            rgba: Arc::from(pixels.as_slice()),
+            width: 4,
+            height: 4,
+            fingerprint: fp,
+        };
+        store_cached_in(&cache_root, &source, 128, &thumbnail);
 
         let loaded = load_cached_in(&cache_root, &source, 128, fp).expect("cached hit");
         assert_eq!((loaded.width, loaded.height), (4, 4));
         assert_eq!(loaded.rgba.as_ref(), pixels.as_slice());
 
-        // A source mtime far in the future invalidates the cached PNG.
-        let newer_fp = ThumbnailFingerprint {
+        // A picture that takes over the name is another one, however old it is.
+        for (seconds, size) in [(4_000_000_000, 3), (500, 3), (1_000, 4)] {
+            let other = ThumbnailFingerprint {
+                size,
+                modified: Some(dualpane_core::Timestamp {
+                    seconds,
+                    nanoseconds: 0,
+                }),
+                ..fp
+            };
+            assert!(load_cached_in(&cache_root, &source, 128, other).is_none());
+        }
+    }
+
+    /// Other programs write their notes in any order and place, and none at all
+    /// means that nobody knows which picture this shows.
+    #[test]
+    fn thumbnails_of_other_programs_are_used_only_with_the_right_time() {
+        let fixture = tempfile::tempdir().unwrap();
+        let source = fixture.path().join("IMG [1];ä.png");
+        assert!(
+            file_uri_for_path(&source)
+                .unwrap()
+                .ends_with("/IMG%20%5B1%5D%3B%C3%A4.png")
+        );
+        let cache_file = cache_path_for(fixture.path().join("t").as_path(), &source, 192).unwrap();
+        fs::create_dir_all(cache_file.parent().unwrap()).unwrap();
+        let fingerprint = ThumbnailFingerprint {
+            identity: None,
+            size: 3,
             modified: Some(dualpane_core::Timestamp {
-                seconds: 4_000_000_000,
-                nanoseconds: 0,
+                seconds: 1_000,
+                nanoseconds: 5,
             }),
-            ..fp
         };
-        assert!(load_cached_in(&cache_root, &source, 128, newer_fp).is_none());
+        let mut plain = Vec::new();
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
+            .write_to(&mut Cursor::new(&mut plain), image::ImageFormat::Png)
+            .unwrap();
+        let load = |png: &[u8]| {
+            fs::write(&cache_file, png).unwrap();
+            load_cached_in(&fixture.path().join("t"), &source, 192, fingerprint).is_some()
+        };
+        assert!(!load(&plain));
+        assert!(!load(b"no picture"));
+        let end = plain.len() - 12;
+        for (position, time, used) in [
+            (TEXT_POSITION, "1000", true),
+            (end, "1000", true),
+            (end, "999", false),
+        ] {
+            let mut png = plain.clone();
+            let notes = [text_chunk("Software", "Other"), text_chunk(MTIME, time)].concat();
+            png.splice(position..position, notes);
+            assert_eq!(load(&png), used, "{position} {time}");
+        }
     }
 }

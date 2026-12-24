@@ -1085,12 +1085,24 @@ fn sort_order(
     let mut order: Vec<_> = (0..records.len())
         .map(|index| u32::try_from(index).expect("listing exceeds u32 index space"))
         .collect();
+    let types: Vec<_> = if spec.key == SortKey::Kind {
+        records
+            .iter()
+            .map(|record| {
+                let entry = &record.entry;
+                entry.kind().type_name(entry.name()).to_lowercase()
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     order.sort_unstable_by(|&left, &right| {
         compare_records(
             records[left as usize],
             records[right as usize],
             metadata.and_then(|values| values.get(left, chunk_offsets)),
             metadata.and_then(|values| values.get(right, chunk_offsets)),
+            || natural::compare(&types[left as usize], &types[right as usize]),
             spec,
         )
     });
@@ -1102,6 +1114,7 @@ fn compare_records(
     right: &IndexedEntry,
     left_metadata: Option<&Metadata>,
     right_metadata: Option<&Metadata>,
+    compare_types: impl Fn() -> Ordering,
     spec: SortSpec,
 ) -> Ordering {
     if spec.directories_first {
@@ -1124,7 +1137,7 @@ fn compare_records(
         SortKey::Modified => left_metadata
             .and_then(|metadata| metadata.modified)
             .cmp(&right_metadata.and_then(|metadata| metadata.modified)),
-        SortKey::Kind => left.entry.kind().cmp(&right.entry.kind()),
+        SortKey::Kind => compare_types(),
     };
     let ordering = match spec.direction {
         SortDirection::Ascending => ordering,
@@ -1142,6 +1155,7 @@ fn raw_name(name: &OsStr) -> &[u8] {
     name.as_encoded_bytes()
 }
 
+mod follow;
 #[cfg(test)]
 mod refresh_tests;
 #[cfg(test)]
@@ -1258,6 +1272,51 @@ mod tests {
         assert_eq!(filtered.row(0).unwrap().name(), "three");
         assert_eq!(filtered.row(1).unwrap().name(), "one");
         assert_eq!(filtered.entry(1).unwrap().name(), "two");
+    }
+
+    #[test]
+    fn sorting_by_type_groups_what_the_type_column_shows() {
+        let parent = Arc::new(VPath::from("virtual"));
+        let entries = [
+            ("b.txt", EntryKind::File),
+            ("a10.zip", EntryKind::File),
+            ("link", EntryKind::Symlink),
+            ("zoo", EntryKind::Directory),
+            ("a.TXT", EntryKind::File),
+            ("a9.zip", EntryKind::File),
+            ("notes", EntryKind::File),
+        ]
+        .into_iter()
+        .map(|(name, kind)| Entry::new(name.into(), kind, None))
+        .collect();
+        let sort = |direction| dualpane_core::SortSpec {
+            key: dualpane_core::SortKey::Kind,
+            direction,
+            directories_first: true,
+        };
+        let names = |listing: &super::Listing| {
+            let names = listing.rows().map(|entry| entry.name().to_str().unwrap());
+            names.map(str::to_owned).collect::<Vec<_>>()
+        };
+
+        let up = super::Listing::from_entries(
+            parent,
+            entries,
+            sort(dualpane_core::SortDirection::Ascending),
+        );
+        assert_eq!(
+            names(&up),
+            [
+                "zoo", "notes", "link", "a.TXT", "b.txt", "a9.zip", "a10.zip"
+            ]
+        );
+        let down = up.resort(sort(dualpane_core::SortDirection::Descending));
+        assert_eq!(
+            names(&down),
+            [
+                "zoo", "a9.zip", "a10.zip", "a.TXT", "b.txt", "link", "notes"
+            ]
+        );
     }
 
     #[test]

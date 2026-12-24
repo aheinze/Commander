@@ -386,7 +386,11 @@ impl AlertSheet {
     }
 
     fn respond(&self, id: &str) {
-        self.responded.set(true);
+        // The buttons still work while the sheet fades out, so a double click
+        // would answer twice.
+        if self.responded.replace(true) {
+            return;
+        }
         self.emit(id);
         self.dialog.close();
     }

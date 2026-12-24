@@ -145,6 +145,7 @@ impl AppModel {
         self.remote_requests = [None, None];
         self.terminal_tabs.clear();
         self.archive_mounts.cancel_reloads();
+        self.cancel_inline_folder_sizes();
         for pane in &mut self.panes {
             pane.cancel_work();
             pane.git.cancel();

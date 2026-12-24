@@ -5,7 +5,7 @@ use std::path::Path;
 
 use dualpane_core::{CancelToken, SizeHint, VPath};
 use dualpane_vfs::Vfs;
-use lopdf::{Document, Object, ObjectId};
+use lopdf::{Dictionary, Document, Object, ObjectId, dictionary};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PdfTool {
@@ -153,72 +153,70 @@ fn save_document(vfs: &dyn Vfs, mut document: Document, output: &VPath) -> Resul
     Ok(())
 }
 
+/// What a page takes over from the page tree above it when it does not say.
+const INHERITED: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
+
+fn page_attribute(document: &Document, page: ObjectId, key: &[u8]) -> Option<Object> {
+    let mut node = document.get_dictionary(page).ok()?;
+    // The nodes of a damaged file can point at each other.
+    for _ in 0..64 {
+        if let Ok(value) = node.get(key) {
+            return Some(value.clone());
+        }
+        let parent = node.get(b"Parent").and_then(Object::as_reference).ok()?;
+        node = document.get_dictionary(parent).ok()?;
+    }
+    None
+}
+
 fn merge_documents(documents: Vec<Document>) -> Result<Document, String> {
     let mut max_id = 1;
-    let mut pages = Vec::<(ObjectId, Object)>::new();
+    let mut pages = Vec::<(ObjectId, Dictionary)>::new();
     let mut objects = BTreeMap::<ObjectId, Object>::new();
     let mut output = Document::with_version("1.5");
     for mut document in documents {
         document.renumber_objects_with(max_id);
         max_id = document.max_id + 1;
         for page_id in document.get_pages().into_values() {
-            pages.push((
-                page_id,
-                document
-                    .get_object(page_id)
-                    .map_err(|error| tr!("Could not read PDF page: {error}", error))?
-                    .to_owned(),
-            ));
+            let mut page = document
+                .get_dictionary(page_id)
+                .map_err(|error| tr!("Could not read PDF page: {error}", error))?
+                .to_owned();
+            // The page trees are joined into one, which cannot speak for all.
+            for key in INHERITED {
+                if let Some(value) = page_attribute(&document, page_id, key) {
+                    page.set(key, value);
+                }
+            }
+            pages.push((page_id, page));
         }
         objects.extend(document.objects);
     }
     let mut catalog: Option<(ObjectId, Object)> = None;
-    let mut page_tree: Option<(ObjectId, Object)> = None;
+    let mut page_tree: Option<ObjectId> = None;
     for (id, object) in objects {
         match object.type_name().unwrap_or(b"") {
             b"Catalog" => catalog = Some((catalog.map_or(id, |value| value.0), object)),
-            b"Pages" => {
-                if let Ok(dictionary) = object.as_dict() {
-                    let mut dictionary = dictionary.clone();
-                    if let Some((_, existing)) = &page_tree
-                        && let Ok(existing) = existing.as_dict()
-                    {
-                        dictionary.extend(existing);
-                    }
-                    page_tree = Some((
-                        page_tree.map_or(id, |value| value.0),
-                        Object::Dictionary(dictionary),
-                    ));
-                }
-            }
+            b"Pages" => page_tree = page_tree.or(Some(id)),
             b"Page" | b"Outlines" | b"Outline" => {}
             _ => {
                 output.objects.insert(id, object);
             }
         }
     }
-    let (pages_id, pages_object) = page_tree.ok_or(tr("PDF page tree is missing"))?;
+    let pages_id = page_tree.ok_or(tr("PDF page tree is missing"))?;
     let (catalog_id, catalog_object) = catalog.ok_or(tr("PDF catalog is missing"))?;
-    for (id, object) in &pages {
-        if let Ok(dictionary) = object.as_dict() {
-            let mut dictionary = dictionary.clone();
-            dictionary.set("Parent", pages_id);
-            output.objects.insert(*id, Object::Dictionary(dictionary));
-        }
-    }
-    if let Ok(dictionary) = pages_object.as_dict() {
-        let mut dictionary = dictionary.clone();
-        dictionary.set("Count", pages.len() as u32);
-        dictionary.set(
-            "Kids",
-            pages
-                .iter()
-                .map(|(id, _)| Object::Reference(*id))
-                .collect::<Vec<_>>(),
-        );
-        output
-            .objects
-            .insert(pages_id, Object::Dictionary(dictionary));
+    let kids = pages
+        .iter()
+        .map(|(id, _)| Object::Reference(*id))
+        .collect::<Vec<_>>();
+    output.objects.insert(
+        pages_id,
+        dictionary! { "Type" => "Pages", "Count" => pages.len() as u32, "Kids" => kids }.into(),
+    );
+    for (id, mut page) in pages {
+        page.set("Parent", pages_id);
+        output.objects.insert(id, page.into());
     }
     if let Ok(dictionary) = catalog_object.as_dict() {
         let mut dictionary = dictionary.clone();
@@ -256,14 +254,13 @@ fn rotate_pages(document: &mut Document, pages: &[u32], rotation: i64) -> Result
         let Some(id) = page_map.get(page) else {
             continue;
         };
+        let current = page_attribute(document, *id, b"Rotate")
+            .and_then(|value| document.dereference(&value).ok()?.1.as_i64().ok())
+            .unwrap_or(0);
         let dictionary = document
             .get_object_mut(*id)
             .and_then(Object::as_dict_mut)
             .map_err(|error| tr!("Could not rotate page {page}: {error}", page, error))?;
-        let current = dictionary
-            .get(b"Rotate")
-            .and_then(Object::as_i64)
-            .unwrap_or(0);
         dictionary.set("Rotate", (current + rotation).rem_euclid(360));
     }
     Ok(())
@@ -337,7 +334,103 @@ fn unique_pdf_path(vfs: &dyn Vfs, directory: &VPath, name: &str) -> VPath {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_page_ranges;
+    use super::*;
+    use dualpane_vfs::LocalFs;
+
+    /// Two pages that leave their size, font and rotation to the page tree.
+    fn write_inheriting(path: &Path, size: (i64, i64), rotation: i64, font: &str) {
+        let mut document = Document::with_version("1.4");
+        let (root, branch) = (document.new_object_id(), document.new_object_id());
+        let font = document
+            .add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => font });
+        let rotation = document.add_object(rotation);
+        let pages = [(); 2].map(|()| {
+            Object::Reference(
+                document.add_object(dictionary! { "Type" => "Page", "Parent" => branch }),
+            )
+        });
+        document.objects.insert(
+            branch,
+            dictionary! {
+                "Type" => "Pages", "Parent" => root, "Count" => 2, "Kids" => pages.to_vec(),
+                "Rotate" => rotation,
+            }
+            .into(),
+        );
+        document.objects.insert(
+            root,
+            dictionary! {
+                "Type" => "Pages", "Count" => 2, "Kids" => vec![branch.into()],
+                "MediaBox" => vec![0.into(), 0.into(), size.0.into(), size.1.into()],
+                "Resources" => dictionary! { "Font" => dictionary! { "F1" => font } },
+            }
+            .into(),
+        );
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+        document.trailer.set("Root", catalog);
+        document.save(path).unwrap();
+    }
+
+    /// Width, rotation and font of each page, as a reader finds them.
+    fn described(path: &VPath) -> Vec<(i64, i64, String)> {
+        let document = Document::load(path.as_path()).unwrap();
+        document
+            .get_pages()
+            .into_values()
+            .map(|page| {
+                let media = page_attribute(&document, page, b"MediaBox").unwrap();
+                let media = media.as_array().unwrap();
+                assert_eq!(media.len(), 4);
+                let rotation = page_attribute(&document, page, b"Rotate").unwrap();
+                let resources = page_attribute(&document, page, b"Resources").unwrap();
+                let fonts = resources.as_dict().unwrap().get(b"Font").unwrap();
+                let font = fonts.as_dict().unwrap().get(b"F1").unwrap();
+                let font = document.dereference(font).unwrap().1.as_dict().unwrap();
+                let font = font.get(b"BaseFont").unwrap();
+                (
+                    media[2].as_i64().unwrap(),
+                    document.dereference(&rotation).unwrap().1.as_i64().unwrap(),
+                    String::from_utf8(font.as_name().unwrap().to_vec()).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn merged_and_rotated_pages_keep_what_their_page_tree_said() {
+        let folder = tempfile::tempdir().unwrap();
+        let sources = ["a.pdf", "b.pdf"].map(|name| VPath::from(folder.path().join(name)));
+        write_inheriting(sources[0].as_path(), (595, 842), 0, "Helvetica");
+        write_inheriting(sources[1].as_path(), (1000, 200), 90, "Courier");
+        let run = |tool, sources: &[VPath]| {
+            let options = PdfToolOptions {
+                tool,
+                page_ranges: String::new(),
+                rotation: 90,
+                password: String::new(),
+            };
+            let folder = VPath::from(folder.path());
+            run_pdf_tool(&LocalFs, sources, &folder, &options, &CancelToken::new()).unwrap()
+        };
+        let page = |width, rotation, font: &str| (width, rotation, font.to_owned());
+
+        let merged = run(PdfTool::Merge, &sources);
+        assert_eq!(
+            described(&merged[0]),
+            [
+                page(595, 0, "Helvetica"),
+                page(595, 0, "Helvetica"),
+                page(1000, 90, "Courier"),
+                page(1000, 90, "Courier"),
+            ]
+        );
+
+        let rotated = run(PdfTool::RotatePages, &sources[1..]);
+        assert_eq!(
+            described(&rotated[0]),
+            [page(1000, 180, "Courier"), page(1000, 180, "Courier")]
+        );
+    }
 
     #[test]
     fn parses_pdf_page_ranges() {

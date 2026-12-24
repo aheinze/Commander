@@ -4,12 +4,17 @@
 //! other S3-compatible endpoints without external tools or extra crates.
 
 use dualpane_core::tr;
+use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 
 use dualpane_core::{CancelToken, VPath};
 use sha2::{Digest, Sha256};
+
+/// Listing stops after this many items: enough for a folder to look through,
+/// few enough for memory and the list widget.
+const MAX_LISTED: usize = 10_000;
 
 /// Connection parameters for an S3 bucket.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -82,6 +87,16 @@ impl S3Config {
         Ok(host.to_owned())
     }
 
+    /// The path in front of the bucket, which some providers have
+    /// (`https://<project>.example/storage/v1/s3`).
+    fn endpoint_path(&self) -> String {
+        let endpoint = self.resolved_endpoint();
+        endpoint
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|start| rest[start..].to_owned()))
+            .unwrap_or_default()
+    }
+
     fn region_or_default(&self) -> &str {
         let r = self.region.trim();
         if r.is_empty() { "us-east-1" } else { r }
@@ -96,6 +111,21 @@ pub struct S3Entry {
     pub is_folder: bool,
     pub size: u64,
     pub last_modified: String,
+}
+
+/// What `ListObjectsV2` found under a prefix.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct S3Listing {
+    pub entries: Vec<S3Entry>,
+    /// The folder holds more than was read.
+    pub truncated: bool,
+}
+
+/// What to do with names that are already taken at the destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OnExisting {
+    Replace,
+    KeepBoth,
 }
 
 /// Pure-Rust HMAC-SHA256 (RFC 2104).
@@ -158,7 +188,8 @@ pub fn uri_encode(input: &str, encode_slash: bool) -> String {
     out
 }
 
-/// Builds AWS SigV4 signing headers `(amz_date, payload_hash, authorization)`.
+/// Builds the AWS SigV4 `Authorization` header. `canonical_uri` is the path
+/// below the endpoint.
 pub fn sign_request(
     config: &S3Config,
     method: &str,
@@ -188,8 +219,9 @@ pub fn sign_request(
         )
     };
 
+    let endpoint_path = config.endpoint_path();
     let canonical_request = format!(
-        "{method}\n{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
+        "{method}\n{endpoint_path}{canonical_uri}\n{canonical_query}\n{canonical_headers}\n{signed_headers}\n{payload_hash}"
     );
     let credential_scope = format!("{date_stamp}/{region}/s3/aws4_request");
     let string_to_sign = format!(
@@ -235,7 +267,34 @@ pub fn list_objects(
     config: &S3Config,
     prefix: &str,
     cancel: &CancelToken,
-) -> Result<Vec<S3Entry>, String> {
+) -> Result<S3Listing, String> {
+    let mut listing = S3Listing::default();
+    let mut token = None;
+    loop {
+        let xml = list_page(config, prefix, token.as_deref(), cancel)?;
+        listing.entries.extend(parse_list_objects_xml(&xml, prefix));
+        if xml_tag_text(&xml, "IsTruncated").is_none_or(|value| value.trim() != "true") {
+            break;
+        }
+        let next = xml_tag_text(&xml, "NextContinuationToken").map(xml_unescape);
+        // A server that repeats its token would send the same page forever.
+        if listing.entries.len() >= MAX_LISTED || next.is_none() || next == token {
+            listing.truncated = true;
+            break;
+        }
+        token = next;
+    }
+    sort_entries(&mut listing.entries);
+    Ok(listing)
+}
+
+/// Reads one page, up to 1,000 keys, of a listing.
+fn list_page(
+    config: &S3Config,
+    prefix: &str,
+    token: Option<&str>,
+    cancel: &CancelToken,
+) -> Result<String, String> {
     cancel.check().map_err(|_| "Cancelled".to_owned())?;
     if config.bucket.trim().is_empty() {
         return Err(tr("Enter an S3 bucket name").to_owned());
@@ -246,6 +305,9 @@ pub fn list_objects(
     let mut query_parts = vec![("delimiter", "/"), ("list-type", "2")];
     if !prefix.is_empty() {
         query_parts.push(("prefix", prefix));
+    }
+    if let Some(token) = token {
+        query_parts.push(("continuation-token", token));
     }
     query_parts.sort_by_key(|(k, _)| *k);
     let canonical_query = query_parts
@@ -276,20 +338,54 @@ pub fn list_objects(
     let mut response = request
         .call()
         .map_err(|error| tr!("S3 list failed: {error}", error))?;
-    let xml = response
+    response
         .body_mut()
         .read_to_string()
-        .map_err(|error| tr!("Could not read S3 response: {error}", error))?;
-    Ok(parse_list_objects_xml(&xml, prefix))
+        .map_err(|error| tr!("Could not read S3 response: {error}", error))
 }
 
-/// Downloads an S3 object to a local file atomically (via a sibling temp file).
-pub fn download_object(
+/// Whether the bucket holds an object at `key`. Needs only the right to list,
+/// which browsing has already used.
+fn object_exists(config: &S3Config, key: &str, cancel: &CancelToken) -> Result<bool, String> {
+    // Keys come in order, so the key itself is the first one that starts with it.
+    let xml = list_page(config, key, None, cancel)?;
+    Ok(xml_blocks(&xml, "Contents")
+        .into_iter()
+        .filter_map(|block| xml_tag_text(block, "Key"))
+        .any(|found| xml_unescape(found) == key))
+}
+
+/// Downloads an object to `destination`. If something is there already, `ask`
+/// decides; without an answer nothing changes and `None` comes back.
+/// Otherwise returns where the file went, and its size.
+pub fn download_file(
     config: &S3Config,
     key: &str,
     destination: &VPath,
     cancel: &CancelToken,
-) -> Result<u64, String> {
+    ask: impl FnOnce(&[String]) -> Option<OnExisting>,
+) -> Result<Option<(VPath, u64)>, String> {
+    let mut on_existing = OnExisting::KeepBoth;
+    if destination.as_path().symlink_metadata().is_ok() {
+        let name = destination
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        match ask(&Vec::from_iter(name)) {
+            Some(answer) => on_existing = answer,
+            None => return Ok(None),
+        }
+    }
+    download_object(config, key, destination, on_existing, cancel).map(Some)
+}
+
+/// Downloads an S3 object to a local file atomically (via a sibling temp file).
+fn download_object(
+    config: &S3Config,
+    key: &str,
+    destination: &VPath,
+    on_existing: OnExisting,
+    cancel: &CancelToken,
+) -> Result<(VPath, u64), String> {
     cancel.check().map_err(|_| "Cancelled".to_owned())?;
     let amz_date = current_amz_date()?;
     let payload_hash = sha256_hex(&[]);
@@ -311,13 +407,22 @@ pub fn download_object(
         .parent()
         .ok_or_else(|| tr("Destination has no parent directory").to_owned())?;
     fs::create_dir_all(parent.as_path()).map_err(|error| error.to_string())?;
-    let tmp = parent.join_name(std::ffi::OsStr::new(".commander-s3-download.tmp"));
-    let mut file = fs::File::create(tmp.as_path()).map_err(|error| error.to_string())?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".commander-s3-").suffix(".tmp");
+    #[cfg(unix)]
+    {
+        // The usual rights of a new file, instead of a private one.
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(fs::Permissions::from_mode(0o666));
+    }
+    // Removes itself unless it is published below.
+    let mut file = builder
+        .tempfile_in(parent.as_path())
+        .map_err(|error| error.to_string())?;
     let mut total = 0_u64;
     let mut buf = [0_u8; 64 * 1_024];
     loop {
         if cancel.is_cancelled() {
-            let _ = fs::remove_file(tmp.as_path());
             return Err(tr("Cancelled").to_owned());
         }
         let n = reader.read(&mut buf).map_err(|error| error.to_string())?;
@@ -327,41 +432,193 @@ pub fn download_object(
         io::Write::write_all(&mut file, &buf[..n]).map_err(|error| error.to_string())?;
         total += n as u64;
     }
-    file.sync_all().map_err(|error| error.to_string())?;
-    fs::rename(tmp.as_path(), destination.as_path()).map_err(|error| {
-        let _ = fs::remove_file(tmp.as_path());
-        error.to_string()
-    })?;
-    Ok(total)
+    file.as_file()
+        .sync_all()
+        .map_err(|error| error.to_string())?;
+    if on_existing == OnExisting::Replace {
+        file.persist(destination.as_path())
+            .map_err(|error| error.error.to_string())?;
+        return Ok((destination.clone(), total));
+    }
+    // Something may also have appeared here during the download.
+    let mut target = destination.clone();
+    loop {
+        match file.persist_noclobber(target.as_path()) {
+            Ok(_) => return Ok((target, total)),
+            Err(error) if error.error.kind() == io::ErrorKind::AlreadyExists => {
+                file = error.file;
+                target = dualpane_engine::unique_renamed_path(destination, |candidate| {
+                    candidate.as_path().symlink_metadata().is_ok()
+                });
+            }
+            Err(error) => return Err(error.error.to_string()),
+        }
+    }
 }
 
-/// Uploads a local file to S3 at `key`.
-pub fn upload_object(
+/// Uploads files into the folder `prefix`. If names are taken there, `ask`
+/// decides about them once; without an answer nothing changes and `None` comes
+/// back. Otherwise returns how many files were uploaded.
+pub fn upload_files(
+    config: &S3Config,
+    files: &[VPath],
+    prefix: &str,
+    cancel: &CancelToken,
+    ask: impl FnOnce(&[String]) -> Option<OnExisting>,
+) -> Result<Option<usize>, String> {
+    let names: Vec<String> = files
+        .iter()
+        .map(|file| {
+            file.file_name().map_or_else(
+                || "file".to_owned(),
+                |name| name.to_string_lossy().into_owned(),
+            )
+        })
+        .collect();
+    let mut existing: Vec<String> = Vec::new();
+    for name in &names {
+        if !existing.contains(name) && object_exists(config, &format!("{prefix}{name}"), cancel)? {
+            existing.push(name.clone());
+        }
+    }
+    let on_existing = if existing.is_empty() {
+        OnExisting::KeepBoth
+    } else {
+        match ask(&existing) {
+            Some(answer) => answer,
+            None => return Ok(None),
+        }
+    };
+    // Files from different folders can share a name. That never replaces one.
+    let mut uploaded: HashSet<String> = HashSet::new();
+    for (file, name) in files.iter().zip(&names) {
+        let result = (|| {
+            let mut name = name.clone();
+            let replace = on_existing == OnExisting::Replace && existing.contains(&name);
+            // A long upload leaves time for a name to be taken after the question.
+            if uploaded.contains(&name)
+                || (!replace && object_exists(config, &format!("{prefix}{name}"), cancel)?)
+            {
+                name = free_name(config, prefix, &name, &uploaded, cancel)?;
+            }
+            upload_object(config, file.as_path(), &format!("{prefix}{name}"), cancel)?;
+            Ok(name)
+        })();
+        match result {
+            Ok(name) => {
+                uploaded.insert(name);
+            }
+            Err(error) if files.len() == 1 => return Err(error),
+            Err(error) => {
+                let error: String = error;
+                return Err(tr!(
+                    "Uploaded {done} of {total} files, then “{name}” failed. {error}",
+                    done = uploaded.len(),
+                    total = files.len(),
+                    name,
+                    error
+                ));
+            }
+        }
+    }
+    Ok(Some(uploaded.len()))
+}
+
+/// `name (2).ext` or the next one that is free in the folder `prefix`.
+fn free_name(
+    config: &S3Config,
+    prefix: &str,
+    name: &str,
+    uploaded: &HashSet<String>,
+    cancel: &CancelToken,
+) -> Result<String, String> {
+    let text = |path: &VPath| path.as_path().to_string_lossy().into_owned();
+    let mut failed = None;
+    let free = dualpane_engine::unique_renamed_path(&VPath::from(name), |candidate| {
+        let candidate = text(candidate);
+        uploaded.contains(&candidate)
+            || object_exists(config, &format!("{prefix}{candidate}"), cancel).unwrap_or_else(
+                |error| {
+                    failed = Some(error);
+                    false
+                },
+            )
+    });
+    match failed {
+        Some(error) => Err(error),
+        None => Ok(text(&free)),
+    }
+}
+
+/// Uploads a local file to S3 at `key`, replacing what is there.
+fn upload_object(
     config: &S3Config,
     source: &Path,
     key: &str,
     cancel: &CancelToken,
 ) -> Result<u64, String> {
     cancel.check().map_err(|_| "Cancelled".to_owned())?;
-    let data =
-        fs::read(source).map_err(|error| tr!("Could not read upload source: {error}", error))?;
-    let size = data.len() as u64;
+    let unreadable = |error: io::Error| tr!("Could not read upload source: {error}", error);
+    // The signature covers the contents, so the file is read twice instead of
+    // being kept in memory. The server refuses it if it changes in between.
+    let mut file = fs::File::open(source).map_err(unreadable)?;
+    let mut hash = Sha256::new();
+    let mut size = 0_u64;
+    let mut buf = vec![0_u8; 256 * 1_024];
+    loop {
+        cancel.check().map_err(|_| "Cancelled".to_owned())?;
+        let n = file.read(&mut buf).map_err(unreadable)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        size += n as u64;
+    }
+    file.rewind().map_err(unreadable)?;
+    let mut body = UploadBody {
+        file,
+        left: size,
+        cancel,
+    };
     let amz_date = current_amz_date()?;
-    let payload_hash = sha256_hex(&data);
+    let payload_hash = hex_lower(&hash.finalize());
     let canonical_uri = canonical_bucket_uri(&config.bucket, key);
     let auth = sign_request(config, "PUT", &canonical_uri, "", &payload_hash, &amz_date)?;
     let url = format!("{}{canonical_uri}", config.resolved_endpoint());
     let mut request = ureq::put(&url)
         .header("x-amz-date", &amz_date)
         .header("x-amz-content-sha256", &payload_hash)
+        .header("Content-Length", size.to_string())
         .header("Authorization", &auth);
     if let Some(token) = &config.session_token {
         request = request.header("x-amz-security-token", token);
     }
     request
-        .send(&data[..])
+        .send(ureq::SendBody::from_reader(&mut body))
         .map_err(|error| tr!("S3 upload failed: {error}", error))?;
     Ok(size)
+}
+
+/// Sends exactly the announced number of bytes, or fails, so that the server
+/// drops an upload that was cancelled or whose file became shorter.
+struct UploadBody<'a> {
+    file: fs::File,
+    left: u64,
+    cancel: &'a CancelToken,
+}
+
+impl Read for UploadBody<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.is_cancelled() {
+            return Err(io::Error::other(tr("Cancelled")));
+        }
+        let n = (&mut self.file).take(self.left).read(buf)?;
+        if n == 0 && self.left > 0 && !buf.is_empty() {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
 }
 
 /// Deletes an S3 object by key.
@@ -439,12 +696,16 @@ pub fn parse_list_objects_xml(xml: &str, prefix: &str) -> Vec<S3Entry> {
             });
         }
     }
+    sort_entries(&mut entries);
+    entries
+}
+
+fn sort_entries(entries: &mut [S3Entry]) {
     entries.sort_by(|a, b| {
         b.is_folder
             .cmp(&a.is_folder)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
-    entries
 }
 
 fn xml_blocks<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
@@ -471,13 +732,40 @@ fn xml_tag_text<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
     Some(&block[start..start + end])
 }
 
+/// Decodes each XML entity once, so that a name with `&lt;` in it stays intact.
 fn xml_unescape(value: &str) -> String {
-    value
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&apos;", "'")
+    let mut out = String::with_capacity(value.len());
+    let mut rest = value;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let entity = rest
+            .find(';')
+            .and_then(|end| Some((xml_entity(&rest[1..end])?, end + 1)));
+        let (character, length) = entity.unwrap_or(('&', 1));
+        out.push(character);
+        rest = &rest[length..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn xml_entity(name: &str) -> Option<char> {
+    match name {
+        "amp" => Some('&'),
+        "lt" => Some('<'),
+        "gt" => Some('>'),
+        "quot" => Some('"'),
+        "apos" => Some('\''),
+        _ => {
+            let number = name.strip_prefix('#')?;
+            let code = match number.strip_prefix(['x', 'X']) {
+                Some(hex) => u32::from_str_radix(hex, 16),
+                None => number.parse(),
+            };
+            char::from_u32(code.ok()?)
+        }
+    }
 }
 
 /// Parses `[profile]` credentials from an `~/.aws/credentials` INI file.
@@ -514,8 +802,248 @@ pub fn parse_aws_credentials_ini(
 }
 
 #[cfg(test)]
+pub(crate) mod test_server;
+
+#[cfg(test)]
 mod tests {
+    use super::test_server::Server;
     use super::*;
+
+    fn names(listing: &S3Listing) -> Vec<&str> {
+        let entries = listing.entries.iter();
+        entries.map(|entry| entry.name.as_str()).collect()
+    }
+
+    fn folder_names(folder: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn listings_read_every_page_and_exact_names() {
+        let server = Server::start("", 2);
+        let expected = [
+            "sub",
+            "&lt;tag&gt;.txt",
+            "a+b c%20d.txt",
+            "it's \"quoted\" & more.txt",
+            "line\rbreak.txt",
+            "ümlaut.txt",
+        ];
+        for name in &expected[1..] {
+            server.put(&format!("docs/{name}"), "x");
+        }
+        server.put("docs/sub/deep.txt", "x");
+        server.put("docs/sub/other.txt", "x");
+        server.put("elsewhere.txt", "x");
+        let cancel = CancelToken::new();
+        let listing = list_objects(&server.config, "docs/", &cancel).unwrap();
+        assert_eq!(names(&listing), expected);
+        assert!(!listing.truncated);
+        assert_eq!(server.state.lock().unwrap().requests.len(), 3);
+
+        // What is listed can also be fetched under its name.
+        let folder = tempfile::tempdir().unwrap();
+        for entry in &listing.entries[1..] {
+            let target = VPath::from(folder.path().join("copy"));
+            download_file(&server.config, &entry.key, &target, &cancel, |_| {
+                Some(OnExisting::Replace)
+            })
+            .unwrap();
+        }
+
+        // A server without working tokens must not be asked forever.
+        server.state.lock().unwrap().ignore_token = true;
+        let listing = list_objects(&server.config, "docs/", &cancel).unwrap();
+        assert!(listing.truncated);
+        assert_eq!(listing.entries.len(), 4);
+    }
+
+    #[test]
+    fn very_long_listings_stop_and_say_so() {
+        let server = Server::start("", 1_000);
+        {
+            let mut state = server.state.lock().unwrap();
+            for index in 0..MAX_LISTED + 1 {
+                state.objects.insert(format!("{index:06}"), Vec::new());
+            }
+        }
+        let listing = list_objects(&server.config, "", &CancelToken::new()).unwrap();
+        assert_eq!(listing.entries.len(), MAX_LISTED);
+        assert!(listing.truncated);
+    }
+
+    #[test]
+    fn entities_are_decoded_once() {
+        for (xml, text) in [
+            ("a &amp;lt; b", "a &lt; b"),
+            ("&#39;&#x27;&#X27;&apos;", "''''"),
+            ("&quot;&lt;&gt;&amp;", "\"<>&"),
+            ("R&D; &unknown; &#xZZ; & &", "R&D; &unknown; &#xZZ; & &"),
+            ("&#8364;&#x1F600;", "€😀"),
+        ] {
+            assert_eq!(xml_unescape(xml), text);
+        }
+    }
+
+    #[test]
+    fn endpoints_with_a_path_are_signed_with_it() {
+        let server = Server::start("/storage/v1/s3", 1_000);
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("a b.txt");
+        fs::write(&file, "contents").unwrap();
+        let cancel = CancelToken::new();
+        let files = [VPath::from(file.as_path())];
+        let never = |_: &[String]| panic!("nothing is in the way");
+        assert_eq!(
+            upload_files(&server.config, &files, "in/", &cancel, never),
+            Ok(Some(1))
+        );
+        assert_eq!(server.get("in/a b.txt").unwrap(), b"contents");
+        let listing = list_objects(&server.config, "in/", &cancel).unwrap();
+        assert_eq!(names(&listing), ["a b.txt"]);
+        let copy = VPath::from(folder.path().join("copy.txt"));
+        let copied = download_file(&server.config, "in/a b.txt", &copy, &cancel, never);
+        assert_eq!(copied, Ok(Some((copy.clone(), 8))));
+        assert_eq!(fs::read(copy.as_path()).unwrap(), b"contents");
+        delete_object(&server.config, "in/a b.txt", &cancel).unwrap();
+        assert!(server.keys().is_empty());
+    }
+
+    #[test]
+    fn downloads_ask_before_replacing_and_leave_no_partial_files() {
+        let server = Server::start("", 1_000);
+        server.put("report.pdf", "from the bucket");
+        let folder = tempfile::tempdir().unwrap();
+        let mine = folder.path().join("report.pdf");
+        let target = VPath::from(mine.as_path());
+        let cancel = CancelToken::new();
+        let download = |answer: Option<OnExisting>| {
+            fs::write(&mine, "my own work").unwrap();
+            download_file(&server.config, "report.pdf", &target, &cancel, |names| {
+                assert_eq!(names, ["report.pdf"]);
+                answer
+            })
+        };
+        assert_eq!(download(None), Ok(None));
+        assert_eq!(fs::read(&mine).unwrap(), b"my own work");
+        assert_eq!(folder_names(folder.path()), ["report.pdf"]);
+
+        for number in 2..4 {
+            let copy = folder.path().join(format!("report ({number}).pdf"));
+            assert_eq!(
+                download(Some(OnExisting::KeepBoth)),
+                Ok(Some((VPath::from(copy.as_path()), 15)))
+            );
+            assert_eq!(fs::read(&mine).unwrap(), b"my own work");
+            assert_eq!(fs::read(&copy).unwrap(), b"from the bucket");
+        }
+
+        assert_eq!(
+            download(Some(OnExisting::Replace)),
+            Ok(Some((target.clone(), 15)))
+        );
+        assert_eq!(fs::read(&mine).unwrap(), b"from the bucket");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let plain = folder.path().join("plain");
+            fs::write(&plain, "").unwrap();
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode();
+            assert_eq!(mode(&mine), mode(&plain));
+            fs::remove_file(plain).unwrap();
+        }
+
+        // A connection that breaks in the middle changes nothing.
+        server.state.lock().unwrap().cut_objects = true;
+        download(Some(OnExisting::Replace)).unwrap_err();
+        assert_eq!(fs::read(&mine).unwrap(), b"my own work");
+        assert_eq!(
+            folder_names(folder.path()),
+            ["report (2).pdf", "report (3).pdf", "report.pdf"]
+        );
+    }
+
+    #[test]
+    fn uploads_ask_before_replacing_and_never_replace_each_other() {
+        let server = Server::start("", 1_000);
+        let folder = tempfile::tempdir().unwrap();
+        let mut files = Vec::new();
+        for (path, contents) in [("a.txt", "one"), ("more/a.txt", "two"), ("b.txt", "b")] {
+            let path = folder.path().join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, contents).unwrap();
+            files.push(VPath::from(path.as_path()));
+        }
+        let cancel = CancelToken::new();
+        let upload = |answer: Option<OnExisting>| {
+            server.state.lock().unwrap().objects.clear();
+            server.put("in/a.txt", "remote");
+            server.put("in/b.txt.bak", "remote");
+            upload_files(&server.config, &files, "in/", &cancel, |names| {
+                assert_eq!(names, ["a.txt"]);
+                answer
+            })
+        };
+        assert_eq!(upload(None), Ok(None));
+        assert_eq!(server.keys(), ["in/a.txt", "in/b.txt.bak"]);
+
+        assert_eq!(upload(Some(OnExisting::KeepBoth)), Ok(Some(3)));
+        for (key, contents) in [
+            ("in/a.txt", "remote"),
+            ("in/a (2).txt", "one"),
+            ("in/a (3).txt", "two"),
+            ("in/b.txt", "b"),
+        ] {
+            assert_eq!(server.get(key).unwrap(), contents.as_bytes(), "{key}");
+        }
+
+        assert_eq!(upload(Some(OnExisting::Replace)), Ok(Some(3)));
+        assert_eq!(server.get("in/a.txt").unwrap(), b"one");
+        assert_eq!(server.get("in/a (2).txt").unwrap(), b"two");
+        assert_eq!(server.keys().len(), 4);
+
+        // The message tells how far a failed upload came.
+        server.state.lock().unwrap().refuse = vec!["PUT in/b.txt".to_owned()];
+        let error = upload(Some(OnExisting::Replace)).unwrap_err();
+        assert!(
+            error.starts_with("Uploaded 2 of 3 files, then “b.txt” failed."),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn uploads_send_files_in_parts_and_only_whole() {
+        let server = Server::start("", 1_000);
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("big.bin");
+        let big: Vec<u8> = (0..3 * 1024 * 1024 + 7).map(|i| (i % 251) as u8).collect();
+        fs::write(&path, &big).unwrap();
+        let cancel = CancelToken::new();
+        upload_object(&server.config, &path, "big.bin", &cancel).unwrap();
+        assert!(server.get("big.bin").unwrap() == big);
+        fs::write(&path, "").unwrap();
+        upload_object(&server.config, &path, "empty", &cancel).unwrap();
+        assert_eq!(server.get("empty").unwrap(), b"");
+
+        let body = |left, cancel| UploadBody {
+            file: fs::File::open(folder.path().join("part")).unwrap(),
+            left,
+            cancel,
+        };
+        fs::write(folder.path().join("part"), "12345").unwrap();
+        let mut sent = Vec::new();
+        body(3, &cancel).read_to_end(&mut sent).unwrap();
+        assert_eq!(sent, b"123", "a file that grew is cut to its signed size");
+        let error = body(9, &cancel).read_to_end(&mut sent).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        cancel.cancel();
+        body(5, &cancel).read_to_end(&mut sent).unwrap_err();
+    }
 
     #[test]
     fn hmac_sha256_matches_rfc_test_vector() {

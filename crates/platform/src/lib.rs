@@ -26,18 +26,18 @@ pub struct NativeTrashLocation {
 pub use portable::{
     NativeDirectory, allocate_range, available_space, canonicalize, capabilities, copy_file_range,
     create_dir, create_reflink, create_symlink, create_write, current_user, default_creation_mode,
-    hard_link, metadata, open_read, open_rewrite, open_write, prepare_trash, preserve_metadata,
-    process_rss_kib, read_directory, read_link, recommended_copy_concurrency, reflink,
-    refresh_metadata, remove, rename, rename_noreplace, set_len, set_mode, set_owner,
+    hard_link, is_pseudo_filesystem, metadata, open_read, open_rewrite, open_write, prepare_trash,
+    preserve_metadata, process_rss_kib, read_directory, read_link, recommended_copy_concurrency,
+    reflink, refresh_metadata, remove, rename, rename_noreplace, set_len, set_mode, set_owner,
     sparse_ranges, sync_file, sync_filesystem_of,
 };
 #[cfg(unix)]
 pub use unix::{
     NativeDirectory, allocate_range, available_space, canonicalize, capabilities, copy_file_range,
     create_dir, create_reflink, create_symlink, create_write, current_user, default_creation_mode,
-    hard_link, metadata, open_read, open_rewrite, open_write, prepare_trash, preserve_metadata,
-    process_rss_kib, read_directory, read_link, recommended_copy_concurrency, reflink,
-    refresh_metadata, remove, rename, rename_noreplace, set_len, set_mode, set_owner,
+    hard_link, is_pseudo_filesystem, metadata, open_read, open_rewrite, open_write, prepare_trash,
+    preserve_metadata, process_rss_kib, read_directory, read_link, recommended_copy_concurrency,
+    reflink, refresh_metadata, remove, rename, rename_noreplace, set_len, set_mode, set_owner,
     sparse_ranges, sync_file, sync_filesystem_of,
 };
 

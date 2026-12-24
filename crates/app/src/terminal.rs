@@ -1,9 +1,12 @@
+use std::collections::VecDeque;
 use std::fmt;
 use std::io::{Read, Write};
 use std::path::Path;
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -11,7 +14,70 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 pub enum TerminalEvent {
     Output(Vec<u8>),
     Directory(std::path::PathBuf),
+    /// Always the last one, after everything the program printed.
     Exited,
+}
+
+const READ_SIZE: usize = 16 * 1_024;
+/// Events that wait for the window. When they are not picked up, reading stops
+/// and the kernel holds the program back, as in any other terminal.
+const WAITING_EVENTS: usize = 16;
+const FRAME: Duration = Duration::from_millis(16);
+
+/// Passes events on, at most one per frame and never more than the window keeps
+/// up with. `show` gets a sender for the time it took to work through the event;
+/// the next one follows after that, or when the sender is dropped. Output that
+/// comes in meanwhile is joined into one piece.
+pub fn deliver(
+    events: &Receiver<TerminalEvent>,
+    mut show: impl FnMut(TerminalEvent, Sender<Duration>) -> bool,
+) {
+    let mut most = 64 * 1_024;
+    let mut waiting = VecDeque::new();
+    loop {
+        if waiting.is_empty() {
+            let Ok(event) = events.recv() else { return };
+            waiting.push_back(event);
+        }
+        collect(events, &mut waiting, most, Instant::now());
+        let Some(event) = waiting.pop_front() else {
+            return;
+        };
+        let exited = matches!(event, TerminalEvent::Exited);
+        let frame_end = Instant::now() + FRAME;
+        let (shown, done) = channel();
+        if !show(event, shown) || exited {
+            return;
+        }
+        collect(events, &mut waiting, most, frame_end);
+        // A window that is busy for longer gets one more piece per second.
+        match done.recv_timeout(Duration::from_secs(1)) {
+            Ok(took) if took < FRAME / 4 => most = (most * 2).min(1_024 * 1_024),
+            Ok(took) if took < FRAME / 2 => {}
+            Err(RecvTimeoutError::Disconnected) => {}
+            _ => most = (most / 2).max(READ_SIZE),
+        }
+        thread::sleep(frame_end.saturating_duration_since(Instant::now()));
+    }
+}
+
+/// Takes what arrives until then, but no more output than `most`.
+fn collect(
+    events: &Receiver<TerminalEvent>,
+    waiting: &mut VecDeque<TerminalEvent>,
+    most: usize,
+    until: Instant,
+) {
+    while !matches!(waiting.back(), Some(TerminalEvent::Output(bytes)) if bytes.len() >= most) {
+        let left = until.saturating_duration_since(Instant::now());
+        let Ok(event) = events.recv_timeout(left) else {
+            return;
+        };
+        match (waiting.back_mut(), event) {
+            (Some(TerminalEvent::Output(bytes)), TerminalEvent::Output(more)) => bytes.extend(more),
+            (_, event) => waiting.push_back(event),
+        }
+    }
 }
 
 enum TerminalCommand {
@@ -106,23 +172,30 @@ impl TerminalSession {
         resize(&*pty.master, 28, 120);
         let (commands, requests) = channel::<TerminalCommand>();
         let (shutdown, stopping) = channel();
-        let (events, output) = channel();
+        let (events, output) = sync_channel(WAITING_EVENTS);
         let output_reader = events.clone();
+        // Even while waiting for the program, odd while passing its output on.
+        const FINISHED: usize = usize::MAX;
+        let progress = Arc::new(AtomicUsize::new(0));
+        let reading = Arc::clone(&progress);
         let reader_worker = thread::Builder::new()
             .name("dualpane-terminal-reader".to_owned())
             .spawn(move || {
-                let mut buffer = vec![0_u8; 16 * 1_024];
+                let mut buffer = vec![0_u8; READ_SIZE];
                 while let Ok(count) = reader.read(&mut buffer) {
                     if count == 0 {
                         break;
                     }
+                    reading.fetch_add(1, Ordering::AcqRel);
                     if output_reader
                         .send(TerminalEvent::Output(buffer[..count].to_vec()))
                         .is_err()
                     {
                         break;
                     }
+                    reading.fetch_add(1, Ordering::AcqRel);
                 }
+                reading.store(FINISHED, Ordering::Release);
             })
             .map_err(|error| error.to_string())?;
         let writer_worker = thread::Builder::new()
@@ -158,10 +231,12 @@ impl TerminalSession {
             .name("dualpane-terminal-wait".to_owned())
             .spawn(move || {
                 let mut poll = 0;
+                let mut ended = false;
                 loop {
                     match child.0.as_mut().unwrap().try_wait() {
                         Ok(Some(_)) => {
                             child.0.take(); // Already reaped; never signal a reused PID.
+                            ended = true;
                             break;
                         }
                         Err(_) => break,
@@ -178,11 +253,27 @@ impl TerminalSession {
                     }
                     poll = (poll + 1) % 4;
                     match stopping.recv_timeout(Duration::from_millis(50)) {
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(RecvTimeoutError::Timeout) => {}
                         _ => break,
                     }
                 }
                 drop(child);
+                // What the program printed last is still on its way. Programs it
+                // left behind can keep the terminal open, so silence is enough.
+                let mut before = None;
+                loop {
+                    let now = progress.load(Ordering::Acquire);
+                    let quiet = now.is_multiple_of(2) && before == Some(now);
+                    if !ended || now == FINISHED || quiet {
+                        break;
+                    }
+                    before = Some(now);
+                    if stopping.recv_timeout(Duration::from_millis(50))
+                        != Err(RecvTimeoutError::Timeout)
+                    {
+                        break;
+                    }
+                }
                 let _ = events.send(TerminalEvent::Exited);
             })
             .map_err(|error| error.to_string())?;
@@ -233,7 +324,86 @@ fn resize(master: &dyn MasterPty, rows: u16, cols: u16) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Instant;
+
+    fn shell(script: &str) -> (TerminalSession, Receiver<TerminalEvent>) {
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-c", script]);
+        TerminalSession::spawn_command(command, None).unwrap()
+    }
+
+    /// Everything until the end, which has to come in time.
+    fn printed(events: &Receiver<TerminalEvent>) -> Vec<u8> {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let mut output = Vec::new();
+        loop {
+            match events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+                .unwrap()
+            {
+                TerminalEvent::Output(bytes) => output.extend(bytes),
+                TerminalEvent::Directory(_) => unreachable!(),
+                TerminalEvent::Exited => return output,
+            }
+        }
+    }
+
+    #[test]
+    fn a_program_waits_for_the_window_and_loses_nothing() {
+        const SIZE: usize = 3_000_000;
+        let folder = tempfile::tempdir().unwrap();
+        let written = folder.path().join("written");
+        let (_session, events) = shell(&format!(
+            "yes | tr -d '\\n' | head -c {SIZE}; touch '{}'; printf END",
+            written.display()
+        ));
+        thread::sleep(Duration::from_millis(400));
+        assert!(!written.exists(), "output piled up in memory");
+        let output = printed(&events);
+        assert_eq!(output.len(), SIZE + 3);
+        assert!(output.ends_with(b"yEND"));
+    }
+
+    #[test]
+    fn the_end_does_not_wait_for_programs_left_behind() {
+        let (_session, events) = shell("sleep 30 & printf finished");
+        let started = Instant::now();
+        assert_eq!(printed(&events), b"finished");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn output_is_joined_while_the_window_is_busy() {
+        let (events, output) = channel();
+        let (seen, shown) = channel();
+        let worker = thread::spawn(move || {
+            deliver(&output, |event, done| seen.send((event, done)).is_ok());
+        });
+        let output = |text: &str| TerminalEvent::Output(text.into());
+        let next = || shown.recv_timeout(Duration::from_secs(5)).unwrap();
+        events.send(output("a")).unwrap();
+        let (first, busy) = next();
+        assert!(matches!(first, TerminalEvent::Output(bytes) if bytes == b"a"));
+        for text in ["b", "c", "d"] {
+            events.send(output(text)).unwrap();
+        }
+        events
+            .send(TerminalEvent::Directory("/folder".into()))
+            .unwrap();
+        events.send(output("e")).unwrap();
+        events.send(TerminalEvent::Exited).unwrap();
+        thread::sleep(FRAME * 3);
+        assert!(shown.try_recv().is_err(), "the window was still busy");
+        drop(busy);
+        let order: Vec<_> = (0..4)
+            .map(|_| match next().0 {
+                TerminalEvent::Output(bytes) => String::from_utf8(bytes).unwrap(),
+                TerminalEvent::Directory(path) => path.display().to_string(),
+                TerminalEvent::Exited => "exited".to_owned(),
+            })
+            .collect();
+        assert_eq!(order, ["bcd", "/folder", "e", "exited"]);
+        worker.join().unwrap();
+    }
 
     #[test]
     fn terminal_output_preserves_control_sequences() {
@@ -287,22 +457,8 @@ mod tests {
 
     #[test]
     fn natural_exit_reports_completion_and_keeps_output() {
-        let mut command = CommandBuilder::new("/bin/sh");
-        command.args(["-c", "printf finished"]);
-        let (session, events) = TerminalSession::spawn_command(command, None).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        let mut output = Vec::new();
-        let mut exited = false;
-        while !exited || !String::from_utf8_lossy(&output).contains("finished") {
-            match events
-                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .unwrap()
-            {
-                TerminalEvent::Output(bytes) => output.extend(bytes),
-                TerminalEvent::Directory(_) => unreachable!(),
-                TerminalEvent::Exited => exited = true,
-            }
-        }
+        let (session, events) = shell("printf finished");
+        assert_eq!(printed(&events), b"finished");
         drop(session);
     }
 }
