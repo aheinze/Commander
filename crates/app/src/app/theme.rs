@@ -5,17 +5,26 @@ use super::*;
 mod compatibility;
 
 thread_local! {
+    static STYLESHEET: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
     static APPEARANCE_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
     static THEME_CSS: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
 }
 
 pub(crate) fn load_stylesheet(provider: &gtk::CssProvider) {
-    let css = include_str!("../../assets/style.css");
+    let css = text_size::scale_stylesheet(include_str!("../../assets/style.css"));
     if gtk::minor_version() < 16 {
-        provider.load_from_string(&compatibility::legacy_stylesheet(css));
+        provider.load_from_string(&compatibility::legacy_stylesheet(&css));
     } else {
-        provider.load_from_string(css);
+        provider.load_from_string(&css);
     }
+}
+
+pub(super) fn reload_stylesheet() {
+    STYLESHEET.with_borrow(|provider| {
+        if let Some(provider) = provider {
+            load_stylesheet(provider);
+        }
+    });
 }
 
 pub(super) fn install_styles(appearance: AppearanceMode) {
@@ -29,6 +38,7 @@ pub(super) fn install_styles(appearance: AppearanceMode) {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
     }
+    STYLESHEET.set(Some(provider));
 }
 
 pub(super) fn apply_appearance(appearance: AppearanceMode) {

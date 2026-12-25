@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::shortcuts::shortcut_message;
 use lopdf::{Document, Object, dictionary};
 use relm4::{Component, ComponentController};
 
@@ -72,6 +73,15 @@ fn gtk_pdf_scrolls_navigates_zooms_and_switches_documents() {
     });
     let inspector = Rc::clone(&app.widgets().preview.pdf_view.inner);
     assert_eq!(inspector.count.text(), "/ 120");
+    // These keys zoom the pages, and change the text size everywhere else.
+    let keymap = app.model().keymap.clone();
+    for key in [gdk::Key::plus, gdk::Key::minus, gdk::Key::_0] {
+        let message = |focus: &gtk::Widget| {
+            shortcut_message(&keymap, Some(focus), key, gdk::ModifierType::CONTROL_MASK)
+        };
+        assert!(message(inspector.scroll.upcast_ref()).is_none());
+        assert!(message(app.widgets().preview.root.upcast_ref()).is_some());
+    }
     assert!(inspector.fit.is_active());
     assert!(!inspector.previous.is_sensitive());
     assert!(inspector.document.borrow().as_ref().unwrap().slots.len() < 8);

@@ -402,6 +402,7 @@ pub(super) struct PaneWidgets {
     pub(super) rendered_breadcrumb_path: Option<VPath>,
     pub(super) rendered_tree_revision: u64,
     pub(super) rendered_list_columns: Option<crate::session::ListColumnSettings>,
+    rendered_text_scale: f64,
     pub(super) inline_folder_sizes_enabled: Rc<Cell<bool>>,
     pub(super) folder_sizes: Rc<RefCell<HashMap<VPath, u64>>>,
     pub(super) rendered_folder_sizes_revision: u64,
@@ -467,7 +468,7 @@ fn install_miller_resize_handle(
     handle.add_css_class("miller-resize-handle");
     handle.set_cursor_from_name(Some("col-resize"));
     handle.set_tooltip_text(Some(tr("Drag to resize column · Double-click to reset")));
-    let initial = Rc::new(Cell::new(280));
+    let initial = Rc::new(Cell::new(text_size::default_miller_width()));
     let drag = gtk::GestureDrag::new();
     let weak = container.downgrade();
     let start = Rc::clone(&initial);
@@ -501,7 +502,8 @@ fn install_miller_resize_handle(
     let path = path.clone();
     reset.connect_pressed(move |_, count, _, _| {
         if count == 2 {
-            let _ = input.send(AppMsg::MillerResize(pane, path.clone(), 280));
+            let width = text_size::default_miller_width();
+            let _ = input.send(AppMsg::MillerResize(pane, path.clone(), width));
         }
     });
     handle.add_controller(reset);
@@ -510,9 +512,9 @@ fn install_miller_resize_handle(
 
 pub(super) fn miller_column_width(initial: i32, offset: f64) -> i32 {
     if !offset.is_finite() {
-        return initial.clamp(220, 600);
+        return text_size::clamp_miller_width(initial);
     }
-    (f64::from(initial) + offset).clamp(220.0, 600.0) as i32
+    text_size::clamp_miller_width((f64::from(initial) + offset) as i32)
 }
 
 impl PaneWidgets {
@@ -1003,11 +1005,7 @@ impl PaneWidgets {
         footer.set_size_request(180, 31);
         footer.set_child(Some(&status_box));
         for width in [500, 365] {
-            let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-                adw::BreakpointConditionLengthType::MaxWidth,
-                f64::from(width),
-                adw::LengthUnit::Px,
-            ));
+            let compact = text_size::breakpoint(width);
             // The label itself stays under the filesystem probe's control.
             compact.add_setter(&space_slot, "visible", Some(&false.to_value()));
             if width == 365 {
@@ -1101,6 +1099,7 @@ impl PaneWidgets {
             rendered_breadcrumb_path: None,
             rendered_tree_revision: u64::MAX,
             rendered_list_columns: None,
+            rendered_text_scale: text_size::scale(),
             inline_folder_sizes_enabled,
             folder_sizes,
             rendered_folder_sizes_revision: u64::MAX,
@@ -1612,7 +1611,9 @@ impl PaneWidgets {
             self.rendered_tabs_revision = state.tabs_revision;
             self.render_tabs(state, archives, sender);
         }
-        if self.rendered_list_columns.as_ref() != Some(list_columns) {
+        let resized = self.rendered_text_scale != text_size::scale();
+        if resized || self.rendered_list_columns.as_ref() != Some(list_columns) {
+            self.rendered_text_scale = text_size::scale();
             let inline_changed = self
                 .rendered_list_columns
                 .as_ref()
@@ -1628,6 +1629,8 @@ impl PaneWidgets {
                         && width >= 40
                     {
                         column.set_fixed_width(width);
+                    } else if resized {
+                        column.set_fixed_width(default_column_width(kind));
                     }
                 }
             }
@@ -3341,22 +3344,8 @@ pub(super) fn append_column(
         column.set_sorter(Some(&gtk::CustomSorter::new(|_, _| gtk::Ordering::Equal)));
     }
     column.set_resizable(true);
-    if matches!(kind, ColumnKind::Name) {
-        // Keep enough of the name and suffix visible beside the mark. Custom
-        // widths from the column settings still take precedence.
-        column.set_fixed_width(174);
-        column.set_expand(true);
-    } else {
-        column.set_fixed_width(match kind {
-            ColumnKind::Size => 96,
-            ColumnKind::Modified => 128,
-            ColumnKind::Kind => 108,
-            ColumnKind::Permissions => 108,
-            ColumnKind::Owner => 108,
-            ColumnKind::SymlinkTarget => 160,
-            ColumnKind::Name => -1,
-        });
-    }
+    column.set_fixed_width(default_column_width(kind));
+    column.set_expand(matches!(kind, ColumnKind::Name));
     {
         let view_ref = view.clone();
         let syncing = Rc::clone(&syncing_columns);
@@ -3371,6 +3360,18 @@ pub(super) fn append_column(
     }
     column.set_visible(kind.is_visible(&crate::session::ListColumnSettings::default()));
     view.append_column(&column);
+}
+
+/// Custom widths from the column settings take precedence.
+fn default_column_width(kind: ColumnKind) -> i32 {
+    text_size::scaled(match kind {
+        // Keep enough of the name and suffix visible beside the mark.
+        ColumnKind::Name => 174,
+        ColumnKind::Size => 96,
+        ColumnKind::Modified => 128,
+        ColumnKind::Kind | ColumnKind::Permissions | ColumnKind::Owner => 108,
+        ColumnKind::SymlinkTarget => 160,
+    })
 }
 
 fn snapshot_column_layout(view: &gtk::ColumnView) -> (Vec<String>, BTreeMap<String, i32>) {

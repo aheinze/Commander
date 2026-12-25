@@ -47,7 +47,7 @@ fn add_action_column(table: &gtk::ColumnView, plan: Option<gtk::Bitset>) {
         display(&label, trash);
     });
     let column = gtk::ColumnViewColumn::new(Some(tr("Action")), Some(factory));
-    column.set_fixed_width(128);
+    column.set_fixed_width(text_size::scaled(128));
     table.insert_column(1, &column);
 }
 

@@ -107,7 +107,7 @@ pub(super) fn text_table(store: &gio::ListStore, titles: &[&'static str]) -> gtk
         if let Some(width) = width {
             // Longer titles in other languages widen their column.
             let title = table.create_pango_layout(Some(tr(title))).pixel_size().0;
-            column.set_fixed_width(width.max(title + 24));
+            column.set_fixed_width(text_size::scaled(width).max(title + 24));
         }
         table.append_column(&column);
     }

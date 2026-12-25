@@ -2,6 +2,8 @@ use super::*;
 use relm4::{Component, ComponentController};
 use std::os::unix::ffi::OsStrExt as _;
 
+mod text_size;
+
 #[test]
 fn startup_preferences_preserve_explicit_paths_and_view_mode() {
     let saved = PaneSession {

@@ -110,9 +110,27 @@ pub(super) fn replacement_terminal_index(remaining: usize, removed: usize) -> Op
     (remaining > 0).then(|| removed.min(remaining - 1))
 }
 
-pub(super) const TERMINAL_FONT_SIZE: f64 = 13.0;
-pub(super) const TERMINAL_CELL_WIDTH: f64 = 8.0;
-pub(super) const TERMINAL_CELL_HEIGHT: f64 = 18.0;
+/// The character grid at the current text size.
+#[derive(Clone, Copy)]
+pub(super) struct TerminalMetrics {
+    font_size: f64,
+    pub(super) cell_width: f64,
+    pub(super) cell_height: f64,
+    /// From the baseline of the text to the bottom of its cell.
+    descent: f64,
+}
+
+pub(super) fn terminal_metrics() -> TerminalMetrics {
+    let scale = text_size::scale();
+    TerminalMetrics {
+        font_size: 13.0 * scale,
+        // Whole pixels, so the backgrounds of neighbouring cells leave no gap.
+        cell_width: (8.0 * scale).round(),
+        cell_height: (18.0 * scale).round(),
+        descent: (4.0 * scale).round(),
+    }
+}
+
 pub(super) const TERMINAL_PADDING_X: f64 = 10.0;
 pub(super) const TERMINAL_PADDING_Y: f64 = 7.0;
 
@@ -126,9 +144,10 @@ fn terminal_text_layout(
     bold: bool,
     italic: bool,
 ) -> gtk::pango::Layout {
+    let TerminalMetrics { font_size, .. } = terminal_metrics();
     let layout = gtk::pango::Layout::new(context);
     let mut font = gtk::pango::FontDescription::from_string("monospace");
-    font.set_absolute_size(TERMINAL_FONT_SIZE * f64::from(gtk::pango::SCALE));
+    font.set_absolute_size(font_size * f64::from(gtk::pango::SCALE));
     font.set_weight(if bold {
         gtk::pango::Weight::Bold
     } else {
@@ -153,25 +172,31 @@ fn draw_terminal_text(
     y: f64,
     columns: u16,
 ) {
+    let TerminalMetrics {
+        cell_width,
+        cell_height,
+        descent,
+        ..
+    } = terminal_metrics();
     let (ink, logical) = layout.pixel_extents();
     let left = ink.x().min(0);
     let right = (ink.x() + ink.width()).max(logical.width());
     let top = ink.y().min(0);
     let bottom = (ink.y() + ink.height()).max(logical.height());
-    let cell_width = TERMINAL_CELL_WIDTH * f64::from(columns);
+    let width = cell_width * f64::from(columns);
     // Fallback fonts may have larger metrics than the terminal's monospace
     // font. Fit them inside their cells, preserving the glyph's proportions.
-    let scale = (cell_width / f64::from((right - left).max(1)))
-        .min(TERMINAL_CELL_HEIGHT / f64::from((bottom - top).max(1)))
+    let scale = (width / f64::from((right - left).max(1)))
+        .min(cell_height / f64::from((bottom - top).max(1)))
         .min(1.0);
     let baseline = f64::from(layout.baseline()) / f64::from(gtk::pango::SCALE);
     let min_y = -f64::from(top) * scale;
-    let max_y = (TERMINAL_CELL_HEIGHT - f64::from(bottom) * scale).max(min_y);
-    let offset_y = (TERMINAL_CELL_HEIGHT - 4.0 - baseline * scale).clamp(min_y, max_y);
+    let max_y = (cell_height - f64::from(bottom) * scale).max(min_y);
+    let offset_y = (cell_height - descent - baseline * scale).clamp(min_y, max_y);
     if context.save().is_err() {
         return;
     }
-    context.rectangle(x, y, cell_width, TERMINAL_CELL_HEIGHT);
+    context.rectangle(x, y, width, cell_height);
     context.clip();
     context.translate(x - f64::from(left) * scale, y + offset_y);
     context.scale(scale, scale);
@@ -181,24 +206,34 @@ fn draw_terminal_text(
 }
 
 pub(super) fn terminal_dimensions(width: i32, height: i32) -> (u16, u16) {
+    let TerminalMetrics {
+        cell_width,
+        cell_height,
+        ..
+    } = terminal_metrics();
     let usable_width = (f64::from(width) - TERMINAL_PADDING_X * 2.0).max(1.0);
     let usable_height = (f64::from(height) - TERMINAL_PADDING_Y * 2.0).max(1.0);
-    let cols = (usable_width / TERMINAL_CELL_WIDTH)
+    let cols = (usable_width / cell_width)
         .floor()
         .clamp(2.0, f64::from(u16::MAX)) as u16;
-    let rows = (usable_height / TERMINAL_CELL_HEIGHT)
+    let rows = (usable_height / cell_height)
         .floor()
         .clamp(2.0, f64::from(u16::MAX)) as u16;
     (rows, cols)
 }
 
 fn terminal_cursor_area(screen: &TerminalScreenState) -> gdk::Rectangle {
+    let TerminalMetrics {
+        cell_width,
+        cell_height,
+        ..
+    } = terminal_metrics();
     let (row, col) = screen.parser.screen().cursor_position();
     gdk::Rectangle::new(
-        (TERMINAL_PADDING_X + f64::from(col) * TERMINAL_CELL_WIDTH) as i32,
-        (TERMINAL_PADDING_Y + f64::from(row) * TERMINAL_CELL_HEIGHT) as i32,
-        TERMINAL_CELL_WIDTH.ceil() as i32,
-        TERMINAL_CELL_HEIGHT.ceil() as i32,
+        (TERMINAL_PADDING_X + f64::from(col) * cell_width) as i32,
+        (TERMINAL_PADDING_Y + f64::from(row) * cell_height) as i32,
+        cell_width.ceil() as i32,
+        cell_height.ceil() as i32,
     )
 }
 
@@ -209,6 +244,11 @@ fn draw_terminal_preedit(
     active: &ActiveTerminalScreen,
     text: &str,
 ) {
+    let TerminalMetrics {
+        cell_height,
+        descent,
+        ..
+    } = terminal_metrics();
     let active = active.borrow();
     let Some(screen) = active.as_ref().filter(|_| !text.is_empty()) else {
         return;
@@ -223,20 +263,25 @@ fn draw_terminal_preedit(
         .max(TERMINAL_PADDING_X);
     let y = f64::from(cursor.y());
     context.set_source_rgb(background.0, background.1, background.2);
-    context.rectangle(x, y, width, TERMINAL_CELL_HEIGHT);
+    context.rectangle(x, y, width, cell_height);
     let _ = context.fill();
     context.set_source_rgb(foreground.0, foreground.1, foreground.2);
     let baseline = f64::from(layout.baseline()) / f64::from(gtk::pango::SCALE);
-    context.move_to(x, y + TERMINAL_CELL_HEIGHT - 4.0 - baseline);
+    context.move_to(x, y + cell_height - descent - baseline);
     pangocairo::functions::show_layout(context, &layout);
-    context.rectangle(x, y + TERMINAL_CELL_HEIGHT - 2.0, width, 1.0);
+    context.rectangle(x, y + cell_height - 2.0, width, 1.0);
     let _ = context.fill();
 }
 
 pub(super) fn terminal_point_at(screen: &TerminalScreenState, x: f64, y: f64) -> TerminalPoint {
+    let TerminalMetrics {
+        cell_width,
+        cell_height,
+        ..
+    } = terminal_metrics();
     let (rows, cols) = screen.parser.screen().size();
-    let col = ((x - TERMINAL_PADDING_X).max(0.0) / TERMINAL_CELL_WIDTH).floor() as u16;
-    let row = ((y - TERMINAL_PADDING_Y).max(0.0) / TERMINAL_CELL_HEIGHT).floor() as u16;
+    let col = ((x - TERMINAL_PADDING_X).max(0.0) / cell_width).floor() as u16;
+    let row = ((y - TERMINAL_PADDING_Y).max(0.0) / cell_height).floor() as u16;
     TerminalPoint {
         row: row.min(rows.saturating_sub(1)),
         col: col.min(cols.saturating_sub(1)),
@@ -337,6 +382,12 @@ pub(super) fn draw_terminal(
     height: i32,
     active: &ActiveTerminalScreen,
 ) {
+    let TerminalMetrics {
+        cell_width,
+        cell_height,
+        descent,
+        ..
+    } = terminal_metrics();
     let background = terminal_rgba(area, TERMINAL_BACKGROUND);
     let foreground = terminal_rgba(area, TERMINAL_FOREGROUND);
     let accent = terminal_rgba(area, TERMINAL_ACCENT);
@@ -396,14 +447,14 @@ pub(super) fn draw_terminal(
             if selected || found || cursor_cell || cell.bgcolor() != vt100::Color::Default {
                 context.set_source_rgb(cell_background.0, cell_background.1, cell_background.2);
                 context.rectangle(
-                    TERMINAL_PADDING_X + f64::from(col) * TERMINAL_CELL_WIDTH,
-                    TERMINAL_PADDING_Y + f64::from(row) * TERMINAL_CELL_HEIGHT,
+                    TERMINAL_PADDING_X + f64::from(col) * cell_width,
+                    TERMINAL_PADDING_Y + f64::from(row) * cell_height,
                     if cell.is_wide() {
-                        TERMINAL_CELL_WIDTH * 2.0
+                        cell_width * 2.0
                     } else {
-                        TERMINAL_CELL_WIDTH
+                        cell_width
                     },
-                    TERMINAL_CELL_HEIGHT,
+                    cell_height,
                 );
                 let _ = context.fill();
             }
@@ -428,15 +479,13 @@ pub(super) fn draw_terminal(
                     )
                 });
             context.set_source_rgb(cell_foreground.0, cell_foreground.1, cell_foreground.2);
-            let x = TERMINAL_PADDING_X + f64::from(col) * TERMINAL_CELL_WIDTH;
-            let y =
-                TERMINAL_PADDING_Y + f64::from(row) * TERMINAL_CELL_HEIGHT + TERMINAL_CELL_HEIGHT
-                    - 4.0;
+            let x = TERMINAL_PADDING_X + f64::from(col) * cell_width;
+            let y = TERMINAL_PADDING_Y + f64::from(row + 1) * cell_height - descent;
             draw_terminal_text(
                 context,
                 layout,
                 x,
-                TERMINAL_PADDING_Y + f64::from(row) * TERMINAL_CELL_HEIGHT,
+                TERMINAL_PADDING_Y + f64::from(row) * cell_height,
                 columns,
             );
             if cell.underline() {
@@ -444,9 +493,9 @@ pub(super) fn draw_terminal(
                 context.move_to(x, y + 2.0);
                 context.line_to(
                     x + if cell.is_wide() {
-                        TERMINAL_CELL_WIDTH * 2.0
+                        cell_width * 2.0
                     } else {
-                        TERMINAL_CELL_WIDTH
+                        cell_width
                     },
                     y + 2.0,
                 );
@@ -460,10 +509,10 @@ pub(super) fn draw_terminal(
         context.set_source_rgb(accent.0, accent.1, accent.2);
         context.set_line_width(1.0);
         context.rectangle(
-            TERMINAL_PADDING_X + f64::from(col) * TERMINAL_CELL_WIDTH + 0.5,
-            TERMINAL_PADDING_Y + f64::from(row) * TERMINAL_CELL_HEIGHT + 0.5,
-            TERMINAL_CELL_WIDTH - 1.0,
-            TERMINAL_CELL_HEIGHT - 1.0,
+            TERMINAL_PADDING_X + f64::from(col) * cell_width + 0.5,
+            TERMINAL_PADDING_Y + f64::from(row) * cell_height + 0.5,
+            cell_width - 1.0,
+            cell_height - 1.0,
         );
         let _ = context.stroke();
     }
@@ -691,6 +740,7 @@ pub(super) struct TerminalWidgets {
     pub(super) rendered_terminal: Cell<Option<u64>>,
     pub(super) rendered_revision: Cell<u64>,
     pub(super) rendered_visible: Cell<bool>,
+    rendered_text_scale: Cell<f64>,
     pub(super) remembered_height: Rc<Cell<i32>>,
     pub(super) panel_open: Rc<Cell<bool>>,
 }
@@ -1144,6 +1194,7 @@ impl TerminalWidgets {
             rendered_terminal: Cell::new(None),
             rendered_revision: Cell::new(u64::MAX),
             rendered_visible: Cell::new(false),
+            rendered_text_scale: Cell::new(text_size::scale()),
             remembered_height,
             panel_open,
         }
@@ -1215,7 +1266,10 @@ impl TerminalWidgets {
         let screen = active.map(|tab| Rc::clone(&tab.screen));
         let screen_revision = screen.as_ref().map_or(0, |screen| screen.borrow().revision);
         *self.active_screen.borrow_mut() = screen;
+        let resized = model.terminal_visible
+            && self.rendered_text_scale.replace(text_size::scale()) != text_size::scale();
         if terminal_changed
+            || resized
             || self.rendered_screen_revision.replace(screen_revision) != screen_revision
         {
             self.find.refresh_later();
@@ -1231,6 +1285,8 @@ impl TerminalWidgets {
         }
         if terminal_changed && model.terminal_visible {
             self.surface.grab_focus();
+        }
+        if (terminal_changed || resized) && model.terminal_visible {
             let (rows, cols) = terminal_dimensions(self.surface.width(), self.surface.height());
             if let Some(id) = active_id {
                 let _ = sender

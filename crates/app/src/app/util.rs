@@ -50,8 +50,7 @@ pub(super) fn estimated_grid_columns(width: i32) -> u32 {
     const GRID_HORIZONTAL_PADDING: i32 = 36;
     // The card's label can be 18 monospace characters wide, so its allocated
     // footprint is wider than the CSS minimum even for short filenames.
-    const CARD_EXTENT: i32 = 152;
-    u32::try_from((width - GRID_HORIZONTAL_PADDING).max(0) / CARD_EXTENT)
+    u32::try_from((width - GRID_HORIZONTAL_PADDING).max(0) / text_size::card_extent())
         .unwrap_or_default()
         .clamp(1, 12)
 }

@@ -112,6 +112,20 @@ pub(super) fn wait(mut check: impl FnMut() -> bool) {
         thread::sleep(Duration::from_millis(5));
     }
 }
+/// Waits until the settings file has this line. Saves wait for the disk, which can take
+/// long while it still writes something large, such as a fresh copy of the tests.
+pub(super) fn wait_until_saved(line: &str) {
+    let file = crate::session::state_directory()
+        .unwrap()
+        .join("session.toml");
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let saved = || std::fs::read_to_string(&file).is_ok_and(|text| text.contains(line));
+    while !saved() {
+        assert!(Instant::now() < deadline, "{line} was not saved");
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
 pub(super) fn button(widget: &impl IsA<gtk::Widget>, label: &str) -> Option<gtk::Button> {
     let widget = widget.as_ref();
     if let Some(button) = widget.downcast_ref::<gtk::Button>()

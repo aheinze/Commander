@@ -134,7 +134,9 @@ impl PaneState {
                 .or_else(|| self.restore_cursor.clone());
             let width = folders
                 .get(&self.active().path.to_storage_string())
-                .map_or(280, |folder| folder.column_width);
+                .map_or_else(text_size::default_miller_width, |folder| {
+                    folder.column_width
+                });
             folders.insert(
                 self.active().path.to_storage_string(),
                 self.view_snapshot(width, self.scroll_y, name),
@@ -243,11 +245,11 @@ impl PaneState {
                 .map(|path| {
                     let saved = self.folder_views.get(&path.to_storage_string());
                     MillerColumnState {
-                        width: saved.map_or(280, |s| {
+                        width: saved.map_or_else(text_size::default_miller_width, |s| {
                             if s.column_width == 0 {
-                                280
+                                text_size::default_miller_width()
                             } else {
-                                s.column_width.clamp(220, 600)
+                                text_size::clamp_miller_width(s.column_width)
                             }
                         }),
                         scroll_y: saved.map_or(0, |s| s.scroll_y),

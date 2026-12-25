@@ -29,6 +29,7 @@ impl SimpleComponent for AppModel {
         crate::icons::install(&gtk::prelude::WidgetExt::display(&window));
         let shutdown = shutdown::State::new(&window, sender.input_sender());
         let saved = init.session.unwrap_or_default();
+        text_size::apply(saved.text_size);
         install_styles(saved.appearance);
         apply_color_theme(saved.color_theme, saved.appearance);
         window.set_default_size(saved.window_width.max(720), saved.window_height.max(480));
@@ -159,6 +160,7 @@ impl SimpleComponent for AppModel {
                 .collect(),
             appearance: saved.appearance,
             color_theme: saved.color_theme,
+            text_size: text_size::supported(saved.text_size),
             language: saved.language.clone(),
             parallel_transfers: saved.parallel_transfers,
             workflow: saved.workflow.clone(),
@@ -1498,7 +1500,7 @@ impl SimpleComponent for AppModel {
                     .iter_mut()
                     .find(|column| column.path == path)
                 {
-                    column.width = width.clamp(220, 600);
+                    column.width = text_size::clamp_miller_width(width);
                     self.pane_mut(pane).miller_revision =
                         self.pane(pane).miller_revision.wrapping_add(1);
                 }

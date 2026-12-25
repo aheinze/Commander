@@ -299,6 +299,9 @@ pub struct SessionState {
     pub appearance: AppearanceMode,
     #[serde(default)]
     pub color_theme: ColorTheme,
+    /// Percent of the designed size.
+    #[serde(default = "default_text_size")]
+    pub text_size: u16,
     #[serde(default = "default_parallel_transfers")]
     pub parallel_transfers: bool,
     #[serde(default)]
@@ -344,6 +347,7 @@ impl Default for SessionState {
             language: None,
             appearance: AppearanceMode::default(),
             color_theme: ColorTheme::default(),
+            text_size: default_text_size(),
             parallel_transfers: default_parallel_transfers(),
             custom_tools: Vec::new(),
             tags: BTreeMap::new(),
@@ -351,6 +355,10 @@ impl Default for SessionState {
             compact_rows: false,
         }
     }
+}
+
+const fn default_text_size() -> u16 {
+    100
 }
 
 const fn default_split_position() -> i32 {
@@ -792,6 +800,7 @@ mod tests {
             language: Some("de".to_owned()),
             appearance: AppearanceMode::System,
             color_theme: ColorTheme::Forest,
+            text_size: 125,
             parallel_transfers: false,
             custom_tools: vec![CustomToolSession {
                 name: "Inspect".to_owned(),
@@ -915,6 +924,7 @@ mod tests {
         .expect("legacy Carelo theme");
 
         assert_eq!(decoded.color_theme, ColorTheme::Automatic);
+        assert_eq!(decoded.text_size, 100);
         let encoded = toml_edit::ser::to_string_pretty(&decoded).expect("encode");
         assert!(encoded.contains("color_theme = \"automatic\""));
     }

@@ -51,6 +51,11 @@ fn by_class(root: &impl IsA<gtk::Widget>, class: &str) -> gtk::Button {
     find(root.upcast_ref(), class).unwrap()
 }
 
+fn settle() {
+    let until = Instant::now() + Duration::from_millis(150);
+    ux_tests::wait(|| Instant::now() >= until);
+}
+
 fn files_focused(app: &App) -> bool {
     gtk::prelude::GtkWindowExt::focus(app.widget())
         .is_some_and(|focus| focus.is_ancestor(&app.widgets().panes[0].column_view))
@@ -131,6 +136,7 @@ fn gtk_focused_controls_and_dialogs_keep_their_keys() {
         (gdk::Key::a, CONTROL),
         (gdk::Key::v, CONTROL),
         (gdk::Key::z, CONTROL),
+        (gdk::Key::plus, CONTROL),
         (gdk::Key::F5, PLAIN),
     ]);
     assert!(text.grab_focus());
@@ -149,6 +155,120 @@ fn gtk_focused_controls_and_dialogs_keep_their_keys() {
         }
     }
     assert!(file.exists());
+}
+
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_text_size_keys_work_in_files_fields_and_the_terminal() {
+    const ALT: gdk::ModifierType = gdk::ModifierType::ALT_MASK;
+    let start = tempfile::tempdir().unwrap();
+    std::fs::write(start.path().join("note.txt"), "text").unwrap();
+    let app = ux_tests::launch(start.path());
+    let size = || app.model().text_size;
+    let press_until = |key, modifiers, expected: u16| {
+        let focus = gtk::prelude::GtkWindowExt::focus(app.widget());
+        assert!(window_takes(&app, key, modifiers), "{key:?}");
+        ux_tests::wait(|| size() == expected);
+        settle();
+        let after = gtk::prelude::GtkWindowExt::focus(app.widget());
+        assert_eq!(focus, after, "{key:?} moved the focus");
+    };
+    // On many keyboards plus needs Shift.
+    let round = || {
+        press_until(gdk::Key::plus, CONTROL, 110);
+        press_until(gdk::Key::plus, CONTROL | SHIFT, 125);
+        press_until(gdk::Key::KP_Add, CONTROL, 150);
+        press_until(gdk::Key::minus, CONTROL, 125);
+        press_until(gdk::Key::KP_Subtract, CONTROL, 110);
+        press_until(gdk::Key::_0, CONTROL, 100);
+        press_until(gdk::Key::minus, CONTROL, 90);
+        press_until(gdk::Key::KP_0, CONTROL, 100);
+    };
+    app.widgets().panes[0].focus_files(app.model().pane(PaneId::Left));
+    ux_tests::wait(|| files_focused(&app));
+    round();
+    assert!(by_class(app.widget(), "tab-select").grab_focus());
+    round();
+    app.widgets().panes[0].focus_location();
+    settle();
+    let focus = gtk::prelude::GtkWindowExt::focus(app.widget()).unwrap();
+    assert!(focus.is::<gtk::Editable>());
+    round();
+
+    app.emit(AppMsg::NewTerminal);
+    ux_tests::wait(|| {
+        let model = app.model();
+        model.terminal_tabs.len() == 1 && model.terminal_tabs.iter().all(|tab| !tab.starting)
+    });
+    assert!(app.widgets().terminal.surface.grab_focus());
+    let columns = || {
+        let model = app.model();
+        let screen = model.terminal_tabs[0].screen.borrow();
+        screen.parser.screen().size().1
+    };
+    settle();
+    let designed = columns();
+    press_until(gdk::Key::plus, CONTROL, 110);
+    ux_tests::wait(|| columns() < designed);
+    press_until(gdk::Key::_0, CONTROL, 100);
+    ux_tests::wait(|| columns() == designed);
+    round();
+    assert!(!window_takes(&app, gdk::Key::plus, PLAIN));
+    assert!(!window_takes(&app, gdk::Key::c, CONTROL));
+
+    // The ends of the range, and the size a new window starts with.
+    for expected in [90, 80, 80] {
+        press_until(gdk::Key::minus, CONTROL, expected);
+    }
+    ux_tests::wait_until_saved("text_size = 80");
+    press_until(gdk::Key::_0, CONTROL, 100);
+
+    // Modern selects by pattern with Ctrl+Plus, so the text size takes Alt as well there.
+    app.emit(AppMsg::ExecuteCommand(CommandId::ModernKeymap));
+    ux_tests::wait(|| app.model().keymap.profile() == KeymapProfile::Modern);
+    let keymap = app.model().keymap.clone();
+    assert_eq!(
+        keymap.binding_label(CommandId::IncreaseTextSize),
+        "Ctrl+Alt++ / Ctrl+Alt+Num +"
+    );
+    let pattern = keymap.command_for(gdk::Key::plus, CONTROL);
+    assert_eq!(pattern, Some(CommandId::SelectGlob));
+    press_until(gdk::Key::plus, CONTROL | ALT, 110);
+    press_until(gdk::Key::minus, CONTROL | ALT, 100);
+    press_until(gdk::Key::KP_Add, CONTROL | ALT, 110);
+    press_until(gdk::Key::_0, CONTROL, 100);
+
+    // A letter chosen for it is still typed into text fields and the terminal.
+    keymap.assign(CommandId::IncreaseTextSize, Some("z"));
+    assert!(!window_takes(&app, gdk::Key::z, PLAIN));
+    app.widgets().panes[0].focus_location();
+    settle();
+    assert!(!window_takes(&app, gdk::Key::z, PLAIN));
+    assert_eq!(size(), 100);
+
+    app.emit(AppMsg::ExecuteCommand(CommandId::ClassicKeymap));
+    ux_tests::wait(|| app.model().keymap.profile() == KeymapProfile::Classic);
+    app.emit(AppMsg::ExecuteCommand(CommandId::ShortcutReference));
+    ux_tests::wait(|| app.widget().visible_dialog().is_some());
+    let focus = || gtk::prelude::GtkWindowExt::focus(app.widget());
+    ux_tests::wait(|| focus().is_some_and(|focus| focus.is::<gtk::Text>()));
+    focus()
+        .and_downcast::<gtk::Text>()
+        .unwrap()
+        .set_text("text size");
+    let shortcuts = app.widget().visible_dialog().unwrap();
+    let all = COMMANDS.iter().filter(|command| command.available).count();
+    ux_tests::wait(|| !ux_tests::has_text(&shortcuts, &all.to_string()));
+    settle();
+    if let Some(directory) = std::env::var_os("COMMANDER_TEST_ARTIFACTS") {
+        ux_tests::window_texture(app.widget())
+            .save_to_png(std::path::Path::new(&directory).join("snapshots/text-size-keys.png"))
+            .unwrap();
+    }
+    app.widget().visible_dialog().unwrap().force_close();
+    app.emit(AppMsg::CloseAllTerminals);
+    settle();
+    app.widget().close();
 }
 
 #[test]

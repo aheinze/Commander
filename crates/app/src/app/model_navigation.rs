@@ -677,7 +677,9 @@ impl AppModel {
             let saved_width = state
                 .folder_views
                 .get(&path.to_storage_string())
-                .map_or(280, |saved| saved.column_width.clamp(220, 600));
+                .map_or_else(text_size::default_miller_width, |saved| {
+                    text_size::clamp_miller_width(saved.column_width)
+                });
             state.miller_columns.clear();
             state.miller_columns.push(MillerColumnState {
                 base_listing: state.active().base_listing.clone(),
@@ -799,7 +801,9 @@ impl AppModel {
                     self.pane(pane)
                         .folder_views
                         .get(&path.to_storage_string())
-                        .map_or(280, |saved| saved.column_width.clamp(220, 600))
+                        .map_or_else(text_size::default_miller_width, |saved| {
+                            text_size::clamp_miller_width(saved.column_width)
+                        })
                 },
                 |next| next.width,
             );

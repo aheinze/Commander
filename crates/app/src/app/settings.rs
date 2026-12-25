@@ -11,6 +11,7 @@ mod updates;
 pub(crate) struct SettingsDraft {
     pub appearance: AppearanceMode,
     pub color_theme: ColorTheme,
+    pub text_size: u16,
     pub language: Option<String>,
     pub parallel_transfers: bool,
     pub workflow: WorkflowPreferences,
@@ -24,6 +25,7 @@ impl SettingsDraft {
         Self {
             appearance: model.appearance,
             color_theme: model.color_theme,
+            text_size: model.text_size,
             language: model.language.clone(),
             parallel_transfers: model.parallel_transfers,
             workflow: model.workflow.clone(),
@@ -276,6 +278,34 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
             &tr!("Automatic is following the {name} palette.", name),
         );
     }
+    section(&appearance, tr("Text"));
+    let text_card = card(&appearance);
+    let sizes = text_size::TEXT_SIZES.map(|size| match size {
+        100 => tr("100% (default)").to_owned(),
+        size => format!("{size}%"),
+    });
+    let size = gtk::DropDown::from_strings(&sizes.each_ref().map(String::as_str));
+    size.add_css_class("settings-dropdown");
+    size.set_selected(
+        text_size::TEXT_SIZES
+            .iter()
+            .position(|size| *size == initial.text_size)
+            .map_or(gtk::INVALID_LIST_POSITION, |index| index as u32),
+    );
+    row(
+        &text_card,
+        tr("Text size"),
+        tr("Applies to the whole window, including the terminal."),
+        &size,
+    );
+    size.connect_selected_notify({
+        let draft = draft.clone();
+        move |picker| {
+            if let Some(size) = text_size::TEXT_SIZES.get(picker.selected() as usize) {
+                draft.borrow_mut().text_size = *size;
+            }
+        }
+    });
     section(&appearance, tr("Language"));
     let language_card = card(&appearance);
     let languages: Vec<_> = i18n::languages().collect();

@@ -86,6 +86,7 @@ mod sidebar;
 mod sort_header_tests;
 mod terminal_close;
 mod terminal_view;
+mod text_size;
 mod theme;
 mod topbar;
 mod util;
@@ -1629,6 +1630,7 @@ pub struct AppModel {
     remote_serial: u64,
     appearance: AppearanceMode,
     color_theme: ColorTheme,
+    text_size: u16,
     language: Option<String>,
     parallel_transfers: bool,
     workflow: WorkflowPreferences,

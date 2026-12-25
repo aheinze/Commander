@@ -100,11 +100,12 @@ impl vt100::Callbacks for Replies {
             }
             (None, None, 't', 14) => format!(
                 "\x1b[4;{};{}t",
-                f64::from(rows) * TERMINAL_CELL_HEIGHT,
-                f64::from(cols) * TERMINAL_CELL_WIDTH
+                f64::from(rows) * terminal_metrics().cell_height,
+                f64::from(cols) * terminal_metrics().cell_width
             ),
             (None, None, 't', 16) => {
-                format!("\x1b[6;{TERMINAL_CELL_HEIGHT};{TERMINAL_CELL_WIDTH}t")
+                let metrics = terminal_metrics();
+                format!("\x1b[6;{};{}t", metrics.cell_height, metrics.cell_width)
             }
             (None, None, 't', 18) => format!("\x1b[8;{rows};{cols}t"),
             _ => return,

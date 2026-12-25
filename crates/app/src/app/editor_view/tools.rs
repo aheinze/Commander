@@ -5,7 +5,7 @@ use super::*;
 pub(super) fn line_numbers(view: &gtk::TextView) {
     let gutter = gtk::DrawingArea::new();
     gutter.add_css_class("quick-edit-lines");
-    gutter.set_content_width(54);
+    gutter.set_content_width(text_size::scaled(54));
     gutter.set_can_target(false);
     let weak = view.downgrade();
     gutter.set_draw_func(move |area, cr, width, height| {

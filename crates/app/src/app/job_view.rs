@@ -871,11 +871,7 @@ impl JobActivityWidgets {
         text_bin.set_size_request(50, 20);
         text_bin.set_hexpand(true);
         text_bin.set_child(Some(&text));
-        let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
-            adw::BreakpointConditionLengthType::MaxWidth,
-            310.0,
-            adw::LengthUnit::Px,
-        ));
+        let compact = text_size::breakpoint(310);
         compact.add_setter(&metrics_slot, "visible", Some(&false.to_value()));
         text_bin.add_breakpoint(compact);
         root.append(&text_bin);

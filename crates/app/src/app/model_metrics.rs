@@ -282,6 +282,7 @@ impl AppModel {
                 .collect(),
             appearance: self.appearance,
             color_theme: self.color_theme,
+            text_size: self.text_size,
             language: self.language.clone(),
             parallel_transfers: self.parallel_transfers,
             custom_tools: self.custom_tools.clone(),

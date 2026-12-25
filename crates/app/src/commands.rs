@@ -150,6 +150,9 @@ pub enum CommandId {
     CompareDirectories,
     FindDuplicates,
     CompareFiles,
+    IncreaseTextSize,
+    DecreaseTextSize,
+    ResetTextSize,
 }
 
 impl CommandId {
@@ -278,6 +281,9 @@ impl CommandId {
             Self::ToggleSortDirection => "toggle-sort-direction",
             Self::FindDuplicates => "find-duplicates",
             Self::CompareFiles => "compare-files",
+            Self::IncreaseTextSize => "increase-text-size",
+            Self::DecreaseTextSize => "decrease-text-size",
+            Self::ResetTextSize => "reset-text-size",
             Self::CompareDirectories => "compare-directories",
         }
     }
@@ -605,6 +611,18 @@ pub const COMMANDS: &[CommandDefinition] = &[
         mark("Compare directories"),
         true,
     ),
+    // Last, so that keys someone gave to another command before stay with it.
+    command(
+        CommandId::IncreaseTextSize,
+        mark("Increase text size"),
+        true,
+    ),
+    command(
+        CommandId::DecreaseTextSize,
+        mark("Decrease text size"),
+        true,
+    ),
+    command(CommandId::ResetTextSize, mark("Reset text size"), true),
 ];
 
 const fn command(id: CommandId, label: &'static str, available: bool) -> CommandDefinition {
@@ -803,11 +821,18 @@ fn normalized_stroke(key: gdk::Key, modifiers: gdk::ModifierType) -> KeyStroke {
 /// the language of the desktop, which may be English while Commander is not.
 #[must_use]
 pub fn shortcut_label(key: gdk::Key, modifiers: gdk::ModifierType) -> String {
-    gtk::accelerator_get_label(key, modifiers)
-        .split('+')
-        .map(key_name)
-        .collect::<Vec<_>>()
-        .join("+")
+    let label = gtk::accelerator_get_label(key, modifiers);
+    let label = label.split('+').map(key_name).collect::<Vec<_>>().join("+");
+    if !(gdk::Key::KP_Space..=gdk::Key::KP_Equal).contains(&key) {
+        return label;
+    }
+    // GTK puts "KP" and a space, which can be a thin one, before a key of the number pad.
+    label
+        .split_once(char::is_whitespace)
+        .map_or(label.clone(), |(before, key)| {
+            let modifiers = before.rfind('+').map_or("", |end| &before[..=end]);
+            format!("{modifiers}{} {key}", tr_c("Key on the keyboard", "Num"))
+        })
 }
 
 fn key_name(name: &str) -> &str {

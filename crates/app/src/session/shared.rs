@@ -372,6 +372,7 @@ pub(super) fn merge_session(
         language: part!(language),
         appearance: part!(appearance),
         color_theme: part!(color_theme),
+        text_size: part!(text_size),
         parallel_transfers: part!(parallel_transfers),
         custom_tools: named!(custom_tools, newer_entry),
         tags: map!(tags),

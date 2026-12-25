@@ -904,6 +904,13 @@ impl AppModel {
                 self.persist_session();
                 None
             }
+            CommandId::IncreaseTextSize
+            | CommandId::DecreaseTextSize
+            | CommandId::ResetTextSize => {
+                self.set_text_size(text_size::after(command, self.text_size));
+                self.persist_session();
+                None
+            }
             CommandId::DetailsView => Some(AppMsg::SetViewMode(PaneViewMode::List)),
             CommandId::CompactView => Some(AppMsg::SetViewMode(PaneViewMode::Columns)),
             CommandId::IconsView => Some(AppMsg::SetViewMode(PaneViewMode::Grid)),

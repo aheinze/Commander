@@ -770,7 +770,9 @@ impl TopBarWidgets {
             .window_controls
             .measure(gtk::Orientation::Horizontal, -1)
             .0;
-        let layout = BarLayout::for_width(width, controls);
+        // Larger labels need more room, as if the bar were narrower.
+        let room = |width: i32| (f64::from(width) / text_size::scale()) as i32;
+        let layout = BarLayout::for_width(room(width), room(controls));
         if self.layout.get() == Some(layout) {
             return;
         }

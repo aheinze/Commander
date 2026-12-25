@@ -77,6 +77,22 @@ state, bookmarks, workspaces, and operation recovery are separate. Disabling tab
 restoration starts in Home on the next launch; explicit `--left` and `--right`
 paths take precedence.
 
+### Text size
+
+Settings → Appearance → Text size draws all text between 80% and 200% of its normal
+size, including menus, dialogs, text previews, and the terminal. It takes effect when
+you choose Apply. List columns, grid cards, and dialogs grow or shrink with the text,
+and column widths you have set keep their proportions. Icons, thumbnails, and PDF pages
+keep their size, and so do the sidebar and the inspector, which you can drag wider. A
+running program in the terminal is told about its new number of rows and columns.
+
+`Ctrl++` and `Ctrl+-` go to the next larger or smaller size at once, and `Ctrl+0`
+returns to 100%. The keys on the number pad work too. In the Modern profile, where
+`Ctrl++` and `Ctrl+-` select and deselect by pattern, use `Ctrl+Alt++` and `Ctrl+Alt+-`.
+They also work in the terminal and in text fields, but not while a dialog is open. In a
+PDF preview they zoom the pages instead. Look for **text size** on the Keyboard page to
+choose other keys.
+
 ### Language
 
 Commander speaks English and German. It follows the language of the desktop, with

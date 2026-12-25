@@ -890,7 +890,7 @@ fn shortcut_category(id: CommandId) -> &'static str {
         || slug.contains("preview")
         || slug.contains("quick-look")
         || slug.contains("column")
-        || slug.contains("zoom")
+        || slug.contains("text-size")
         || slug.contains("terminal")
     {
         mark("View & Layout")
@@ -1085,11 +1085,11 @@ pub(super) fn utility_dialog(
 ) -> (adw::Dialog, adw::ToolbarView) {
     let dialog = adw::Dialog::builder()
         .title(title)
-        .content_width(width)
+        .content_width(text_size::scaled(width))
         .presentation_mode(adw::DialogPresentationMode::Floating)
         .build();
     if height > 0 {
-        dialog.set_content_height(height);
+        dialog.set_content_height(text_size::scaled(height));
     } else {
         dialog.set_follows_content_size(true);
     }

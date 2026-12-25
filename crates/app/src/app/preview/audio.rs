@@ -1,5 +1,6 @@
 //! Animated Cairo audio visualizer overlay for Quick Look and Inspector audio previews.
 
+use crate::app::text_size;
 use dualpane_core::tr;
 use std::cell::{Cell, RefCell};
 use std::f64::consts::{PI, TAU};
@@ -268,7 +269,7 @@ fn draw_audio_stage(cr: &cairo::Context, w: f64, h: f64, st: &VisualizerState, c
             )
         };
         cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
-        cr.set_font_size(12.0);
+        cr.set_font_size(12.0 * text_size::scale());
         if let Ok(ext) = cr.text_extents(&status_text) {
             cr.set_source_rgba(0.76, 0.80, 0.88, 0.52);
             cr.move_to(

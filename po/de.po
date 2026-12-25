@@ -6623,6 +6623,22 @@ msgid "Automatic is following the {name} palette."
 msgstr "„Automatisch“ folgt der Farbpalette {name}."
 
 #: crates/app/src/app/settings.rs
+msgid "Text"
+msgstr "Text"
+
+#: crates/app/src/app/settings.rs
+msgid "100% (default)"
+msgstr "100% (Standard)"
+
+#: crates/app/src/app/settings.rs
+msgid "Text size"
+msgstr "Textgröße"
+
+#: crates/app/src/app/settings.rs
+msgid "Applies to the whole window, including the terminal."
+msgstr "Gilt für das ganze Fenster, auch für das Terminal."
+
+#: crates/app/src/app/settings.rs
 msgid "Language"
 msgstr "Sprache"
 
@@ -8406,6 +8422,23 @@ msgstr "Dateien nach Inhalt vergleichen"
 #: crates/app/src/commands.rs
 msgid "Compare directories"
 msgstr "Ordner vergleichen"
+
+#: crates/app/src/commands.rs
+msgid "Increase text size"
+msgstr "Text vergrößern"
+
+#: crates/app/src/commands.rs
+msgid "Decrease text size"
+msgstr "Text verkleinern"
+
+#: crates/app/src/commands.rs
+msgid "Reset text size"
+msgstr "Textgröße zurücksetzen"
+
+#: crates/app/src/commands.rs
+msgctxt "Key on the keyboard"
+msgid "Num"
+msgstr "Num"
 
 #: crates/app/src/commands.rs
 msgctxt "Key on the keyboard"

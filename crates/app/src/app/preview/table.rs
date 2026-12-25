@@ -232,7 +232,7 @@ fn append_column(table: &gtk::ColumnView, title: &str, index: Option<usize>) {
         label.update_property(&[gtk::accessible::Property::Label(&coordinate)]);
     });
     let column = gtk::ColumnViewColumn::new(Some(title), Some(factory));
-    column.set_fixed_width(if index.is_some() { 156 } else { 48 });
+    column.set_fixed_width(text_size::scaled(if index.is_some() { 156 } else { 48 }));
     column.set_resizable(index.is_some());
     table.append_column(&column);
 }

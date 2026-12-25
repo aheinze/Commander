@@ -167,9 +167,10 @@ fn files_have_focus(focused: Option<&gtk::Widget>) -> bool {
 
 /// What a key does in the window, unless the focused widget keeps it for itself.
 ///
-/// Dialogs, menus and the terminal own every key. Selectable text owns all but the
-/// ways out of it. Buttons, rows and other controls outside the files own the keys
-/// without modifiers, and never let a key delete the files selected elsewhere.
+/// Dialogs, menus and the terminal own every key, except that the terminal lets go of
+/// those for the text size. Selectable text owns all but those and the ways out of it.
+/// Buttons, rows and other controls outside the files own the keys without modifiers,
+/// and never let a key delete the files selected elsewhere.
 pub(super) fn shortcut_message(
     keymap: &Keymap,
     focused: Option<&gtk::Widget>,
@@ -184,6 +185,9 @@ pub(super) fn shortcut_message(
     let control = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
     let alt = modifiers.contains(gdk::ModifierType::ALT_MASK);
     let command = keymap.command_for(key, modifiers);
+    let function_key = (gdk::Key::F1..=gdk::Key::F12).contains(&key);
+    let text_size = command
+        .filter(|command| text_size::is_command(*command) && (control || alt || function_key));
     // GTK before 4.18 sends the keys of a dialog through the window behind it.
     if focus_is(in_overlay) {
         return None;
@@ -194,6 +198,10 @@ pub(super) fn shortcut_message(
     {
         // Let the focused sidebar entry open its own context menu.
         return None;
+    }
+    // Text and the terminal have no use for these keys. A PDF zooms its pages with them.
+    if text_size.is_some() && !within(&["pdf-preview"]) {
+        return text_size.map(AppMsg::ExecuteCommand);
     }
     if (within(&["markdown-content", "table-preview", "pdf-preview"])
         || focus_is(|focus| focus.is::<gtk::TextView>() || focus.is::<gtk::Label>()))
@@ -227,7 +235,6 @@ pub(super) fn shortcut_message(
         return command.map(AppMsg::ExecuteCommand);
     }
     if !files_have_focus(focused) {
-        let function_key = (gdk::Key::F1..=gdk::Key::F12).contains(&key);
         return command
             .filter(|command| match command {
                 CommandId::ClearLayered | CommandId::CommandPalette | CommandId::FocusFiles => true,

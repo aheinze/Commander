@@ -44,7 +44,7 @@ impl AlertSheet {
             .build();
         dialog.add_css_class("alert-sheet");
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        root.set_size_request(400, -1);
+        root.set_size_request(text_size::scaled(400), -1);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
         content.add_css_class("alert-sheet-content");
         let heading_row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -112,10 +112,10 @@ impl AlertSheet {
         actions.set_halign(gtk::Align::End);
         root.append(&actions);
         let clamp = adw::Clamp::builder()
-            .maximum_size(MAX_WIDTH)
+            .maximum_size(text_size::scaled(MAX_WIDTH))
             // A lower threshold makes the clamp ask for more width than it
             // gives its child, which left wide empty margins around the sheet.
-            .tightening_threshold(MAX_WIDTH)
+            .tightening_threshold(text_size::scaled(MAX_WIDTH))
             .child(&root)
             .build();
         dialog.set_child(Some(&clamp));
@@ -269,7 +269,10 @@ impl AlertSheet {
             > 3;
         let mut default_button = self.build_actions(too_many);
         // Long labels or a wide font would push the sheet past its width.
-        if !too_many && self.actions.measure(gtk::Orientation::Horizontal, -1).1 > MAX_WIDTH {
+        if !too_many
+            && self.actions.measure(gtk::Orientation::Horizontal, -1).1
+                > text_size::scaled(MAX_WIDTH)
+        {
             default_button = self.build_actions(true);
         }
         let sheet = self.clone();

@@ -893,6 +893,17 @@ fn sidebar_context_menu(parent: &impl IsA<gtk::Widget>, name: &str) -> (gtk::Pop
     menus::new(parent, name)
 }
 
+/// The keys of a shortcut such as `Ctrl+A`. The last one can be a plus itself.
+fn key_names(shortcut: &str) -> Vec<&str> {
+    let end = shortcut.strip_suffix('+').unwrap_or(shortcut);
+    let last = end.rfind('+').map_or(0, |separator| separator + 1);
+    let modifiers = shortcut[..last].split('+');
+    modifiers
+        .chain([&shortcut[last..]])
+        .filter(|key| !key.is_empty())
+        .collect()
+}
+
 /// Renders an accelerator label such as `Ctrl+Shift+P / F1` as individual key caps.
 pub(super) fn binding_keycaps(binding: &str) -> gtk::Box {
     let keys = gtk::Box::new(gtk::Orientation::Horizontal, 3);
@@ -904,19 +915,30 @@ pub(super) fn binding_keycaps(binding: &str) -> gtk::Box {
             separator.add_css_class("command-row-key-sep");
             keys.append(&separator);
         }
-        let mut parts = alternative
-            .split('+')
-            .filter(|part| !part.is_empty())
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        if alternative.ends_with('+') {
-            parts.push("+".to_owned());
-        }
-        for part in parts {
-            let cap = gtk::Label::new(Some(&part));
+        for part in key_names(alternative) {
+            let cap = gtk::Label::new(Some(part));
             cap.add_css_class("command-key");
             keys.append(&cap);
         }
     }
     keys
+}
+
+#[cfg(test)]
+mod tests {
+    use super::key_names;
+
+    #[test]
+    fn shortcuts_split_into_the_keys_to_press() {
+        for (shortcut, keys) in [
+            ("F1", &["F1"][..]),
+            ("+", &["+"]),
+            ("Ctrl+Shift+P", &["Ctrl", "Shift", "P"]),
+            ("Ctrl++", &["Ctrl", "+"]),
+            ("Ctrl+Num +", &["Ctrl", "Num +"]),
+            ("Ctrl+Page Up", &["Ctrl", "Page Up"]),
+        ] {
+            assert_eq!(key_names(shortcut), keys, "{shortcut}");
+        }
+    }
 }

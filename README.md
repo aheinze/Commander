@@ -74,9 +74,10 @@ for the details of cancellation, retained originals, and recovery.
 
 ### Make the workspace yours
 
-Choose light or dark appearance, color themes, and the panels you want in view.
-Restore your tabs on startup, organize Favorites, and control recent-location
-history. Add custom context-menu tools for the commands you use repeatedly.
+Choose light or dark appearance, color themes, text size, and the panels you want
+in view. Restore your tabs on startup, organize Favorites, and control
+recent-location history. Add custom context-menu tools for the commands you use
+repeatedly.
 Use Commander in English or German; it follows the language of your desktop.
 Settings also includes an About page with version information, release notes,
 update checks, one-click installation of signed releases, and copyable details for
@@ -150,6 +151,7 @@ them, or press **F1** for the searchable shortcut reference.
 | Copy / move to the other pane | F5 / F6 |
 | Create a folder | F7 |
 | Undo | Ctrl+Z |
+| Larger / smaller / normal text | Ctrl++ / Ctrl+- / Ctrl+0 |
 | Compare folders | Ctrl+Shift+D |
 
 ## Go further

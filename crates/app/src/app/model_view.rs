@@ -222,6 +222,7 @@ impl AppModel {
         self.trim_recent();
         apply_appearance(self.appearance);
         apply_color_theme(self.color_theme, self.appearance);
+        self.set_text_size(settings.text_size);
         if sort_changed {
             for pane in [PaneId::Left, PaneId::Right] {
                 self.pane_mut(pane).sort.directories_first = self.workflow.directories_first;
