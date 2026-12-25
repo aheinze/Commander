@@ -729,6 +729,7 @@ impl SimpleComponent for AppModel {
                 });
             });
         }
+        window.connect_realize(connect_text_input);
         {
             let latest = Rc::new(Cell::new((model.window_width, model.window_height)));
             let last_sent = Rc::new(Cell::new((0, 0)));
@@ -2362,4 +2363,17 @@ fn palette_hint(keys: &[&str], text: &str) -> gtk::Box {
     }
     hint.append(&gtk::Label::new(Some(text)));
     hint
+}
+
+/// Opens GTK's text-input connection before any text field needs it.
+///
+/// GTK opens it when a field is first focused. GTK 4.14, which Ubuntu 24.04
+/// has, crashes if that field is gone before the Wayland compositor answers,
+/// as in a menu whose first item is chosen at once. Leaving focus here opens
+/// the connection without registering a field.
+fn connect_text_input(window: &adw::ApplicationWindow) {
+    let input_method = gtk::IMMulticontext::new();
+    input_method.set_client_widget(Some(window));
+    input_method.focus_out();
+    input_method.set_client_widget(None::<&gtk::Widget>);
 }
