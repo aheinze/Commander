@@ -611,6 +611,174 @@ fn gtk_tab_folder_menu_targets_inactive_tabs_and_preserves_selection() {
     app.widget().close();
 }
 
+#[test]
+#[ignore = "requires an isolated GTK session; run in the native suite"]
+fn gtk_open_in_terminal_inspector_duplicates_and_trash_use_the_clicked_folder() {
+    assert_eq!(std::env::var("COMMANDER_ISOLATED_TEST").as_deref(), Ok("1"));
+    adw::init().unwrap();
+    relm4::main_adw_application()
+        .register(gio::Cancellable::NONE)
+        .unwrap();
+    let fixture = tempfile::tempdir().unwrap();
+    let current = fixture.path().join("current");
+    let row = current.join("row folder");
+    let tab = fixture.path().join("tab folder");
+    let other = fixture.path().join("other pane");
+    let trash = crate::features::trash::ensure_trash_files_dir().unwrap();
+    // Restoring renames, so the original place shares the Trash's file system.
+    let restored = trash.as_path().with_file_name("restored folder");
+    let trashed = trash.as_path().join("trashed folder");
+    for folder in [&row, &tab, &other, &trashed] {
+        std::fs::create_dir_all(folder).unwrap();
+    }
+    std::fs::write(
+        trash
+            .as_path()
+            .with_file_name("info")
+            .join("trashed folder.trashinfo"),
+        format!(
+            "[Trash Info]\nPath={}\nDeletionDate=2026-01-01T00:00:00\n",
+            restored.display().to_string().replace(' ', "%20")
+        ),
+    )
+    .unwrap();
+    let (session_worker, startup) = SessionWorker::start().unwrap();
+    let app = AppModel::builder()
+        .launch(AppInit {
+            options: AppOptions::default(),
+            session_worker,
+            session: Some(SessionState {
+                left: PaneSession {
+                    tabs: [&current, &tab, &trashed]
+                        .map(|folder| folder.display().to_string())
+                        .to_vec(),
+                    ..PaneSession::default()
+                },
+                right: PaneSession {
+                    tabs: vec![other.display().to_string()],
+                    ..PaneSession::default()
+                },
+                sidebar_visible: false,
+                preview_visible: false,
+                window_width: 1100,
+                window_height: 800,
+                ..SessionState::default()
+            }),
+            keymap_overrides: startup.keymap_overrides,
+            history: startup.history,
+            history_warning: startup.history_warning,
+            started: Instant::now(),
+        })
+        .detach();
+    app.widget().present();
+    wait_until(|| !app.model().panes.iter().any(|pane| pane.loading));
+
+    // Each choice opens another terminal, whether the panel is hidden or already
+    // shows a terminal in a different folder.
+    let mut expected: Vec<String> = Vec::new();
+    let mut choose = |popover: gtk::Popover, folder: &std::path::Path| {
+        visible_button(&popover, "Open in terminal")
+            .unwrap()
+            .emit_clicked();
+        expected.push(folder.display().to_string());
+        wait_until(|| {
+            let model = app.model();
+            model.terminal_tabs.len() == expected.len()
+                && model.terminal_tabs.iter().all(|tab| !tab.starting)
+        });
+        // Typing goes to the new terminal once the menu is gone.
+        wait_until(|| popover.parent().is_none() && app.widgets().terminal.surface.is_mapped());
+        wait_until(|| app.widgets().terminal.surface.is_focus());
+        let model = app.model();
+        let opened: Vec<_> = model.terminal_tabs.iter().map(|tab| &tab.cwd).collect();
+        assert_eq!(opened, expected.iter().collect::<Vec<_>>());
+        assert_eq!(
+            model.active_terminal,
+            model.terminal_tabs.last().map(|tab| tab.id)
+        );
+        assert!(model.terminal_visible);
+        assert!(model.terminal_tabs.iter().all(|tab| !tab.exited));
+        assert_eq!(model.pane(PaneId::Left).active_tab, 0);
+        assert!(model.folder_action_target.is_none());
+    };
+    choose(open_tab(&app, PaneId::Left, 1, false), &tab);
+    choose(open_tab(&app, PaneId::Left, 0, true), &current);
+    choose(open_tab(&app, PaneId::Right, 0, false), &other);
+    let folder = (VPath::from(row.as_path()), EntryKind::Directory);
+    choose(open(&app, Some(&folder)), &row);
+    // The row stays under the cursor, but empty space means the current folder.
+    choose(open(&app, None), &current);
+    app.emit(AppMsg::ToggleTerminal);
+    wait_until(|| !app.model().terminal_visible);
+    choose(open_tab(&app, PaneId::Left, 1, false), &tab);
+    snapshot(
+        &app,
+        &open_tab(&app, PaneId::Left, 1, false),
+        "tab-terminal",
+    );
+    app.emit(AppMsg::CloseAllTerminals);
+
+    let popover = open_tab(&app, PaneId::Left, 1, false);
+    find::<gtk::SearchEntry>(popover.upcast_ref())
+        .unwrap()
+        .set_text("inspector");
+    visible_button(&popover, "Inspector")
+        .unwrap()
+        .emit_clicked();
+    wait_until(|| {
+        app.model().preview_visible
+            && app.model().preview_state.path.as_ref() == Some(&VPath::from(tab.as_path()))
+    });
+
+    // The duplicate search starts in the clicked tab, otherwise in the active folder.
+    for (from_tab, folder) in [(true, &tab), (false, &current)] {
+        if from_tab {
+            let popover = open_tab(&app, PaneId::Left, 1, false);
+            find::<gtk::SearchEntry>(popover.upcast_ref())
+                .unwrap()
+                .set_text("duplicate");
+            visible_button(&popover, "Find duplicate files…")
+                .unwrap()
+                .emit_clicked();
+        } else {
+            app.emit(AppMsg::ExecuteCommand(CommandId::FindDuplicates));
+        }
+        wait_until(|| app.widget().visible_dialog().is_some());
+        let dialog = app.widget().visible_dialog().unwrap();
+        assert_eq!(
+            find::<gtk::Entry>(dialog.upcast_ref()).unwrap().text(),
+            folder.display().to_string()
+        );
+        dialog.close();
+        wait_until(|| app.widget().visible_dialog().is_none());
+    }
+
+    let popover = open_tab(&app, PaneId::Left, 2, false);
+    visible_button(&popover, "Empty Trash…")
+        .unwrap()
+        .emit_clicked();
+    wait_until(|| app.widget().visible_dialog().is_some());
+    let dialog = app.widget().visible_dialog().unwrap();
+    let mut labels = Vec::new();
+    visible_labels(dialog.upcast_ref(), &mut labels);
+    assert!(
+        labels.iter().any(|text| text == "Empty Trash?"),
+        "{labels:?}"
+    );
+    dialog.close();
+    wait_until(|| app.widget().visible_dialog().is_none());
+    assert!(trashed.is_dir());
+
+    // Only the clicked folder is restored, never the pane's own selection.
+    let popover = open_tab(&app, PaneId::Left, 2, false);
+    visible_button(&popover, "Restore from Trash")
+        .unwrap()
+        .emit_clicked();
+    wait_until(|| restored.is_dir() && !trashed.exists());
+    assert!(row.is_dir());
+    app.widget().destroy();
+}
+
 fn visible_labels(widget: &gtk::Widget, labels: &mut Vec<String>) {
     if !widget.is_visible() {
         return;

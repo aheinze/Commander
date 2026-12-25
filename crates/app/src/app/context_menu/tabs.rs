@@ -137,6 +137,10 @@ impl AppModel {
             AppMsg::PasteInto(pane, destination) => {
                 self.paste_file_clipboard_into(pane, destination, sender)
             }
+            AppMsg::TogglePreview => self.on_toggle_preview(sender),
+            AppMsg::RestoreFromTrash(pane) => self.on_restore_from_trash(pane, sender),
+            AppMsg::ConfirmEmptyTrash => dialogs::show_empty_trash_dialog(sender),
+            // Anything else might act on the pane's selection instead of this folder.
             _ => tracing::warn!("Ignoring unsupported tab folder action"),
         }
         // A later keyboard/file-view action must use its own selection again.

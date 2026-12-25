@@ -7056,6 +7056,7 @@ msgid "Scroll terminal tabs right"
 msgstr ""
 
 #: crates/app/src/app/terminal_tabs.rs
+#: crates/app/src/commands.rs
 msgid "New terminal in the active folder"
 msgstr ""
 
@@ -8269,6 +8270,10 @@ msgstr ""
 
 #: crates/app/src/commands.rs
 msgid "Toggle terminal"
+msgstr ""
+
+#: crates/app/src/commands.rs
+msgid "Open folder in new terminal"
 msgstr ""
 
 #: crates/app/src/commands.rs

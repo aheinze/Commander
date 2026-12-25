@@ -7059,6 +7059,7 @@ msgid "Scroll terminal tabs right"
 msgstr "Terminal-Tabs nach rechts scrollen"
 
 #: crates/app/src/app/terminal_tabs.rs
+#: crates/app/src/commands.rs
 msgid "New terminal in the active folder"
 msgstr "Neues Terminal im aktiven Ordner"
 
@@ -8281,6 +8282,10 @@ msgstr "Passwortgeschützte PDF-Vorschau entsperren …"
 #: crates/app/src/commands.rs
 msgid "Toggle terminal"
 msgstr "Terminal ein-/ausblenden"
+
+#: crates/app/src/commands.rs
+msgid "Open folder in new terminal"
+msgstr "Ordner in neuem Terminal öffnen"
 
 #: crates/app/src/commands.rs
 msgid "Pause or resume first background task"

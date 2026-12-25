@@ -364,6 +364,9 @@ search every available action, including those under More actions. Arrow keys mo
 between actions, Enter runs the focused action or first search result, and Escape
 closes the menu without clearing the file selection. Menus adapt to the clicked
 item or selection; **Paste into folder** uses the clicked folder as its destination.
+**Open in terminal** on a folder, a file tab, or empty space opens a new terminal tab
+there and keeps the terminals that are already open. The command palette offers the
+same as **Open folder in new terminal** and **New terminal in the active folder**.
 **Open with…** works on a single file or folder; folders list applications that open
 folders, such as file managers, regardless of the folder's name. **Show all
 applications** adds, by name, every other installed application that accepts files
@@ -1086,9 +1089,9 @@ results refresh after the tags have moved.
 
 ### Duplicate finder
 
-**Find duplicate files** scans the active folder recursively. Matching sizes are
-compared using SHA-256 contents; names do not need to match. Hidden items are
-optional. Symbolic links are not followed, and multiple hard links to the same
+**Find duplicate files** scans the active folder recursively, or a file tab's folder
+when chosen from that tab's menu. Matching sizes are compared using SHA-256
+contents; names do not need to match. Hidden items are optional. Symbolic links are not followed, and multiple hard links to the same
 file are counted once. Results show groups, full paths, and redundant bytes.
 Double-click a file or choose **Preview** to inspect it without leaving the
 list. **Show folder** reveals a single selected file in its pane.

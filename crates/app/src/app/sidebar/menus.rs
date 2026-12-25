@@ -284,10 +284,7 @@ impl AppModel {
         }
         match action {
             LocationAction::Open => self.navigate(self.active_pane, path, sender),
-            LocationAction::Terminal => {
-                self.terminal_visible = true;
-                self.start_terminal_at(path, sender);
-            }
+            LocationAction::Terminal => self.show_new_terminal(path, sender),
             LocationAction::Bookmark => {
                 if !self.bookmarks.contains(&path) {
                     self.bookmarks.push(path);

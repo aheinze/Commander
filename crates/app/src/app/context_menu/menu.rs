@@ -66,7 +66,7 @@ pub(super) fn sections(
                     action(
                         tr("Open in terminal"),
                         "commander-terminal-symbolic",
-                        CommandId::ToggleTerminal,
+                        CommandId::NewTerminal,
                     ),
                     action(
                         tr("Refresh folder"),
@@ -231,7 +231,7 @@ pub(super) fn sections(
         contextual.push(action(
             tr("Open in terminal"),
             "commander-terminal-symbolic",
-            CommandId::ToggleTerminal,
+            CommandId::OpenInTerminal,
         ));
     }
     groups.push((false, contextual));

@@ -1172,6 +1172,16 @@ impl AppModel {
             CommandId::ConvertImage => self.on_convert_image(sender),
             CommandId::PdfTools => self.on_pdf_tools(sender),
             CommandId::ToggleTerminal => Some(AppMsg::ToggleTerminal),
+            CommandId::NewTerminal => Some(AppMsg::NewTerminal),
+            CommandId::OpenInTerminal => {
+                let pane = self.active_pane;
+                let folder = match self.focused_item(pane) {
+                    Some((path, EntryKind::Directory)) => path,
+                    _ => self.pane(pane).current_directory().clone(),
+                };
+                self.show_new_terminal(folder, sender);
+                None
+            }
             CommandId::TogglePauseFirstOperation => Some(AppMsg::TogglePauseFirstOperation),
             CommandId::CancelFirstOperation => Some(AppMsg::CancelFirstOperation),
             CommandId::InspectorInfo | CommandId::InspectorWork | CommandId::InspectorLog => {
@@ -1224,10 +1234,14 @@ impl AppModel {
                 None
             }
             CommandId::FindDuplicates => {
+                let folder = self.folder_action_target.as_ref().map_or_else(
+                    || self.pane(self.active_pane).current_directory(),
+                    |target| &target.path,
+                );
                 power_tools::duplicates(
                     self.active_pane,
                     Arc::clone(&self.vfs),
-                    self.pane(self.active_pane).current_directory().clone(),
+                    folder.clone(),
                     sender.input_sender().clone(),
                 );
                 None

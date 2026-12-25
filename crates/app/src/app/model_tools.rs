@@ -349,12 +349,18 @@ impl AppModel {
         }
     }
 
+    /// Opens a terminal tab in `cwd` and brings the terminal panel into view.
+    pub(super) fn show_new_terminal(&mut self, cwd: VPath, sender: &ComponentSender<Self>) {
+        self.terminal_visible = true;
+        self.start_terminal_at(cwd, sender);
+    }
+
     pub(super) fn start_terminal(&mut self, sender: &ComponentSender<Self>) {
         let cwd = self.pane(self.active_pane).current_directory().clone();
         self.start_terminal_at(cwd, sender);
     }
 
-    pub(super) fn start_terminal_at(&mut self, cwd: VPath, sender: &ComponentSender<Self>) {
+    fn start_terminal_at(&mut self, cwd: VPath, sender: &ComponentSender<Self>) {
         let id = self.next_terminal_id;
         self.next_terminal_id = self.next_terminal_id.wrapping_add(1).max(1);
         let ssh_target = crate::features::ssh_config::parse_gvfs_sftp_target(&cwd);
