@@ -2386,6 +2386,7 @@ impl PaneWidgets {
                 },
                 self.keymap.clone(),
                 Rc::clone(&self.custom_tool_store),
+                Rc::clone(&self.tag_store),
                 sender.input_sender().clone(),
                 {
                     let pane_state = self.pane_drag.clone();

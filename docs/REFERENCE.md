@@ -458,6 +458,10 @@ focused column. Sort and hidden-file preferences are restored when
 returning to a folder. The chosen List, Grid, or Columns mode stays with the pane
 across directory and tab navigation and is saved for the next launch.
 
+When Commander renames a folder, tabs in both panes that show it or anything inside
+it move to the new path with their cursor, selection, and Back and Forward history.
+Tags inside the folder move too. Batch rename, undo, and redo do the same.
+
 ## Live folder updates
 
 List, Grid, and every open Miller column update when files are created, edited,

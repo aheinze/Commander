@@ -25,12 +25,14 @@ impl TabFolderTarget {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(in crate::app) fn install_tab_context_menu(
     pill: &gtk::Box,
     parent: &gtk::Box,
     target: TabFolderTarget,
     keymap: Keymap,
     tools: Rc<RefCell<Vec<CustomToolSession>>>,
+    tags: Rc<RefCell<BTreeMap<String, String>>>,
     input: relm4::Sender<AppMsg>,
     actions: impl Fn() -> action_policy::Context + 'static,
 ) {
@@ -55,6 +57,7 @@ pub(in crate::app) fn install_tab_context_menu(
             }
         }
         let folder = (target.path.clone(), EntryKind::Directory);
+        let tag = tags.borrow().get(&target.path.to_storage_string()).cloned();
         let menu = menu::build_menu(
             parent.upcast_ref(),
             menu::Context {
@@ -63,7 +66,7 @@ pub(in crate::app) fn install_tab_context_menu(
             },
             Some(&folder),
             1,
-            None,
+            tag.as_deref(),
             &keymap,
             &tools.borrow(),
             &target.sender(input.clone()),

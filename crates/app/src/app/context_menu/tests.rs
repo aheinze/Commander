@@ -417,6 +417,15 @@ fn gtk_tab_folder_menu_targets_inactive_tabs_and_preserves_selection() {
             .tags
             .contains_key(&document.display().to_string())
     );
+    // The menu marks the color that the tab shows, like the menu of a file does.
+    for (tab, marked) in [(1, true), (0, false)] {
+        let popover = open_tab(&app, PaneId::Left, tab, false);
+        let swatch = visible_button(&popover, "Set blue tag").unwrap();
+        assert_eq!(swatch.has_css_class("tag-swatch-active"), marked);
+        if marked {
+            snapshot(&app, &popover, "tab-folder-tagged");
+        }
+    }
     assert!(app.model().folder_action_target.is_none());
 
     let provider =

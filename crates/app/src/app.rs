@@ -69,6 +69,7 @@ mod preview;
 mod problem;
 mod recovery;
 mod remote;
+mod renamed_paths;
 mod s3_view;
 mod search_actions;
 mod search_view;

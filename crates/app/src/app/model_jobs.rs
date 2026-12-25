@@ -858,25 +858,6 @@ impl AppModel {
         }
     }
 
-    pub(super) fn move_rename_tags(&mut self, moves: &[RenameRecord], direction: HistoryDirection) {
-        // Remove all source keys before writing any destination. Another
-        // source can be the target of an earlier rename in a chain or cycle.
-        let tags: Vec<_> = moves
-            .iter()
-            .filter_map(|record| {
-                let (source, destination) = record.paths(direction);
-                self.tags
-                    .remove(&source.to_storage_string())
-                    .map(|color| (destination.to_storage_string(), color))
-            })
-            .collect();
-        if !tags.is_empty() {
-            self.tags.extend(tags);
-            self.tags_revision = self.tags_revision.wrapping_add(1);
-            self.persist_session();
-        }
-    }
-
     pub(super) fn on_batch_rename_finished(
         &mut self,
         result: Result<Vec<RenameRecord>, String>,
@@ -891,7 +872,7 @@ impl AppModel {
                         "Renamed {count} item",
                         "Renamed {count} items"
                     );
-                    self.move_rename_tags(&moves, HistoryDirection::Redo);
+                    self.follow_renames(&moves, HistoryDirection::Redo);
                     self.record_history(HistoryEntry::BatchRename { moves });
                     self.offer_undo(&renamed, sender);
                 }
@@ -1306,9 +1287,11 @@ impl AppModel {
         match result {
             Ok(reversal) => {
                 match &entry {
-                    HistoryEntry::BatchRename { moves } => self.move_rename_tags(moves, direction),
+                    HistoryEntry::BatchRename { moves } => {
+                        self.follow_renames(moves, direction);
+                    }
                     HistoryEntry::Rename(record) => {
-                        self.move_rename_tags(std::slice::from_ref(record), direction)
+                        self.follow_renames(std::slice::from_ref(record), direction);
                     }
                     _ => {}
                 }

@@ -1021,13 +1021,19 @@ impl AppModel {
         match result {
             Ok(record) => {
                 self.pane_mut(pane).follow_rename(&record.from, &record.to);
-                self.move_rename_tags(std::slice::from_ref(&record), HistoryDirection::Redo);
+                let mut panes =
+                    self.follow_renames(std::slice::from_ref(&record), HistoryDirection::Redo);
                 let renamed = record.to.file_name().map(display_name);
                 self.record_history(HistoryEntry::Rename(Box::new(record)));
                 if let Some(name) = renamed {
                     self.offer_undo(&tr!("Renamed to “{name}”", name), sender);
                 }
-                self.start_listing(pane, sender);
+                if !panes.contains(&pane) {
+                    panes.push(pane);
+                }
+                for pane in panes {
+                    self.start_listing(pane, sender);
+                }
             }
             Err(error) => self.pane_mut(pane).error = Some(error),
         }
