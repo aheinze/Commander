@@ -1,7 +1,8 @@
-//! Update controls live with the About dialog; closing it cancels its worker.
+//! Update controls live with the About dialog. Closing it cancels its worker,
+//! except for an installation that has begun, whose result the window shows.
 
 use super::*;
-use crate::updates::{self as updater, Available, Cache, Outcome};
+use crate::updates::{self as updater, Available, Cache, Outcome, Step};
 use std::path::PathBuf;
 
 #[cfg(test)]
@@ -12,6 +13,12 @@ enum Event {
     Checked(Cache, Box<updater::Result<Outcome>>),
     Progress(u64),
     Downloaded(updater::Result<PathBuf>),
+    Installing,
+    Installed {
+        result: updater::Result<semver::Version>,
+        /// Whether it got past the download, which closing the dialog cancels.
+        began: bool,
+    },
     SaveFailed,
 }
 
@@ -25,10 +32,12 @@ pub(super) struct Panel {
     formats: gtk::DropDown,
     notes: gtk::Label,
     release: gtk::LinkButton,
+    install: gtk::Button,
     download: gtk::Button,
     skip: gtk::Button,
     stop: gtk::Button,
     reveal: gtk::Button,
+    restart: gtk::Button,
     progress: gtk::ProgressBar,
     cache: RefCell<Cache>,
     available: RefCell<Option<Available>>,
@@ -40,7 +49,7 @@ pub(super) struct Panel {
 }
 
 impl Panel {
-    pub fn new() -> Rc<Self> {
+    pub fn new(app: relm4::Sender<AppMsg>) -> Rc<Self> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
         root.add_css_class("settings-card");
         root.add_css_class("settings-updates");
@@ -83,16 +92,21 @@ impl Panel {
             .build();
         expander.set_child(Some(&notes_scroll));
         details.append(&expander);
+        let packages = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let install = gtk::Button::with_label(tr("Install update"));
+        install.add_css_class("suggested-action");
+        install.add_css_class("settings-row-action");
+        let download = gtk::Button::with_label(tr("Download…"));
+        download.add_css_class("settings-row-action");
+        packages.append(&install);
+        packages.append(&download);
+        details.append(&packages);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let release = gtk::LinkButton::with_label(updater::RELEASES_URL, tr("View release"));
         release.add_css_class("settings-link-pill");
-        let download = gtk::Button::with_label(tr("Download…"));
-        download.add_css_class("suggested-action");
-        download.add_css_class("settings-row-action");
         let skip = gtk::Button::with_label(tr("Skip this version"));
         skip.add_css_class("settings-row-action");
         actions.append(&release);
-        actions.append(&download);
         actions.append(&skip);
         details.append(&actions);
         root.append(&details);
@@ -111,6 +125,18 @@ impl Panel {
         reveal.set_halign(gtk::Align::Start);
         reveal.set_visible(false);
         root.append(&reveal);
+        let restart = gtk::Button::with_label(tr("Restart Commander"));
+        restart.add_css_class("suggested-action");
+        restart.add_css_class("settings-row-action");
+        restart.set_halign(gtk::Align::Start);
+        restart.set_visible(false);
+        restart.connect_clicked({
+            let app = app.clone();
+            move |_| {
+                let _ = app.send(AppMsg::Restart);
+            }
+        });
+        root.append(&restart);
         let (send, receive) = relm4::channel();
         let panel = Rc::new(Self {
             root,
@@ -122,10 +148,12 @@ impl Panel {
             formats,
             notes,
             release,
+            install,
             download,
             skip,
             stop,
             reveal,
+            restart,
             progress,
             cache: RefCell::default(),
             available: RefCell::default(),
@@ -140,6 +168,14 @@ impl Panel {
             move |_| {
                 if let Some(panel) = weak.upgrade() {
                     panel.start_check();
+                }
+            }
+        });
+        panel.install.connect_clicked({
+            let weak = Rc::downgrade(&panel);
+            move |_| {
+                if let Some(panel) = weak.upgrade() {
+                    panel.start_install();
                 }
             }
         });
@@ -194,13 +230,10 @@ impl Panel {
             let weak = Rc::downgrade(&panel);
             async move {
                 while let Some(event) = receive.recv().await {
-                    let Some(panel) = weak.upgrade() else {
-                        break;
-                    };
-                    if panel.closed.get() {
-                        break;
+                    match weak.upgrade().filter(|panel| !panel.closed.get()) {
+                        Some(panel) => panel.handle(event),
+                        None => announce(event, &app),
                     }
-                    panel.handle(event);
                 }
             }
         });
@@ -234,6 +267,7 @@ impl Panel {
         self.busy.set(busy);
         self.check.set_sensitive(!busy);
         self.formats.set_sensitive(!busy);
+        self.install.set_sensitive(!busy);
         self.download.set_sensitive(!busy);
         self.skip.set_sensitive(!busy);
     }
@@ -310,10 +344,69 @@ impl Panel {
             .position(|asset| Some(asset.format) == update.installation.preferred)
             .unwrap_or(0);
         self.formats.set_selected(preferred as u32);
-        self.formats.set_visible(!update.assets.is_empty());
+        // An installation that updates itself has only one suitable format.
+        let installable = update.installable().is_some();
+        self.formats
+            .set_visible(!installable && !update.assets.is_empty());
+        self.install.set_visible(installable);
         self.download.set_visible(!update.assets.is_empty());
+        if installable {
+            self.download.remove_css_class("suggested-action");
+        } else {
+            self.download.add_css_class("suggested-action");
+        }
         self.details.set_visible(true);
         *self.available.borrow_mut() = Some(update);
+    }
+
+    fn show_download(&self) -> CancelToken {
+        self.status.info(tr("Downloading update…"));
+        self.progress.set_fraction(0.0);
+        self.progress.set_text(Some(tr("Starting download…")));
+        self.progress.set_visible(true);
+        self.stop.set_sensitive(true);
+        self.stop.set_visible(true);
+        let cancel = CancelToken::new();
+        *self.cancel.borrow_mut() = cancel.clone();
+        cancel
+    }
+
+    fn start_install(&self) {
+        if self.busy.get() {
+            return;
+        }
+        let Some(update) = self.available.borrow().clone() else {
+            return;
+        };
+        self.set_busy(true);
+        self.reveal.set_visible(false);
+        let cancel = self.show_download();
+        let send = self.send.clone();
+        self.spawn(move || {
+            let mut last = Instant::now();
+            let mut began = false;
+            let result = updater::install(&update, &cancel, |step| match step {
+                Step::Downloading(received) => {
+                    if last.elapsed() >= Duration::from_millis(100) {
+                        let _ = send.send(Event::Progress(received));
+                        last = Instant::now();
+                    }
+                }
+                Step::Installing => {
+                    began = true;
+                    let _ = send.send(Event::Installing);
+                }
+            });
+            let _ = send.send(Event::Installed { result, began });
+        });
+    }
+
+    fn show_installed(&self, version: &semver::Version) {
+        self.checked.set_text(&installed_text(version));
+        self.check.set_sensitive(false);
+        self.details.set_visible(false);
+        self.reveal.set_visible(false);
+        self.restart.set_visible(true);
     }
 
     fn choose_download(self: &Rc<Self>) {
@@ -367,14 +460,7 @@ impl Panel {
                         .error(tr("Choose a local folder for the download."));
                     return;
                 };
-                panel.status.info(tr("Downloading update…"));
-                panel.progress.set_fraction(0.0);
-                panel.progress.set_text(Some(tr("Starting download…")));
-                panel.progress.set_visible(true);
-                panel.stop.set_sensitive(true);
-                panel.stop.set_visible(true);
-                let cancel = CancelToken::new();
-                *panel.cancel.borrow_mut() = cancel.clone();
+                let cancel = panel.show_download();
                 let send = panel.send.clone();
                 panel.spawn(move || {
                     let mut last = Instant::now();
@@ -399,6 +485,9 @@ impl Panel {
                 *self.cache.borrow_mut() = cache;
                 self.set_busy(false);
                 self.show_cached_status();
+                if let Some(version) = updater::installed() {
+                    self.show_installed(&version);
+                }
             }
             Event::Checked(cache, result) => {
                 *self.cache.borrow_mut() = cache;
@@ -407,7 +496,7 @@ impl Panel {
                 match *result {
                     Ok(Outcome::Current) => self.status.info(tr("Commander is up to date")),
                     Ok(Outcome::NoRelease) => self.status.info(tr("No stable release is published yet")),
-                    Ok(Outcome::Available(update)) => self.show_available(update),
+                    Ok(Outcome::Available(update)) => self.show_available(*update),
                     Err(error) => {
                         let retry = error.retry_at.and_then(|time| glib::DateTime::from_unix_local(time as i64).ok())
                             .and_then(|date| date.format("%H:%M:%S").ok());
@@ -435,6 +524,24 @@ impl Panel {
                     Err(error) => self.status.error(&error.message),
                 }
             }
+            Event::Installing => {
+                self.stop.set_visible(false);
+                self.progress.set_fraction(1.0);
+                self.progress.set_text(Some(tr("Installing…")));
+                self.status.info(tr("Installing update…"));
+            }
+            Event::Installed { result, .. } => {
+                self.set_busy(false);
+                self.stop.set_visible(false);
+                self.progress.set_visible(false);
+                match result {
+                    Ok(version) => {
+                        self.show_installed(&version);
+                        self.status.success(&installed_text(&version));
+                    }
+                    Err(error) => self.status.error(&error.message),
+                }
+            }
             Event::SaveFailed => self.status.error(tr("Could not save update preferences. This check still applies to the current session.")),
         }
     }
@@ -443,6 +550,38 @@ impl Panel {
 impl Drop for Panel {
     fn drop(&mut self) {
         self.cancel.get_mut().cancel();
+    }
+}
+
+fn installed_text(version: &semver::Version) -> String {
+    tr!(
+        "Commander {version} is installed. Restart to use it.",
+        version
+    )
+}
+
+/// Shows how an installation ended after the dialog it was started from was closed.
+fn announce(event: Event, app: &relm4::Sender<AppMsg>) {
+    match event {
+        Event::Installed {
+            result: Ok(version),
+            ..
+        } => {
+            let app = app.clone();
+            notifications::action(
+                notifications::Kind::Success,
+                &installed_text(&version),
+                tr("Restart"),
+                move || {
+                    let _ = app.send(AppMsg::Restart);
+                },
+            );
+        }
+        Event::Installed {
+            result: Err(error),
+            began: true,
+        } => notifications::error(&error.message),
+        _ => {}
     }
 }
 

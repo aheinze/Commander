@@ -185,7 +185,7 @@ versions and show release notes, but direct verified downloads remain unavailabl
 ## In-app update behavior
 
 Settings → About offers manual stable-release checks, release notes, a link to the
-release, and downloads for compatible architectures and glibc versions. Discovery
+release, and installation or download for compatible architectures and glibc versions. Discovery
 uses GitHub's public API without a token, with ETag caching and rate-limit backoff.
 Checks are throttled to once per minute. API errors never report “up to date.”
 
@@ -193,16 +193,28 @@ Downloads stream over HTTPS to a temporary file in the chosen local directory.
 Commander checks the signed size and SHA-256 before publishing the file, refuses
 to overwrite existing files, and removes partial files on handled failures or
 cancellation. Verified AppImages are saved executable for the current user;
-other packages remain private, non-executable files. Closing Settings cancels pending work; cancellation is checked
+other packages remain private, non-executable files. Closing Settings cancels a check or download; cancellation is checked
 between network reads, which can remain blocked until the request times out
 (30 seconds for metadata, 10 minutes for a package). Abrupt termination can leave
 a hidden `.commander-download-*` temporary file; it is never offered as a verified
 download. These files can be removed manually after Commander exits.
 
-The app recognizes AppImage context and package-manager ownership to suggest a
-format. Native packages still need the matching system libraries; the package
-manager resolves these dependencies during installation. Source/unknown builds
-offer compatible formats for manual installation. Distribution-managed users
-should prefer their distribution's updater. No package manager, installer, shell,
-or downloaded executable is launched automatically. Daily checks, prerelease
-channels, AppImage replacement, restart, and rollback are later increments.
+The app recognizes AppImage context and package-manager ownership, and **Install
+update** uses the same format:
+
+- An AppImage is downloaded next to the running file and then renamed over it, keeping
+  the name and permissions. Its folder must be writable.
+- A package named `commander` is installed by its package manager. Commander downloads
+  it to a temporary folder and runs `pkexec commander --install-update VERSION FOLDER`.
+  That process, running as root, copies the package to a folder of its own, verifies
+  the manifest's signature and the copy's digest again with the key built into the
+  installed program, refuses versions that are not newer, and only then calls
+  `apt-get install`, `dnf install`, or `pacman --upgrade`. It needs `pkexec` and a
+  PolicyKit agent, which desktop environments provide.
+
+Flatpak, Snap, source, unknown, and image-based (OSTree) installations are not changed;
+where packages are compatible, they are offered for manual installation. Native packages
+still need the matching system libraries; the package manager resolves these
+dependencies. Packages from a distribution's repository should be updated from there.
+Nothing is checked or installed without a click. Versions before this feature need one
+last manual update. Daily checks, prerelease channels, and rollback are later increments.

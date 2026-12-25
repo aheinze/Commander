@@ -73,17 +73,26 @@ cargo xtask check-m1-budgets --root target/fixtures/flat-100k/bucket-000000
 `cargo test --package dualpane-app updates::tests --locked` covers semantic version
 ordering, stable-only selection, ETag reuse, rate-limit backoff, unsigned releases,
 Ed25519 signature verification, architecture/glibc selection, corrupt downloads,
-cancellation, and destination-file races. Packaging tests also reject mismatched
+cancellation, destination-file races, detection of the installed format, AppImage
+replacement, and what the administrator's side refuses to install. Packaging tests also reject mismatched
 signing keys, incomplete inventories, and changed assets before signing.
 
 Run `python3 scripts/test-native.py --backend wayland --filter gtk_updates` for the
 About update controls, progress/error states, skipped versions, and cancellation
 on dialog closure. These tests use fixtures and never contact GitHub or launch an
-installer. Before publishing, configure the signing key described in the
+installer.
+
+Run `python3 scripts/test-updates.py` after changing how packages are installed. In
+disposable Fedora, Ubuntu, and Arch containers, it installs an update through the real
+PolicyKit and package managers, and checks that a refused request and a changed package
+leave the installed version alone. The first run downloads the images and prepares
+`localhost/commander-update-*:dev`; later runs reuse them. `--only fedora` runs one
+distribution.
+
+Before publishing, configure the signing key described in the
 [packaging guide](../packaging/README.md#update-signing-key), then check a signed
-release from a previously installed build. Verify the saved package with
-`sha256sum -c SHA256SUMS` and install it using the normal package manager or
-AppImage workflow. Background checks and self-replacement are not yet implemented.
+release from a previously installed build: install the update from Settings, restart,
+and confirm the version. Also verify a saved package with `sha256sum -c SHA256SUMS`.
 
 ## Search guarantees
 

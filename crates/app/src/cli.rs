@@ -24,6 +24,11 @@ pub enum ParseOutcome {
     Run(AppOptions),
     Help,
     Version,
+    /// Started by Commander through PolicyKit, with a folder that holds the update.
+    InstallUpdate {
+        version: String,
+        folder: PathBuf,
+    },
 }
 
 /// Command-line parsing errors.
@@ -118,6 +123,17 @@ fn parse_from(arguments: impl IntoIterator<Item = OsString>) -> Result<ParseOutc
                 );
             }
             Some("--quit-after-first-paint") => options.quit_after_first_paint = true,
+            Some("--install-update") => {
+                let mut value = || {
+                    arguments
+                        .next()
+                        .ok_or(CliError::MissingValue("--install-update"))
+                };
+                return Ok(ParseOutcome::InstallUpdate {
+                    version: value()?.to_string_lossy().into_owned(),
+                    folder: value()?.into(),
+                });
+            }
             Some("--help" | "-h") => return Ok(ParseOutcome::Help),
             Some("--version" | "-V") => return Ok(ParseOutcome::Version),
             Some(value) if value.starts_with('-') => {
@@ -169,6 +185,17 @@ mod tests {
             parse_from([OsString::from("-V")]).expect("parse"),
             ParseOutcome::Version
         ));
+    }
+
+    #[test]
+    fn installing_an_update_needs_a_version_and_a_folder() {
+        let parse = |arguments: &[&str]| parse_from(arguments.iter().map(OsString::from));
+        assert!(matches!(
+            parse(&["--install-update", "1.0.0", "/tmp/update"]).expect("parse"),
+            ParseOutcome::InstallUpdate { version, folder }
+                if version == "1.0.0" && folder == std::path::Path::new("/tmp/update")
+        ));
+        assert!(parse(&["--install-update", "1.0.0"]).is_err());
     }
 
     #[test]

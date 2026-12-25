@@ -425,16 +425,15 @@ impl AppModel {
         let other = self
             .archive_mounts
             .display(self.pane(self.active_pane.other()).current_directory());
-        match std::env::current_exe().and_then(|exe| {
-            util::launch_detached(
-                Command::new(exe)
-                    .arg("--new-window")
-                    .arg("--left")
-                    .arg(current.as_path())
-                    .arg("--right")
-                    .arg(other.as_path()),
-            )
-        }) {
+        let program = crate::updates::executable().unwrap_or(std::path::Path::new("commander"));
+        match util::launch_detached(
+            Command::new(program)
+                .arg("--new-window")
+                .arg("--left")
+                .arg(current.as_path())
+                .arg("--right")
+                .arg(other.as_path()),
+        ) {
             Ok(()) => {}
             Err(error) => {
                 self.pane_mut(self.active_pane).error =

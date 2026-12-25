@@ -79,7 +79,7 @@ Restore your tabs on startup, organize Favorites, and control recent-location
 history. Add custom context-menu tools for the commands you use repeatedly.
 Use Commander in English or German; it follows the language of your desktop.
 Settings also includes an About page with version information, release notes,
-update checks, verified downloads from signed releases, and copyable details for
+update checks, one-click installation of signed releases, and copyable details for
 troubleshooting.
 
 Quick Edit includes line numbers, syntax highlighting, find and replace, and

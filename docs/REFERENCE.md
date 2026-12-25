@@ -107,14 +107,28 @@ About shows the app version, creator profile, license, platform and runtime vers
 source/issue links, and a Copy details button that excludes paths and personal data.
 **Check for updates** checks stable GitHub Releases on request. Newer releases show
 release notes and compatible package downloads when the release signature can be
-verified. Downloads require a local save location and are published only after
-their signed size and SHA-256 match. Installation remains manual.
+verified.
+
+**Install update** downloads the package that matches how Commander was installed,
+checks its signed size and SHA-256, and installs it. An AppImage is replaced in place
+and keeps its file name, so shortcuts continue to work. Debian, RPM, and Arch packages
+go through `apt-get`, `dnf`, or `pacman` after the system asks for administrator
+access. **Restart Commander** then starts the new version; until you choose it, the
+running version stays open. If an operation is still running, the usual question about
+closing Commander appears first.
+
+The button is missing when Commander cannot update itself: Flatpak and Snap
+installations, source builds, image-based systems such as Fedora Silverblue, and
+AppImages in a folder you cannot change. **Download…** saves a verified package to a
+local folder for a manual installation instead.
 
 Update checks, downloads, and **Skip this version** take effect immediately and
-are separate from Apply/Cancel. Closing Settings cancels unfinished update work.
+are separate from Apply/Cancel. Closing Settings cancels a check or download. An
+installation that has begun continues, and its result appears in the main window.
 The last successful check, API cache, rate-limit backoff, and skipped version are
 stored in `updates.json` beside the session state. A manual check can revisit a
-skipped version. There are no automatic network checks or automatic installations.
+skipped version. Commander never checks for or installs updates
+without being asked.
 See the [packaging guide](../packaging/README.md#in-app-update-behavior) for signing
 setup, compatibility, cancellation, and temporary-file limits.
 

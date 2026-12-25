@@ -1776,6 +1776,8 @@ pub enum SelectionJump {
 #[derive(Debug)]
 pub enum AppMsg {
     RequestClose,
+    /// Closes the window like [`Self::RequestClose`] and starts the installed update.
+    Restart,
     CloseDecision(bool),
     ShutdownTick,
     DevicesChanged,

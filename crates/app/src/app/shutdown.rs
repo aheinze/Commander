@@ -5,6 +5,8 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 pub(super) struct State {
     window: glib::WeakRef<adw::ApplicationWindow>,
     allow_close: Rc<Cell<bool>>,
+    /// Start again afterwards. Closing the window instead takes this back.
+    pub restart: Rc<Cell<bool>>,
     pub confirming: bool,
     pub started: Option<Instant>,
     pub saving: bool,
@@ -14,11 +16,14 @@ impl State {
     pub fn new(window: &adw::ApplicationWindow, input: &relm4::Sender<AppMsg>) -> Self {
         let allow_close = Rc::new(Cell::new(false));
         let allowed = allow_close.clone();
+        let restart = Rc::new(Cell::new(false));
+        let restarting = restart.clone();
         let input = input.clone();
         window.connect_close_request(move |_| {
             if allowed.get() {
                 glib::Propagation::Proceed
             } else {
+                restarting.set(false);
                 let _ = input.send(AppMsg::RequestClose);
                 glib::Propagation::Stop
             }
@@ -26,6 +31,7 @@ impl State {
         Self {
             window: window.downgrade(),
             allow_close,
+            restart,
             confirming: false,
             started: None,
             saving: false,
@@ -202,6 +208,9 @@ impl AppModel {
             if let Some(timer) = self.shutdown.timer.take() {
                 timer.remove();
             }
+            if self.shutdown.restart.get() {
+                crate::updates::request_restart();
+            }
             self.shutdown.allow_close.set(true);
             if let Some(window) = self.shutdown.window.upgrade() {
                 window.close();
@@ -273,6 +282,15 @@ mod tests {
         button(&dialog, "Keep working").unwrap().emit_clicked();
         wait(|| !app.model().shutdown.confirming);
         assert!(app.widget().is_visible());
+        // Deciding against a restart must not turn a later close into one.
+        app.emit(AppMsg::Restart);
+        wait(|| app.model().shutdown.confirming);
+        assert!(app.model().shutdown.restart.get());
+        button(&app.widget().visible_dialog().unwrap(), "Keep working")
+            .unwrap()
+            .emit_clicked();
+        wait(|| !app.model().shutdown.confirming);
+        assert!(!app.model().shutdown.restart.get());
         assert!(!control.cancel_token().is_cancelled());
         let pending = adw::Dialog::builder()
             .can_close(false)

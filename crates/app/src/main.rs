@@ -42,6 +42,7 @@ fn main() {
 fn run() -> Result<(), Box<dyn Error>> {
     relm4::gtk::glib::set_application_name(APP_NAME);
     let started = Instant::now();
+    updates::executable();
     let options = match cli::parse()? {
         ParseOutcome::Help => {
             println!("{}", cli::help());
@@ -49,6 +50,15 @@ fn run() -> Result<(), Box<dyn Error>> {
         }
         ParseOutcome::Version => {
             println!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        ParseOutcome::InstallUpdate { version, folder } => {
+            dualpane_core::i18n::use_system_language();
+            if let Err(error) = updates::install_as_administrator(&version, &folder) {
+                // Commander shows this text in its window.
+                eprintln!("{}", error.message);
+                std::process::exit(1);
+            }
             return Ok(());
         }
         ParseOutcome::Run(options) => options,
@@ -111,6 +121,7 @@ fn run() -> Result<(), Box<dyn Error>> {
             history_warning: startup.history_warning,
             started,
         });
+    updates::restart_if_requested()?;
     Ok(())
 }
 

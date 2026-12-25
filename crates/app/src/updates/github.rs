@@ -236,13 +236,14 @@ fn check_release(
         assets: Vec::new(),
         notice: String::new(),
         installation,
+        proof: Proof::default(),
     };
     let Some(key) = key else {
         available.notice = tr(
             "This build has no release verification key. View the release on GitHub for downloads.",
         )
         .into();
-        return Ok(Outcome::Available(available));
+        return Ok(Outcome::Available(Box::new(available)));
     };
     let has = |name: &str| {
         release
@@ -257,7 +258,7 @@ fn check_release(
             "This release has no signed update metadata. View the release on GitHub for downloads.",
         )
         .into();
-        return Ok(Outcome::Available(available));
+        return Ok(Outcome::Available(Box::new(available)));
     }
     let prefix = format!("{RELEASES_URL}/download/{}", release.tag_name);
     let metadata = client.get(&format!("{prefix}/update.json"), None, MAX_METADATA)?;
@@ -286,6 +287,10 @@ fn check_release(
             )));
         }
     }
+    available.proof = Proof {
+        manifest: metadata.body,
+        signature: signature.body,
+    };
     available.assets = manifest
         .assets
         .into_iter()
@@ -299,5 +304,5 @@ fn check_release(
     if available.assets.is_empty() {
         available.notice = tr("No verified package matches this computer’s architecture and glibc version. See the release requirements on GitHub.").into();
     }
-    Ok(Outcome::Available(available))
+    Ok(Outcome::Available(Box::new(available)))
 }

@@ -427,7 +427,7 @@ fn build(draft: SettingsDraft, input: relm4::Sender<AppMsg>) -> (adw::Dialog, Rc
     labels.append(&tagline);
     hero.append(&labels);
     about.append(&hero);
-    let updates = updates::Panel::new();
+    let updates = updates::Panel::new(input.clone());
     about.append(&updates.root);
     dialog.connect_closed(move |_| updates.close());
     section(&about, tr("Details"));

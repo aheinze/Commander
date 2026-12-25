@@ -888,10 +888,16 @@ impl SimpleComponent for AppModel {
         }
         match message {
             AppMsg::RequestClose => self.request_close(&sender),
+            AppMsg::Restart => {
+                self.shutdown.restart.set(true);
+                self.request_close(&sender);
+            }
             AppMsg::CloseDecision(quit) => {
                 self.shutdown.confirming = false;
                 if quit {
                     self.begin_shutdown(&sender);
+                } else {
+                    self.shutdown.restart.set(false);
                 }
             }
             AppMsg::ShutdownTick => self.shutdown_tick(&sender),

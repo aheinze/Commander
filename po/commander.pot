@@ -6327,11 +6327,15 @@ msgid "Release notes"
 msgstr ""
 
 #: crates/app/src/app/settings/updates.rs
-msgid "View release"
+msgid "Install update"
 msgstr ""
 
 #: crates/app/src/app/settings/updates.rs
 msgid "Download…"
+msgstr ""
+
+#: crates/app/src/app/settings/updates.rs
+msgid "View release"
 msgstr ""
 
 #: crates/app/src/app/settings/updates.rs
@@ -6348,6 +6352,10 @@ msgstr ""
 
 #: crates/app/src/app/settings/updates.rs
 msgid "Show download in folder"
+msgstr ""
+
+#: crates/app/src/app/settings/updates.rs
+msgid "Restart Commander"
 msgstr ""
 
 #: crates/app/src/app/settings/updates.rs
@@ -6379,6 +6387,14 @@ msgid "No release notes were provided. See the release page for details."
 msgstr ""
 
 #: crates/app/src/app/settings/updates.rs
+msgid "Downloading update…"
+msgstr ""
+
+#: crates/app/src/app/settings/updates.rs
+msgid "Starting download…"
+msgstr ""
+
+#: crates/app/src/app/settings/updates.rs
 msgid "Save Commander update"
 msgstr ""
 
@@ -6388,14 +6404,6 @@ msgstr ""
 
 #: crates/app/src/app/settings/updates.rs
 msgid "Choose a local folder for the download."
-msgstr ""
-
-#: crates/app/src/app/settings/updates.rs
-msgid "Downloading update…"
-msgstr ""
-
-#: crates/app/src/app/settings/updates.rs
-msgid "Starting download…"
 msgstr ""
 
 #: crates/app/src/app/settings/updates.rs
@@ -6419,7 +6427,23 @@ msgid "Download verified and saved. Install the downloaded package manually."
 msgstr ""
 
 #: crates/app/src/app/settings/updates.rs
+msgid "Installing…"
+msgstr ""
+
+#: crates/app/src/app/settings/updates.rs
+msgid "Installing update…"
+msgstr ""
+
+#: crates/app/src/app/settings/updates.rs
 msgid "Could not save update preferences. This check still applies to the current session."
+msgstr ""
+
+#: crates/app/src/app/settings/updates.rs
+msgid "Commander {version} is installed. Restart to use it."
+msgstr ""
+
+#: crates/app/src/app/settings/updates.rs
+msgid "Restart"
 msgstr ""
 
 #: crates/app/src/app/settings.rs
@@ -9051,15 +9075,16 @@ msgid "Could not download the update. Check your connection and try again."
 msgstr ""
 
 #: crates/app/src/updates/download.rs
-msgid "The update size is invalid."
-msgstr ""
-
-#: crates/app/src/updates/download.rs
+#: crates/app/src/updates/install.rs
 msgid "Choose a local destination folder."
 msgstr ""
 
 #: crates/app/src/updates/download.rs
 msgid "A file already exists at this location. Choose a new filename."
+msgstr ""
+
+#: crates/app/src/updates/download.rs
+msgid "The update size is invalid."
 msgstr ""
 
 #: crates/app/src/updates/download.rs
@@ -9099,6 +9124,7 @@ msgid "The update cache is incomplete. Please check again."
 msgstr ""
 
 #: crates/app/src/updates/github.rs
+#: crates/app/src/updates/install.rs
 msgid "The release has an unsupported version number."
 msgstr ""
 
@@ -9126,12 +9152,62 @@ msgstr ""
 msgid "No verified package matches this computer’s architecture and glibc version. See the release requirements on GitHub."
 msgstr ""
 
+#: crates/app/src/updates/install.rs
+msgid "Commander cannot install this update itself. Download it instead."
+msgstr ""
+
+#: crates/app/src/updates/install.rs
+msgid "Another installation is still running."
+msgstr ""
+
+#: crates/app/src/updates/install.rs
+msgid "The update was not installed because administrator access was not granted."
+msgstr ""
+
+#: crates/app/src/updates/install.rs
+msgid "Could not get administrator access: {error}"
+msgstr ""
+
+#: crates/app/src/updates/install.rs
+msgid "Could not install the update: {error}"
+msgstr ""
+
+#: crates/app/src/updates/install.rs
+msgid "No reason was given."
+msgstr ""
+
+#: crates/app/src/updates/install.rs
+msgid "The package manager finished, but the new version of Commander is not in place."
+msgstr ""
+
+#: crates/app/src/updates/install.rs
+msgid "This version, or a newer one, is already installed. Restart Commander to use it."
+msgstr ""
+
+#: crates/app/src/updates/install.rs
+#: crates/app/src/updates.rs
+msgid "The release signing key is invalid."
+msgstr ""
+
+#: crates/app/src/updates/install.rs
+#: crates/app/src/updates.rs
+msgid "The update manifest contains an invalid or duplicate package."
+msgstr ""
+
+#: crates/app/src/updates/installation.rs
+msgid "AppImage installation. Installing the update replaces the AppImage file and keeps its name."
+msgstr ""
+
 #: crates/app/src/updates/installation.rs
 msgid "AppImage installation. Download the new AppImage and replace it after closing Commander."
 msgstr ""
 
 #: crates/app/src/updates/installation.rs
 msgid "Managed by your software store. Use the store to update this installation."
+msgstr ""
+
+#: crates/app/src/updates/installation.rs
+msgid "Installed as a system package. Installing the update asks for administrator access and uses your package manager."
 msgstr ""
 
 #: crates/app/src/updates/installation.rs
@@ -9183,10 +9259,6 @@ msgid "The update manifest is too large."
 msgstr ""
 
 #: crates/app/src/updates.rs
-msgid "The release signing key is invalid."
-msgstr ""
-
-#: crates/app/src/updates.rs
 msgid "The update signature is invalid."
 msgstr ""
 
@@ -9200,10 +9272,6 @@ msgstr ""
 
 #: crates/app/src/updates.rs
 msgid "The update manifest does not match this release."
-msgstr ""
-
-#: crates/app/src/updates.rs
-msgid "The update manifest contains an invalid or duplicate package."
 msgstr ""
 
 #: crates/core/src/entry.rs
