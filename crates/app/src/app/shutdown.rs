@@ -38,6 +38,10 @@ impl State {
             timer: None,
         }
     }
+
+    pub(super) fn window(&self) -> Option<adw::ApplicationWindow> {
+        self.window.upgrade()
+    }
 }
 impl Drop for State {
     fn drop(&mut self) {
@@ -72,7 +76,8 @@ impl AppModel {
             || self.history_busy
             || self.tool_cancel.is_some()
             || self.remote_requests.iter().any(Option::is_some);
-        if !busy {
+        let commands = self.running_commands(None);
+        if !busy && commands.is_empty() {
             self.begin_shutdown(sender);
             return;
         }
@@ -103,11 +108,25 @@ impl AppModel {
                 "{count} remote requests"
             ));
         }
+        if busy && !commands.is_empty() {
+            active_parts.push(tr_n!(
+                count = commands.len(),
+                "{count} terminal command ({names})",
+                "{count} terminal commands ({names})",
+                names = terminal_close::command_names(&commands)
+            ));
+        }
+        let body = if busy {
+            tr(
+                "Closing will cancel active operations and connections. Completed transfers are kept; unfinished work remains available in Recovery.",
+            )
+            .to_owned()
+        } else {
+            terminal_close::stopping_commands(&commands)
+        };
         let dialog = AlertSheet::new(
             Some(tr("Close Commander while work is running?")),
-            Some(tr(
-                "Closing will cancel active operations and connections. Completed transfers are kept; unfinished work remains available in Recovery.",
-            )),
+            Some(&body),
         );
         if !active_parts.is_empty() {
             dialog.set_extra_child(Some(&dialogs::dialog_banner(
@@ -120,7 +139,14 @@ impl AppModel {
             )));
         }
         dialog.add_response("keep", tr("Keep working"));
-        dialog.add_response("quit", tr("Cancel operations and quit"));
+        dialog.add_response(
+            "quit",
+            if busy {
+                tr("Cancel operations and quit")
+            } else {
+                tr("Stop and quit")
+            },
+        );
         dialog.set_default_response(Some("keep"));
         dialog.set_close_response("keep");
         dialog.set_response_appearance("quit", adw::ResponseAppearance::Destructive);

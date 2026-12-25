@@ -50,9 +50,8 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
             11 => self.screen.vt(),
             12 => self.screen.ff(),
             13 => self.screen.cr(),
-            // we don't implement shift in/out alternate character sets, but
-            // it shouldn't count as an "error"
-            14 | 15 => {}
+            14 => self.screen.use_charset(1),
+            15 => self.screen.use_charset(0),
             _ => self.callbacks.unhandled_control(&mut self.screen, b),
         }
     }
@@ -69,7 +68,9 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
 
     fn esc_dispatch(&mut self, intermediates: &[u8], _ignore: bool, b: u8) {
         self.screen.break_grapheme();
-        if let Some(i) = intermediates.first() {
+        if let [i @ (b'(' | b')')] = intermediates {
+            self.screen.designate_charset(usize::from(*i == b')'), b);
+        } else if let Some(i) = intermediates.first() {
             self.callbacks.unhandled_escape(
                 &mut self.screen,
                 Some(*i),
@@ -82,6 +83,8 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
                 b'8' => self.screen.decrc(),
                 b'=' => self.screen.deckpam(),
                 b'>' => self.screen.deckpnm(),
+                b'D' => self.screen.lf(),
+                b'E' => self.screen.nel(),
                 b'M' => self.screen.ri(),
                 b'c' => self.screen.ris(),
                 b'g' => self.callbacks.visual_bell(&mut self.screen),
@@ -104,6 +107,10 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
         _ignore: bool,
         c: char,
     ) {
+        if c == 'b' && intermediates.is_empty() {
+            self.screen.rep(canonicalize_params_1(params, 1));
+            return;
+        }
         self.screen.break_grapheme();
         let unhandled = |screen: &mut crate::screen::Screen| {
             self.callbacks.unhandled_csi(
@@ -118,13 +125,22 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
             None => match c {
                 '@' => self.screen.ich(canonicalize_params_1(params, 1)),
                 'A' => self.screen.cuu(canonicalize_params_1(params, 1)),
-                'B' => self.screen.cud(canonicalize_params_1(params, 1)),
-                'C' => self.screen.cuf(canonicalize_params_1(params, 1)),
+                'B' | 'e' => {
+                    self.screen.cud(canonicalize_params_1(params, 1));
+                }
+                'C' | 'a' => {
+                    self.screen.cuf(canonicalize_params_1(params, 1));
+                }
                 'D' => self.screen.cub(canonicalize_params_1(params, 1)),
                 'E' => self.screen.cnl(canonicalize_params_1(params, 1)),
                 'F' => self.screen.cpl(canonicalize_params_1(params, 1)),
-                'G' => self.screen.cha(canonicalize_params_1(params, 1)),
-                'H' => self.screen.cup(canonicalize_params_2(params, 1, 1)),
+                'G' | '`' => {
+                    self.screen.cha(canonicalize_params_1(params, 1));
+                }
+                'H' | 'f' => {
+                    self.screen.cup(canonicalize_params_2(params, 1, 1));
+                }
+                'I' => self.screen.cht(canonicalize_params_1(params, 1)),
                 'J' => self
                     .screen
                     .ed(canonicalize_params_1(params, 0), unhandled),
@@ -137,12 +153,19 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
                 'S' => self.screen.su(canonicalize_params_1(params, 1)),
                 'T' => self.screen.sd(canonicalize_params_1(params, 1)),
                 'X' => self.screen.ech(canonicalize_params_1(params, 1)),
+                'Z' => self.screen.cbt(canonicalize_params_1(params, 1)),
                 'd' => self.screen.vpa(canonicalize_params_1(params, 1)),
+                'h' | 'l' if params.iter().eq([[4]]) => {
+                    self.screen.set_insert(c == 'h');
+                }
                 'm' => self.screen.sgr(params, unhandled),
                 'r' => self.screen.decstbm(canonicalize_params_decstbm(
                     params,
                     self.screen.grid().size(),
                 )),
+                // With margins, it would set them instead.
+                's' if params.len() <= 1 => self.screen.decsc(),
+                'u' => self.screen.decrc(),
                 't' => {
                     let mut params_iter = params.iter();
                     let op =
@@ -178,6 +201,7 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
                     );
                 }
             },
+            Some(b'!') if c == 'p' => self.screen.decstr(),
             Some(b'?') => match c {
                 'J' => self
                     .screen
@@ -209,7 +233,7 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
         }
     }
 
-    fn osc_dispatch(&mut self, params: &[&[u8]], _bel_terminated: bool) {
+    fn osc_dispatch(&mut self, params: &[&[u8]], bel_terminated: bool) {
         self.screen.break_grapheme();
         match params {
             [b"0", s] => {
@@ -241,13 +265,20 @@ impl<CB: crate::callbacks::Callbacks> vte::Perform for WrappedScreen<CB> {
                         );
                     }
                     _ => {
-                        self.callbacks
-                            .unhandled_osc(&mut self.screen, params);
+                        self.callbacks.unhandled_osc(
+                            &mut self.screen,
+                            params,
+                            bel_terminated,
+                        );
                     }
                 }
             }
             _ => {
-                self.callbacks.unhandled_osc(&mut self.screen, params);
+                self.callbacks.unhandled_osc(
+                    &mut self.screen,
+                    params,
+                    bel_terminated,
+                );
             }
         }
     }

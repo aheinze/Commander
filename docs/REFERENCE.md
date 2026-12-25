@@ -215,11 +215,23 @@ types text, tabs, and line breaks only; other control characters are left out. W
 program prints faster than the window can show, the terminal slows the program down
 instead of collecting its output in memory.
 
+Full-screen programs such as `btop`, `tmux`, `less`, and those built on ncurses draw
+as they do in xterm, including line-drawing characters, scroll regions, and repeated
+characters. The terminal answers when a program asks for the cursor position, the
+size, the terminal's name and version, supported modes, or the text and background
+colors, so programs can match a light or dark theme. It never reports titles or
+clipboard contents. Mouse clicks and scrolling are not passed on to programs yet.
+
 Terminal tabs retain visible close buttons. New and selected tabs scroll into
 view; arrows and mouse-wheel scrolling keep additional tabs reachable. Tabs with
 the same folder name show a session
 number. Hover over a tab to see its folder. Hiding the panel keeps its sessions
 running. The terminal options menu includes **Close all terminals**.
+
+Closing a terminal, all terminals, or the window asks first when that would stop a
+command, and names it. On Linux this covers the command in front as well as stopped
+and background jobs. A shell that waits for input closes right away. An SSH tab
+always asks, because Commander can't tell what runs at the other end.
 
 With the terminal focused, press **Ctrl+Shift+F** or click the magnifying glass to
 search the current screen and up to 10,000 rows of scrollback. The search ignores

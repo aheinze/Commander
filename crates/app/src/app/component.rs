@@ -1217,14 +1217,9 @@ impl SimpleComponent for AppModel {
                 self.on_select_terminal(id);
                 self.follow_terminal_folder(&sender);
             }
-            AppMsg::CloseTerminal(id) => {
-                let active = self.active_terminal == Some(id);
-                self.close_terminal(id);
-                if active {
-                    self.follow_terminal_folder(&sender);
-                }
-            }
-            AppMsg::CloseAllTerminals => self.on_close_all_terminals(),
+            AppMsg::CloseTerminal(id) => self.request_close_terminals(Some(id), &sender),
+            AppMsg::CloseAllTerminals => self.request_close_terminals(None, &sender),
+            AppMsg::EndTerminals(terminal) => self.close_terminals(terminal, &sender),
             AppMsg::TerminalStarted { id, result } => self.on_terminal_started(id, result, &sender),
             AppMsg::TerminalEvent(id, event, shown) => {
                 self.on_terminal_event(id, event, shown, &sender);

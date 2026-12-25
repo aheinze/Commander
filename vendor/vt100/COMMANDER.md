@@ -21,9 +21,20 @@ and keycaps the wrong width. Commander makes these bounded changes:
 - `screen.rs`, `grid.rs`, and `row.rs` expose read-only scrollback length,
   retained cells and soft-wrap flags so terminal search can index matches
   without changing the visible rows or duplicating the terminal buffer.
+- `perform.rs` and `screen.rs` add commands that `xterm-256color` promises and
+  programs use: `CSI f`, `b`, `Z`, `I`, `` ` ``, `a`, `e`, `s`, `u`, `CSI ! p`,
+  `CSI 3 J`, `ESC D`, `ESC E`, the line drawing character set, insert mode,
+  turning off line wrap, and private modes 1047 and 1048. Underline styles and
+  colors no longer change other attributes. The attributes and character sets
+  kept with the cursor are separate for the normal and the alternate screen.
+- `grid.rs` moves the cursor to the top left when a scroll region is set, ignores
+  invalid regions, and leaves lines alone when the cursor is outside the region.
+- `Screen::mode_enabled`, `Screen::reported_cursor_position` and the terminator
+  passed to `Callbacks::unhandled_osc` let Commander answer programs' questions.
+  The answers themselves are in `crates/app/src/app/terminal_replies.rs`.
 - The manifest adds `unicode-segmentation` and uses `unicode-width` 0.2.2.
 
-Commander regression tests live in the terminal view, find and paths modules and run
+Commander regression tests live in the terminal view, find, paths and replies modules and run
 with `cargo test -p dualpane-app terminal_view`. The ignored rendering test
 runs through `scripts/test-native.py --backend wayland --filter terminal` and
 requires a color emoji font. It checks actual Pango/Cairo output, not just UTF-8

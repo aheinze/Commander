@@ -6828,11 +6828,17 @@ msgstr[0] ""
 msgstr[1] ""
 
 #: crates/app/src/app/shutdown.rs
-msgid "Close Commander while work is running?"
-msgstr ""
+msgid "{count} terminal command ({names})"
+msgid_plural "{count} terminal commands ({names})"
+msgstr[0] ""
+msgstr[1] ""
 
 #: crates/app/src/app/shutdown.rs
 msgid "Closing will cancel active operations and connections. Completed transfers are kept; unfinished work remains available in Recovery."
+msgstr ""
+
+#: crates/app/src/app/shutdown.rs
+msgid "Close Commander while work is running?"
 msgstr ""
 
 #: crates/app/src/app/shutdown.rs
@@ -6845,6 +6851,10 @@ msgstr ""
 
 #: crates/app/src/app/shutdown.rs
 msgid "Cancel operations and quit"
+msgstr ""
+
+#: crates/app/src/app/shutdown.rs
+msgid "Stop and quit"
 msgstr ""
 
 #: crates/app/src/app/shutdown.rs
@@ -6973,6 +6983,34 @@ msgstr ""
 msgid "Browse, restore, or empty trashed files"
 msgstr ""
 
+#: crates/app/src/app/terminal_close.rs
+msgid "This command will be stopped: {names}"
+msgid_plural "These commands will be stopped: {names}"
+msgstr[0] ""
+msgstr[1] ""
+
+#: crates/app/src/app/terminal_close.rs
+msgid "Close terminal while a command is running?"
+msgstr ""
+
+#: crates/app/src/app/terminal_close.rs
+#: crates/app/src/app/terminal_tabs.rs
+msgid "Close terminal"
+msgstr ""
+
+#: crates/app/src/app/terminal_close.rs
+msgid "Close all terminals while commands are running?"
+msgstr ""
+
+#: crates/app/src/app/terminal_close.rs
+#: crates/app/src/app/terminal_tabs.rs
+msgid "Close all terminals"
+msgstr ""
+
+#: crates/app/src/app/terminal_close.rs
+msgid "Keep open"
+msgstr ""
+
 #: crates/app/src/app/terminal_find.rs
 msgid "Find in terminal…"
 msgstr ""
@@ -7039,10 +7077,6 @@ msgstr ""
 
 #: crates/app/src/app/terminal_tabs.rs
 msgid "Insert cd to active folder"
-msgstr ""
-
-#: crates/app/src/app/terminal_tabs.rs
-msgid "Close all terminals"
 msgstr ""
 
 #: crates/app/src/app/terminal_tabs.rs
@@ -8614,6 +8648,7 @@ msgid "{path} is no longer a directory. Compare again."
 msgstr ""
 
 #: crates/app/src/features/compare.rs
+#: crates/app/src/terminal.rs
 msgid "unknown"
 msgstr ""
 

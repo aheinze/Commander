@@ -83,6 +83,7 @@ mod shutdown;
 mod sidebar;
 #[cfg(test)]
 mod sort_header_tests;
+mod terminal_close;
 mod terminal_view;
 mod theme;
 mod topbar;
@@ -1940,6 +1941,8 @@ pub enum AppMsg {
     SelectTerminal(u64),
     CloseTerminal(u64),
     CloseAllTerminals,
+    /// After the question whether to stop what runs there. `None` is all.
+    EndTerminals(Option<u64>),
     TerminalStarted {
         id: u64,
         result: Result<(TerminalSession, std::sync::mpsc::Receiver<TerminalEvent>), String>,

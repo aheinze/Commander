@@ -650,7 +650,7 @@ impl AppModel {
         }
     }
 
-    pub(super) fn on_close_all_terminals(&mut self) {
+    pub(super) fn close_all_terminals(&mut self) {
         if !self.terminal_tabs.is_empty() {
             self.terminal_tabs.clear();
             self.active_terminal = None;
@@ -708,7 +708,10 @@ impl AppModel {
             TerminalEvent::Output(bytes) => {
                 if let Some(tab) = self.terminal_tabs.iter_mut().find(|tab| tab.id == id) {
                     let started = Instant::now();
-                    tab.screen.borrow_mut().process(&bytes);
+                    let answers = tab.screen.borrow_mut().process(&bytes);
+                    if let Some(session) = &tab.session {
+                        session.reply(&answers);
+                    }
                     let took = started.elapsed();
                     // Clicks, keys and drawing come before more output.
                     glib::idle_add_local_once(move || {

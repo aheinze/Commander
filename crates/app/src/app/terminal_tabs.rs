@@ -309,7 +309,7 @@ impl TerminalTabs {
                 content.append(&label);
                 content.append(&status);
                 select.set_child(Some(&content));
-                let close = icon_button("commander-x-symbolic", "Close terminal");
+                let close = icon_button("commander-x-symbolic", tr("Close terminal"));
                 close.add_css_class("flat");
                 close.add_css_class("terminal-tab-close");
                 close.set_valign(gtk::Align::Center);

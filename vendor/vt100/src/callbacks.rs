@@ -62,8 +62,15 @@ pub trait Callbacks {
     ) {
     }
     /// This callback is called when the terminal receives a OSC sequence
-    /// (`\e]`) which is otherwise not implemented.
-    fn unhandled_osc(&mut self, _: &mut crate::Screen, _params: &[&[u8]]) {}
+    /// (`\e]`) which is otherwise not implemented. An answer should end like
+    /// the question: with a bell character, or with `\e\\`.
+    fn unhandled_osc(
+        &mut self,
+        _: &mut crate::Screen,
+        _params: &[&[u8]],
+        _bel_terminated: bool,
+    ) {
+    }
 }
 
 impl Callbacks for () {}

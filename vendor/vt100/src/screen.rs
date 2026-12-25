@@ -8,6 +8,8 @@ const MODE_APPLICATION_CURSOR: u8 = 0b0000_0010;
 const MODE_HIDE_CURSOR: u8 = 0b0000_0100;
 const MODE_ALTERNATE_SCREEN: u8 = 0b0000_1000;
 const MODE_BRACKETED_PASTE: u8 = 0b0001_0000;
+const MODE_INSERT: u8 = 0b0010_0000;
+const MODE_NO_WRAP: u8 = 0b0100_0000;
 
 /// The xterm mouse handling mode currently in use.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Default)]
@@ -52,6 +54,21 @@ pub enum MouseProtocolEncoding {
     // Urxvt,
 }
 
+/// The two character sets a program can switch between, and the one in use.
+/// Only ASCII and the line drawing set are known.
+#[derive(Copy, Clone, Debug, Default)]
+struct Charsets {
+    line_drawing: [bool; 2],
+    active: usize,
+}
+
+/// What saving the cursor keeps besides its position.
+#[derive(Copy, Clone, Debug, Default)]
+struct Saved {
+    attrs: crate::attrs::Attrs,
+    charsets: Charsets,
+}
+
 /// Represents the overall terminal state.
 #[derive(Clone, Debug)]
 pub struct Screen {
@@ -59,7 +76,9 @@ pub struct Screen {
     alternate_grid: crate::grid::Grid,
 
     attrs: crate::attrs::Attrs,
-    saved_attrs: crate::attrs::Attrs,
+    charsets: Charsets,
+    // For the normal and the alternate screen, like the cursor position.
+    saved: [Saved; 2],
 
     modes: u8,
     mouse_protocol_mode: MouseProtocolMode,
@@ -80,7 +99,8 @@ impl Screen {
             alternate_grid: crate::grid::Grid::new(size, 0),
 
             attrs: crate::attrs::Attrs::default(),
-            saved_attrs: crate::attrs::Attrs::default(),
+            charsets: Charsets::default(),
+            saved: Default::default(),
 
             modes: 0,
             mouse_protocol_mode: MouseProtocolMode::default(),
@@ -652,6 +672,37 @@ impl Screen {
         self.attrs.inverse()
     }
 
+    /// Whether a mode set with `CSI h`, or `CSI ? h` if it is private, is on.
+    /// `None` for a mode that is not supported.
+    #[must_use]
+    pub fn mode_enabled(&self, private: bool, mode: u16) -> Option<bool> {
+        let mouse = |mode| self.mouse_protocol_mode == mode;
+        let encoding = |encoding| self.mouse_protocol_encoding == encoding;
+        Some(match (private, mode) {
+            (false, 4) => self.mode(MODE_INSERT),
+            (true, 1) => self.mode(MODE_APPLICATION_CURSOR),
+            (true, 6) => self.grid().origin_mode(),
+            (true, 7) => !self.mode(MODE_NO_WRAP),
+            (true, 9) => mouse(MouseProtocolMode::Press),
+            (true, 25) => !self.mode(MODE_HIDE_CURSOR),
+            (true, 47 | 1047 | 1049) => self.mode(MODE_ALTERNATE_SCREEN),
+            (true, 1000) => mouse(MouseProtocolMode::PressRelease),
+            (true, 1002) => mouse(MouseProtocolMode::ButtonMotion),
+            (true, 1003) => mouse(MouseProtocolMode::AnyMotion),
+            (true, 1005) => encoding(MouseProtocolEncoding::Utf8),
+            (true, 1006) => encoding(MouseProtocolEncoding::Sgr),
+            (true, 2004) => self.mode(MODE_BRACKETED_PASTE),
+            _ => return None,
+        })
+    }
+
+    /// The cursor position as programs count it: relative to the scroll region
+    /// in origin mode, and never past the last column.
+    #[must_use]
+    pub fn reported_cursor_position(&self) -> (u16, u16) {
+        self.grid().reported_pos()
+    }
+
     pub(crate) fn grid(&self) -> &crate::grid::Grid {
         if self.mode(MODE_ALTERNATE_SCREEN) {
             &self.alternate_grid
@@ -680,12 +731,17 @@ impl Screen {
 
     fn save_cursor(&mut self) {
         self.grid_mut().save_cursor();
-        self.saved_attrs = self.attrs;
+        self.saved[usize::from(self.mode(MODE_ALTERNATE_SCREEN))] = Saved {
+            attrs: self.attrs,
+            charsets: self.charsets,
+        };
     }
 
     fn restore_cursor(&mut self) {
         self.grid_mut().restore_cursor();
-        self.attrs = self.saved_attrs;
+        let saved = self.saved[usize::from(self.mode(MODE_ALTERNATE_SCREEN))];
+        self.attrs = saved.attrs;
+        self.charsets = saved.charsets;
     }
 
     fn set_mode(&mut self, mode: u8) {
@@ -723,6 +779,11 @@ impl Screen {
 
 impl Screen {
     pub(crate) fn text(&mut self, c: char) {
+        let c = if self.charsets.line_drawing[self.charsets.active] {
+            line_drawing(c)
+        } else {
+            c
+        };
         if !c.is_ascii() && self.extend_grapheme(c) {
             return;
         }
@@ -806,6 +867,10 @@ impl Screen {
             return;
         }
         let width = width.min(size.cols);
+        if self.mode(MODE_NO_WRAP) && pos.col > size.cols - width {
+            self.grid_mut().col_set(size.cols - width);
+        }
+        let pos = self.grid().pos();
 
         // it doesn't make any sense to wrap if the last column in a row
         // didn't already have contents. don't try to handle the case where a
@@ -906,6 +971,9 @@ impl Screen {
                 }
             }
         } else {
+            if self.mode(MODE_INSERT) {
+                self.grid_mut().insert_cells(width);
+            }
             if self
                 .grid()
                 .drawing_cell(pos)
@@ -1057,7 +1125,23 @@ impl Screen {
         self.grid_mut().col_set(0);
     }
 
+    // SO and SI
+    pub(crate) fn use_charset(&mut self, index: usize) {
+        self.charsets.active = index;
+    }
+
     // escape codes
+
+    // ESC ( and ESC )
+    pub(crate) fn designate_charset(&mut self, index: usize, set: u8) {
+        self.charsets.line_drawing[index] = set == b'0';
+    }
+
+    // ESC E
+    pub(crate) fn nel(&mut self) {
+        self.cr();
+        self.lf();
+    }
 
     // ESC 7
     pub(crate) fn decsc(&mut self) {
@@ -1090,6 +1174,70 @@ impl Screen {
     }
 
     // csi codes
+
+    // CSI ! p
+    pub(crate) fn decstr(&mut self) {
+        for mode in [
+            MODE_HIDE_CURSOR,
+            MODE_INSERT,
+            MODE_NO_WRAP,
+            MODE_APPLICATION_CURSOR,
+            MODE_APPLICATION_KEYPAD,
+        ] {
+            self.clear_mode(mode);
+        }
+        self.attrs = crate::attrs::Attrs::default();
+        self.charsets = Charsets::default();
+        self.saved = Default::default();
+        self.grid_mut().reset_margins();
+    }
+
+    // CSI b
+    pub(crate) fn rep(&mut self, count: u16) {
+        // Only right after a character: anything in between has cleared it.
+        let Some((start, cursor)) = self.last_printed else {
+            return;
+        };
+        if self.grid().pos() != cursor {
+            return;
+        }
+        let Some(cell) = self.grid().drawing_cell(start) else {
+            return;
+        };
+        let text = cell.contents().to_owned();
+        let width = if cell.is_wide() { 2 } else { 1 };
+        if text.is_empty() {
+            return;
+        }
+        // More than a screen full changes nothing, except for the time it takes.
+        let size = self.grid().size();
+        let most = u32::from(size.rows) * u32::from(size.cols);
+        for _ in 0..u32::from(count).min(most) {
+            self.draw_grapheme(&text, width);
+        }
+    }
+
+    // CSI Z
+    pub(crate) fn cbt(&mut self, count: u16) {
+        self.grid_mut().col_tab_back(count);
+    }
+
+    // CSI I
+    pub(crate) fn cht(&mut self, count: u16) {
+        let count = count.min(self.grid().size().cols);
+        for _ in 0..count {
+            self.grid_mut().col_tab();
+        }
+    }
+
+    // CSI h and CSI l
+    pub(crate) fn set_insert(&mut self, insert: bool) {
+        if insert {
+            self.set_mode(MODE_INSERT);
+        } else {
+            self.clear_mode(MODE_INSERT);
+        }
+    }
 
     // CSI @
     pub(crate) fn ich(&mut self, count: u16) {
@@ -1152,6 +1300,7 @@ impl Screen {
             0 => self.grid_mut().erase_all_forward(attrs),
             1 => self.grid_mut().erase_all_backward(attrs),
             2 => self.grid_mut().erase_all(attrs),
+            3 => self.grid_mut().clear_scrollback(),
             _ => unhandled(self),
         }
     }
@@ -1235,9 +1384,17 @@ impl Screen {
             match param {
                 [1] => self.set_mode(MODE_APPLICATION_CURSOR),
                 [6] => self.grid_mut().set_origin_mode(true),
+                [7] => {
+                    // A character in the last column wrapped nothing so far.
+                    if self.mode(MODE_NO_WRAP) {
+                        let col = self.grid().pos().col;
+                        self.grid_mut().col_set(col);
+                    }
+                    self.clear_mode(MODE_NO_WRAP);
+                }
                 [9] => self.set_mouse_mode(MouseProtocolMode::Press),
                 [25] => self.clear_mode(MODE_HIDE_CURSOR),
-                [47] => self.enter_alternate_grid(),
+                [47 | 1047] => self.enter_alternate_grid(),
                 [1000] => {
                     self.set_mouse_mode(MouseProtocolMode::PressRelease);
                 }
@@ -1251,6 +1408,7 @@ impl Screen {
                 [1006] => {
                     self.set_mouse_encoding(MouseProtocolEncoding::Sgr);
                 }
+                [1048] => self.decsc(),
                 [1049] => {
                     self.decsc();
                     self.alternate_grid.clear();
@@ -1272,11 +1430,19 @@ impl Screen {
             match param {
                 [1] => self.clear_mode(MODE_APPLICATION_CURSOR),
                 [6] => self.grid_mut().set_origin_mode(false),
+                [7] => self.set_mode(MODE_NO_WRAP),
                 [9] => self.clear_mouse_mode(MouseProtocolMode::Press),
                 [25] => self.set_mode(MODE_HIDE_CURSOR),
                 [47] => {
                     self.exit_alternate_grid();
                 }
+                [1047] => {
+                    if self.mode(MODE_ALTERNATE_SCREEN) {
+                        self.alternate_grid.clear();
+                    }
+                    self.exit_alternate_grid();
+                }
+                [1048] => self.decrc(),
                 [1000] => {
                     self.clear_mouse_mode(MouseProtocolMode::PressRelease);
                 }
@@ -1353,7 +1519,8 @@ impl Screen {
                 [1] => self.attrs.set_bold(),
                 [2] => self.attrs.set_dim(),
                 [3] => self.attrs.set_italic(true),
-                [4] => self.attrs.set_underline(true),
+                [4 | 21] => self.attrs.set_underline(true),
+                [4, style] => self.attrs.set_underline(*style != 0),
                 [7] => self.attrs.set_inverse(true),
                 [22] => self.attrs.set_normal_intensity(),
                 [23] => self.attrs.set_italic(false),
@@ -1362,7 +1529,7 @@ impl Screen {
                 [n] if (30..=37).contains(n) => {
                     self.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 30);
                 }
-                [38, 2, r, g, b] => {
+                [38, 2, r, g, b] | [38, 2, _, r, g, b, ..] => {
                     self.attrs.fgcolor =
                         crate::Color::Rgb(to_u8!(*r), to_u8!(*g), to_u8!(*b));
                 }
@@ -1391,7 +1558,7 @@ impl Screen {
                 [n] if (40..=47).contains(n) => {
                     self.attrs.bgcolor = crate::Color::Idx(to_u8!(*n) - 40);
                 }
-                [48, 2, r, g, b] => {
+                [48, 2, r, g, b] | [48, 2, _, r, g, b, ..] => {
                     self.attrs.bgcolor =
                         crate::Color::Rgb(to_u8!(*r), to_u8!(*g), to_u8!(*b));
                 }
@@ -1417,6 +1584,23 @@ impl Screen {
                 [49] => {
                     self.attrs.bgcolor = crate::Color::Default;
                 }
+                // The color of underlines isn't shown, but its numbers must
+                // not be taken for other attributes.
+                [58] => match next_param!() {
+                    [2] => {
+                        for _ in 0..3 {
+                            next_param!();
+                        }
+                    }
+                    [5] => {
+                        next_param!();
+                    }
+                    _ => {
+                        unhandled(self);
+                        return;
+                    }
+                },
+                [58, ..] | [59] => {}
                 [n] if (90..=97).contains(n) => {
                     self.attrs.fgcolor = crate::Color::Idx(to_u8!(*n) - 82);
                 }
@@ -1431,6 +1615,20 @@ impl Screen {
     // CSI r
     pub(crate) fn decstbm(&mut self, (top, bottom): (u16, u16)) {
         self.grid_mut().set_scroll_region(top - 1, bottom - 1);
+    }
+}
+
+/// The character that the line drawing set has in place of an ASCII one.
+fn line_drawing(c: char) -> char {
+    const SET: [char; 31] = [
+        '◆', '▒', '␉', '␌', '␍', '␊', '°', '±', '␤', '␋', '┘', '┐', '┌',
+        '└', '┼', '⎺', '⎻', '─', '⎼', '⎽', '├', '┤', '┴', '┬', '│', '≤',
+        '≥', 'π', '≠', '£', '·',
+    ];
+    match c {
+        '_' => '\u{a0}',
+        '`'..='~' => SET[c as usize - '`' as usize],
+        _ => c,
     }
 }
 

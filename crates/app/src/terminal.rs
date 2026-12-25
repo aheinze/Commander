@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel}
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use dualpane_core::i18n::tr;
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
 #[derive(Debug)]
@@ -23,6 +24,8 @@ const READ_SIZE: usize = 16 * 1_024;
 /// and the kernel holds the program back, as in any other terminal.
 const WAITING_EVENTS: usize = 16;
 const FRAME: Duration = Duration::from_millis(16);
+/// Bytes that a program has not read yet, after which it gets no more answers.
+const WAITING_INPUT: usize = 64 * 1_024;
 
 /// Passes events on, at most one per frame and never more than the window keeps
 /// up with. `show` gets a sender for the time it took to work through the event;
@@ -86,9 +89,83 @@ enum TerminalCommand {
 }
 
 pub struct TerminalSession {
+    program: Program,
     commands: Option<Sender<TerminalCommand>>,
+    waiting: Arc<AtomicUsize>,
     shutdown: Sender<()>,
     workers: Vec<JoinHandle<()>>,
+}
+
+/// What runs in the terminal itself.
+enum Program {
+    Shell(u32),
+    /// Nobody can tell from here what runs at the other end.
+    Ssh(String),
+}
+
+/// A line of `/proc/PID/stat`.
+struct Process {
+    name: String,
+    state: String,
+    group: i32,
+    session: i32,
+    /// The group that the terminal currently belongs to.
+    foreground: i32,
+}
+
+impl Process {
+    fn read(id: u32) -> Option<Self> {
+        let stat = std::fs::read(format!("/proc/{id}/stat")).ok()?;
+        let stat = String::from_utf8_lossy(&stat);
+        // The name can hold spaces and parentheses itself.
+        let (start, rest) = stat.rsplit_once(')')?;
+        let name = start.split_once('(')?.1;
+        let mut fields = rest.split_whitespace();
+        let state = fields.next()?.to_owned();
+        let mut number = |skipped| fields.nth(skipped)?.parse().ok();
+        Some(Self {
+            name: name.chars().filter(|letter| !letter.is_control()).collect(),
+            state,
+            group: number(1)?,
+            session: number(0)?,
+            foreground: number(1)?,
+        })
+    }
+}
+
+/// The jobs of a shell: what runs in front, then what was stopped or sent to
+/// the background. A shell starts each in a process group of its own, which
+/// tells them from the helpers of a prompt.
+fn jobs(shell: u32) -> Vec<String> {
+    let Some(process) = Process::read(shell) else {
+        return Vec::new();
+    };
+    let mut jobs: Vec<(i32, String)> = Vec::new();
+    let children = std::fs::read_to_string(format!("/proc/{shell}/task/{shell}/children"));
+    for child in children
+        .unwrap_or_default()
+        .split_whitespace()
+        .filter_map(|id| Process::read(id.parse().ok()?))
+    {
+        if child.state != "Z"
+            && child.session == process.session
+            && child.group != process.group
+            && jobs.iter().all(|(group, _)| *group != child.group)
+        {
+            jobs.push((child.group, child.name));
+        }
+    }
+    let foreground = process.foreground;
+    if foreground > 0
+        && foreground != process.group
+        && jobs.iter().all(|(group, _)| *group != foreground)
+    {
+        let leader = u32::try_from(foreground).ok().and_then(Process::read);
+        let name = leader.map_or_else(|| tr("unknown").to_owned(), |leader| leader.name);
+        jobs.push((foreground, name));
+    }
+    jobs.sort_by_key(|(group, _)| *group != foreground);
+    jobs.into_iter().map(|(_, name)| name).collect()
 }
 
 // Also cleans up if any of the worker threads fails to start. Spawn itself runs
@@ -120,7 +197,7 @@ impl TerminalSession {
         let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/sh".into());
         let mut command = CommandBuilder::new(shell);
         command.cwd(cwd);
-        Self::spawn_command(command, Some(cwd.to_owned()))
+        Self::spawn_command(command, Some(cwd.to_owned()), None)
     }
 
     /// Launches an interactive SSH session directly into a remote SFTP host and folder.
@@ -137,14 +214,16 @@ impl TerminalSession {
             Some(user) => format!("{user}@{}", target.host),
             None => target.host.clone(),
         };
+        let name = format!("ssh {destination}");
         command.arg(destination);
         command.arg(target.remote_shell_command());
-        Self::spawn_command(command, None)
+        Self::spawn_command(command, None, Some(name))
     }
 
     fn spawn_command(
         mut command: CommandBuilder,
         mut cwd: Option<std::path::PathBuf>,
+        ssh: Option<String>,
     ) -> Result<(Self, Receiver<TerminalEvent>), String> {
         let pty = native_pty_system()
             .openpty(PtySize {
@@ -171,6 +250,8 @@ impl TerminalSession {
             .map_err(|error| error.to_string())?;
         resize(&*pty.master, 28, 120);
         let (commands, requests) = channel::<TerminalCommand>();
+        let waiting = Arc::new(AtomicUsize::new(0));
+        let written = Arc::clone(&waiting);
         let (shutdown, stopping) = channel();
         let (events, output) = sync_channel(WAITING_EVENTS);
         let output_reader = events.clone();
@@ -211,6 +292,7 @@ impl TerminalSession {
                             {
                                 break;
                             }
+                            written.fetch_sub(bytes.len(), Ordering::AcqRel);
                         }
                         TerminalCommand::Resize { rows, cols } => {
                             resize(&*pty.master, rows, cols);
@@ -221,10 +303,12 @@ impl TerminalSession {
             .map_err(|error| error.to_string())?;
         // Follow the local shell itself. Foreground programs and arbitrary
         // text printed by a remote process cannot redirect a file pane.
-        let proc_cwd = child
-            .0
-            .as_ref()
-            .and_then(|process| process.process_id())
+        let id = child.0.as_ref().and_then(|process| process.process_id());
+        let program = match (ssh, id) {
+            (Some(name), _) => Program::Ssh(name),
+            (None, id) => Program::Shell(id.unwrap_or(0)),
+        };
+        let proc_cwd = id
             .filter(|_| cfg!(target_os = "linux") && cwd.is_some())
             .map(|pid| format!("/proc/{pid}/cwd"));
         let wait_worker = thread::Builder::new()
@@ -279,7 +363,9 @@ impl TerminalSession {
             .map_err(|error| error.to_string())?;
         Ok((
             Self {
+                program,
                 commands: Some(commands),
+                waiting,
                 shutdown,
                 workers: vec![reader_worker, writer_worker, wait_worker],
             },
@@ -287,9 +373,27 @@ impl TerminalSession {
         ))
     }
 
+    /// Commands that end with the terminal, by name. A shell that waits for
+    /// input has none.
+    pub fn running(&self) -> Vec<String> {
+        match &self.program {
+            Program::Shell(id) => jobs(*id),
+            Program::Ssh(name) => vec![name.clone()],
+        }
+    }
+
     pub fn send(&self, bytes: &[u8]) {
         if let Some(commands) = &self.commands {
+            self.waiting.fetch_add(bytes.len(), Ordering::AcqRel);
             let _ = commands.send(TerminalCommand::Input(bytes.to_vec()));
+        }
+    }
+
+    /// Answers a question of the program. Unlike what the user types, answers
+    /// that nobody reads are dropped instead of piling up.
+    pub fn reply(&self, bytes: &[u8]) {
+        if !bytes.is_empty() && self.waiting.load(Ordering::Acquire) < WAITING_INPUT {
+            self.send(bytes);
         }
     }
 
@@ -328,7 +432,7 @@ mod tests {
     fn shell(script: &str) -> (TerminalSession, Receiver<TerminalEvent>) {
         let mut command = CommandBuilder::new("/bin/sh");
         command.args(["-c", script]);
-        TerminalSession::spawn_command(command, None).unwrap()
+        TerminalSession::spawn_command(command, None, None).unwrap()
     }
 
     /// Everything until the end, which has to come in time.
@@ -369,6 +473,48 @@ mod tests {
         let started = Instant::now();
         assert_eq!(printed(&events), b"finished");
         assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn only_a_shell_with_jobs_has_commands_running() {
+        let mut command = CommandBuilder::new("/bin/sh");
+        command.args(["-i"]);
+        command.env("PS1", "$ ");
+        command.env("ENV", "");
+        let (session, events) = TerminalSession::spawn_command(command, None, None).unwrap();
+        thread::spawn(move || events.iter().count());
+        let become_running = |expected: &[&str]| {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while session.running() != expected {
+                let running = session.running();
+                assert!(Instant::now() < deadline, "{running:?} not {expected:?}");
+                thread::sleep(Duration::from_millis(20));
+            }
+        };
+        become_running(&[]);
+        session.send(b"sleep 200\r");
+        become_running(&["sleep"]);
+        // Stopped, like an editor that still holds a file. It stays listed.
+        session.send(b"\x1a");
+        thread::sleep(Duration::from_millis(300));
+        become_running(&["sleep"]);
+        session.send(b"cat | tail\r");
+        become_running(&["cat", "sleep"]);
+        session.send(b"\x03");
+        become_running(&["sleep"]);
+        session.send(b"kill -9 %1\r");
+        become_running(&[]);
+    }
+
+    #[test]
+    fn answers_that_nobody_reads_do_not_pile_up() {
+        let (session, _events) = shell("sleep 30");
+        let answer = [b'x'; 1_024];
+        for _ in 0..10_000 {
+            session.reply(&answer);
+        }
+        let waiting = session.waiting.load(Ordering::Acquire);
+        assert!(waiting <= WAITING_INPUT + answer.len(), "{waiting}");
     }
 
     #[test]
@@ -417,7 +563,7 @@ mod tests {
     fn shutdown_is_nonblocking_and_reaps_a_child_that_ignores_hup() {
         let mut command = CommandBuilder::new("/bin/sh");
         command.args(["-c", "trap '' HUP; printf READY; exec sleep 30"]);
-        let (mut session, events) = TerminalSession::spawn_command(command, None).unwrap();
+        let (mut session, events) = TerminalSession::spawn_command(command, None, None).unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut output = Vec::new();
         while !String::from_utf8_lossy(&output).contains("READY") {

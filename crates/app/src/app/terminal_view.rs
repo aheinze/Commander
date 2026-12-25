@@ -6,6 +6,8 @@ use super::*;
 mod terminal_find;
 #[path = "terminal_paths.rs"]
 mod terminal_paths;
+#[path = "terminal_replies.rs"]
+mod terminal_replies;
 #[path = "terminal_tabs.rs"]
 mod terminal_tabs;
 use terminal_tabs::TerminalTabs;
@@ -23,7 +25,7 @@ pub(super) struct TerminalSelection {
 }
 
 pub(super) struct TerminalScreenState {
-    pub(super) parser: vt100::Parser,
+    pub(super) parser: vt100::Parser<terminal_replies::Replies>,
     pub(super) selection: Option<TerminalSelection>,
     find: terminal_find::Matches,
     pub(super) revision: u64,
@@ -32,17 +34,19 @@ pub(super) struct TerminalScreenState {
 impl TerminalScreenState {
     pub(super) fn new() -> Self {
         Self {
-            parser: vt100::Parser::new(28, 120, 10_000),
+            parser: vt100::Parser::new_with_callbacks(28, 120, 10_000, Default::default()),
             selection: None,
             find: Default::default(),
             revision: 0,
         }
     }
 
-    pub(super) fn process(&mut self, bytes: &[u8]) {
+    /// Shows output, and returns what to type in answer to questions in it.
+    pub(super) fn process(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.parser.process(bytes);
         self.find.dirty = true;
         self.revision = self.revision.wrapping_add(1);
+        self.parser.callbacks_mut().take()
     }
 
     pub(super) fn resize(&mut self, rows: u16, cols: u16) -> bool {
@@ -210,8 +214,8 @@ fn draw_terminal_preedit(
         return;
     };
     let cursor = terminal_cursor_area(&screen.borrow());
-    let background = terminal_rgba(area, "carelo_void", (0.075, 0.086, 0.082));
-    let foreground = terminal_rgba(area, "carelo_text", (0.84, 0.86, 0.84));
+    let background = terminal_rgba(area, TERMINAL_BACKGROUND);
+    let foreground = terminal_rgba(area, TERMINAL_FOREGROUND);
     let layout = terminal_text_layout(&area.pango_context(), text, false, false);
     let width = f64::from(layout.pixel_size().0);
     let x = f64::from(cursor.x())
@@ -248,10 +252,14 @@ pub(super) fn terminal_point_selected(selection: TerminalSelection, point: Termi
     point >= start && point <= end
 }
 
-pub(super) fn terminal_rgba(
+/// Colors of the theme, each with the one to use when it has none.
+const TERMINAL_BACKGROUND: (&str, (f64, f64, f64)) = ("carelo_void", (0.075, 0.086, 0.082));
+const TERMINAL_FOREGROUND: (&str, (f64, f64, f64)) = ("carelo_text", (0.84, 0.86, 0.84));
+const TERMINAL_ACCENT: (&str, (f64, f64, f64)) = ("carelo_accent", (0.10, 0.55, 0.96));
+
+fn terminal_rgba(
     area: &gtk::DrawingArea,
-    name: &str,
-    fallback: (f64, f64, f64),
+    (name, fallback): (&str, (f64, f64, f64)),
 ) -> (f64, f64, f64) {
     #[allow(deprecated)]
     area.style_context()
@@ -329,9 +337,9 @@ pub(super) fn draw_terminal(
     height: i32,
     active: &ActiveTerminalScreen,
 ) {
-    let background = terminal_rgba(area, "carelo_void", (0.075, 0.086, 0.082));
-    let foreground = terminal_rgba(area, "carelo_text", (0.84, 0.86, 0.84));
-    let accent = terminal_rgba(area, "carelo_accent", (0.10, 0.55, 0.96));
+    let background = terminal_rgba(area, TERMINAL_BACKGROUND);
+    let foreground = terminal_rgba(area, TERMINAL_FOREGROUND);
+    let accent = terminal_rgba(area, TERMINAL_ACCENT);
     context.set_source_rgb(background.0, background.1, background.2);
     context.rectangle(0.0, 0.0, f64::from(width), f64::from(height));
     let _ = context.fill();
@@ -1060,7 +1068,8 @@ impl TerminalWidgets {
                 if let Some(screen) = active_screen.borrow().as_ref() {
                     let mut screen = screen.borrow_mut();
                     let (rows, cols) = screen.parser.screen().size();
-                    screen.parser = vt100::Parser::new(rows, cols, 10_000);
+                    let replies = std::mem::take(screen.parser.callbacks_mut());
+                    screen.parser = vt100::Parser::new_with_callbacks(rows, cols, 10_000, replies);
                     screen.selection = None;
                     screen.revision = screen.revision.wrapping_add(1);
                     surface.queue_draw();
@@ -1181,6 +1190,11 @@ impl TerminalWidgets {
         }
 
         if self.rendered_revision.replace(model.terminal_revision) != model.terminal_revision {
+            for tab in &model.terminal_tabs {
+                let mut screen = tab.screen.borrow_mut();
+                let replies = screen.parser.callbacks_mut();
+                replies.surface.set(Some(&self.surface));
+            }
             self.tabs.render(
                 &model.terminal_tabs,
                 model.active_terminal,
@@ -1271,6 +1285,76 @@ mod tests {
         "👩🏽‍❤️‍💋‍👨🏻",
         "🏴\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
     ];
+
+    /// The screen of a small terminal after this output.
+    fn drawn(output: &str) -> String {
+        let mut screen = TerminalScreenState::new();
+        screen.resize(5, 20);
+        screen.process(output.as_bytes());
+        screen.parser.screen().contents()
+    }
+
+    #[test]
+    fn terminal_places_text_where_programs_put_it() {
+        // btop moves with `f`, ncurses repeats characters and draws boxes with
+        // a second character set, and `dialog` tabs backwards.
+        assert_eq!(drawn("\x1b[2;3fA\x1b[1;1fB"), "B\n  A");
+        assert_eq!(drawn("=\x1b[9b|"), "==========|");
+        assert_eq!(drawn("字\x1b[2b"), "字字字");
+        assert_eq!(drawn("a\r\x1b[3bb"), "b", "nothing to repeat");
+        assert_eq!(drawn("\x1b(0lqk\x1b[2b\x1b(Blqk"), "┌─┐┐┐lqk");
+        assert_eq!(drawn("\x1b)0q\x0eq\x0fq"), "q─q");
+        assert_eq!(drawn("abcdefghijklmnop\x1b[Z#"), "abcdefgh#jklmnop");
+        assert_eq!(drawn("\x1b[2I#\x1b[2Z*"), "        *       #");
+        assert_eq!(drawn("one\x1b[s two\x1b[u!"), "one!two");
+        assert_eq!(drawn("a\x1bDb\x1bEc"), "a\n b\nc");
+        assert_eq!(drawn("world\r\x1b[4hhello \x1b[4l"), "hello world");
+        // Scroll regions: setting one goes to the top left, a wrong one does
+        // nothing, and nothing outside of one moves its lines.
+        assert_eq!(drawn("\x1b[2;4rA"), "A");
+        assert_eq!(drawn("ab\x1b[4;2rc"), "abc");
+        assert_eq!(drawn("\x1b[3;1Hin\x1b[2;4r\x1bM"), "\n\nin");
+        assert_eq!(
+            drawn("\x1b[3;1Hin\x1b[2;4r\x1b[5;1H\x1b[9L\x1b[9M"),
+            "\n\nin"
+        );
+        assert_eq!(
+            drawn("1\r\n2\r\n3\r\n4\x1b[2;3r\x1b[2;1H\x1b[L"),
+            "1\n\n2\n4"
+        );
+        // The corner of a full screen must not scroll it.
+        let row = "0123456789".repeat(2);
+        assert_eq!(drawn(&format!("{row}!")), format!("{row}!"));
+        assert_eq!(
+            drawn(&format!("\x1b[?7l{row}!?\x1b[?7h")),
+            format!("{}?", &row[..19])
+        );
+        // Endless repeats end with the screen.
+        assert_eq!(drawn("x\x1b[65535by").lines().count(), 1);
+    }
+
+    #[test]
+    fn terminal_state_of_one_program_does_not_reach_the_next() {
+        // Line drawing in a full-screen program, left without switching back.
+        assert_eq!(drawn("$ \x1b[?1049h\x1b(0\x1b7q\x1b[?1049lq"), "$ q");
+        assert_eq!(drawn("\x1b(0\x1b[4h\x1b[?7l\x1b[2;3r\x1b[!pq"), "q");
+        // `clear` also empties the scrollback.
+        let mut screen = TerminalScreenState::new();
+        screen.process("line\r\n".repeat(100).as_bytes());
+        assert!(screen.parser.screen().history_len() > 0);
+        screen.process(b"\x1b[H\x1b[2J\x1b[3J");
+        assert_eq!(screen.parser.screen().history_len(), 0);
+    }
+
+    #[test]
+    fn terminal_underline_styles_do_not_change_other_attributes() {
+        let mut screen = TerminalScreenState::new();
+        screen.process(b"\x1b[4:3;58;2;1;7;3mA\x1b[4:0;58:5:1mB\x1b[59;38:2::9:8:7mC");
+        let cell = |col| screen.parser.screen().cell(0, col).unwrap();
+        assert!(cell(0).underline() && !cell(1).underline());
+        assert!((0..3).all(|col| !cell(col).inverse() && !cell(col).bold() && !cell(col).italic()));
+        assert_eq!(cell(2).fgcolor(), vt100::Color::Rgb(9, 8, 7));
+    }
 
     #[test]
     fn terminal_emoji_keep_two_columns_across_pty_chunks() {

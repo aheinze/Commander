@@ -207,6 +207,11 @@ impl Grid {
         self.scrollback_offset = rows.min(self.scrollback.len());
     }
 
+    pub fn clear_scrollback(&mut self) {
+        self.scrollback.clear();
+        self.scrollback_offset = 0;
+    }
+
     pub fn write_contents(&self, contents: &mut String) {
         let mut wrapping = false;
         for row in self.visible_rows() {
@@ -550,7 +555,10 @@ impl Grid {
     }
 
     pub fn insert_lines(&mut self, count: u16) {
-        for _ in 0..count {
+        if !self.in_scroll_region() {
+            return;
+        }
+        for _ in 0..(count.min(self.scroll_bottom - self.pos.row + 1)) {
             self.rows.remove(usize::from(self.scroll_bottom));
             self.rows.insert(usize::from(self.pos.row), self.new_row());
             // self.scroll_bottom is maintained to always be a valid row
@@ -559,7 +567,10 @@ impl Grid {
     }
 
     pub fn delete_lines(&mut self, count: u16) {
-        for _ in 0..(count.min(self.size.rows - self.pos.row)) {
+        if !self.in_scroll_region() {
+            return;
+        }
+        for _ in 0..(count.min(self.scroll_bottom - self.pos.row + 1)) {
             self.rows
                 .insert(usize::from(self.scroll_bottom) + 1, self.new_row());
             self.rows.remove(usize::from(self.pos.row));
@@ -596,15 +607,12 @@ impl Grid {
 
     pub fn set_scroll_region(&mut self, top: u16, bottom: u16) {
         let bottom = bottom.min(self.size().rows - 1);
-        if top < bottom {
-            self.scroll_top = top;
-            self.scroll_bottom = bottom;
-        } else {
-            self.scroll_top = 0;
-            self.scroll_bottom = self.size().rows - 1;
+        if top >= bottom {
+            return;
         }
-        self.pos.row = self.scroll_top;
-        self.pos.col = 0;
+        self.scroll_top = top;
+        self.scroll_bottom = bottom;
+        self.set_pos(Pos { row: 0, col: 0 });
     }
 
     fn in_scroll_region(&self) -> bool {
@@ -613,6 +621,27 @@ impl Grid {
 
     fn scroll_region_active(&self) -> bool {
         self.scroll_top != 0 || self.scroll_bottom != self.size.rows - 1
+    }
+
+    pub fn origin_mode(&self) -> bool {
+        self.origin_mode
+    }
+
+    pub fn reported_pos(&self) -> (u16, u16) {
+        let top = if self.origin_mode { self.scroll_top } else { 0 };
+        (
+            self.pos.row.saturating_sub(top),
+            self.pos.col.min(self.size.cols - 1),
+        )
+    }
+
+    /// Back to the whole screen, without moving the cursor.
+    pub fn reset_margins(&mut self) {
+        self.scroll_top = 0;
+        self.scroll_bottom = self.size.rows - 1;
+        self.origin_mode = false;
+        self.saved_pos = Pos::default();
+        self.saved_origin_mode = false;
     }
 
     pub fn set_origin_mode(&mut self, mode: bool) {
@@ -651,7 +680,9 @@ impl Grid {
         let extra_lines = count.saturating_sub(self.pos.row);
         self.pos.row = self.pos.row.saturating_sub(count);
         let lines = self.row_clamp_top(in_scroll_region);
-        self.scroll_down(lines + extra_lines);
+        if in_scroll_region {
+            self.scroll_down(lines + extra_lines);
+        }
     }
 
     pub fn row_set(&mut self, i: u16) {
@@ -676,6 +707,11 @@ impl Grid {
         self.pos.col -= self.pos.col % 8;
         self.pos.col += 8;
         self.col_clamp();
+    }
+
+    pub fn col_tab_back(&mut self, count: u16) {
+        let stop = self.pos.col.min(self.size.cols - 1).div_ceil(8);
+        self.pos.col = stop.saturating_sub(count) * 8;
     }
 
     pub fn col_set(&mut self, i: u16) {

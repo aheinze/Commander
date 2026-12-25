@@ -6831,12 +6831,18 @@ msgstr[0] "{count} entfernte Anfrage"
 msgstr[1] "{count} entfernte Anfragen"
 
 #: crates/app/src/app/shutdown.rs
-msgid "Close Commander while work is running?"
-msgstr "Commander schließen, obwohl noch Vorgänge laufen?"
+msgid "{count} terminal command ({names})"
+msgid_plural "{count} terminal commands ({names})"
+msgstr[0] "{count} Terminalbefehl ({names})"
+msgstr[1] "{count} Terminalbefehle ({names})"
 
 #: crates/app/src/app/shutdown.rs
 msgid "Closing will cancel active operations and connections. Completed transfers are kept; unfinished work remains available in Recovery."
 msgstr "Beim Schließen werden laufende Vorgänge und Verbindungen abgebrochen. Abgeschlossene Übertragungen bleiben erhalten; Unvollendetes finden Sie weiterhin unter „Wiederherstellung“."
+
+#: crates/app/src/app/shutdown.rs
+msgid "Close Commander while work is running?"
+msgstr "Commander schließen, obwohl noch Vorgänge laufen?"
 
 #: crates/app/src/app/shutdown.rs
 msgid "Currently running: {active_parts}."
@@ -6849,6 +6855,10 @@ msgstr "Weiterarbeiten"
 #: crates/app/src/app/shutdown.rs
 msgid "Cancel operations and quit"
 msgstr "Vorgänge abbrechen und beenden"
+
+#: crates/app/src/app/shutdown.rs
+msgid "Stop and quit"
+msgstr "Alles beenden"
 
 #: crates/app/src/app/shutdown.rs
 msgid "Commander — Stopping operations…"
@@ -6976,6 +6986,34 @@ msgstr "Elemente mit der Farbmarkierung „{label}“ anzeigen"
 msgid "Browse, restore, or empty trashed files"
 msgstr "Dateien im Papierkorb ansehen, wiederherstellen oder endgültig löschen"
 
+#: crates/app/src/app/terminal_close.rs
+msgid "This command will be stopped: {names}"
+msgid_plural "These commands will be stopped: {names}"
+msgstr[0] "Dieser Befehl wird beendet: {names}"
+msgstr[1] "Diese Befehle werden beendet: {names}"
+
+#: crates/app/src/app/terminal_close.rs
+msgid "Close terminal while a command is running?"
+msgstr "Terminal schließen, obwohl noch ein Befehl läuft?"
+
+#: crates/app/src/app/terminal_close.rs
+#: crates/app/src/app/terminal_tabs.rs
+msgid "Close terminal"
+msgstr "Terminal schließen"
+
+#: crates/app/src/app/terminal_close.rs
+msgid "Close all terminals while commands are running?"
+msgstr "Alle Terminals schließen, obwohl noch Befehle laufen?"
+
+#: crates/app/src/app/terminal_close.rs
+#: crates/app/src/app/terminal_tabs.rs
+msgid "Close all terminals"
+msgstr "Alle Terminals schließen"
+
+#: crates/app/src/app/terminal_close.rs
+msgid "Keep open"
+msgstr "Geöffnet lassen"
+
 #: crates/app/src/app/terminal_find.rs
 msgid "Find in terminal…"
 msgstr "Im Terminal suchen …"
@@ -7043,10 +7081,6 @@ msgstr "Hält den aktiven Dateibereich auf dem Stand dieser lokalen Shell"
 #: crates/app/src/app/terminal_tabs.rs
 msgid "Insert cd to active folder"
 msgstr "cd zum aktiven Ordner einfügen"
-
-#: crates/app/src/app/terminal_tabs.rs
-msgid "Close all terminals"
-msgstr "Alle Terminals schließen"
 
 #: crates/app/src/app/terminal_tabs.rs
 msgid "Find in terminal · Ctrl+Shift+F"
@@ -8625,6 +8659,7 @@ msgid "{path} is no longer a directory. Compare again."
 msgstr "{path} ist kein Ordner mehr. Vergleichen Sie erneut."
 
 #: crates/app/src/features/compare.rs
+#: crates/app/src/terminal.rs
 msgid "unknown"
 msgstr "unbekannt"
 
