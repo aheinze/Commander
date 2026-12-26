@@ -189,6 +189,31 @@ fn gtk_breadcrumbs_navigate_exactly_and_preserve_location_edits() {
     });
     assert_eq!(app.model().pane(PaneId::Left).selection.len(), 1);
 
+    // The pencil follows the path and opens the same field.
+    let stack = app.widgets().panes[0].breadcrumb_stack.clone();
+    wait_until(|| !stack.is_transition_running());
+    {
+        let widgets = app.widgets();
+        let pane = &widgets.panes[0];
+        let pencil = pane.breadcrumb_edit.compute_bounds(&pane.root).unwrap();
+        let current = descendants::<gtk::Button>(pane.breadcrumb_box.upcast_ref())
+            .pop()
+            .unwrap()
+            .compute_bounds(&pane.root)
+            .unwrap();
+        let gap = pencil.x() - (current.x() + current.width());
+        assert!((0.0..=8.0).contains(&gap), "gap beside the path: {gap}");
+        let tip = pane.breadcrumb_edit.tooltip_text().unwrap();
+        assert!(tip.starts_with(&leaf.to_string()) && tip.contains("Ctrl+L"));
+    }
+    snapshot(&app, "breadcrumbs-pencil");
+    click_pencil(&app, PaneId::Left, &leaf);
+    wait_until(|| !stack.is_transition_running());
+    snapshot(&app, "breadcrumbs-pencil-editing");
+    entry.set_text(&root.to_string());
+    entry.emit_activate();
+    wait_until(|| ready(&app, &root) && app.widgets().panes[0].breadcrumb_edit.is_mapped());
+
     let deep = fixture.path().join("One/Two/Three/Four/Five/Six");
     std::fs::create_dir_all(&deep).unwrap();
     let deep = VPath::from(deep);
@@ -258,6 +283,16 @@ fn gtk_breadcrumbs_navigate_exactly_and_preserve_location_edits() {
         pane.breadcrumb_stack.width()
     );
     assert!(overflow_bounds.x() >= 0.0 && pane.breadcrumb_overflow.is_mapped());
+    let pencil_bounds = pane
+        .breadcrumb_edit
+        .compute_bounds(&pane.breadcrumb_stack)
+        .unwrap();
+    assert!(
+        pencil_bounds.x() >= current_bounds.x() + current_bounds.width()
+            && pencil_bounds.x() + pencil_bounds.width()
+                <= pane.breadcrumb_stack.width() as f32 + 1.0,
+        "Pencil bounds {pencil_bounds:?} beside {current_bounds:?}"
+    );
     drop(widgets);
     snapshot(&app, "breadcrumbs-narrow");
     app.widget().set_default_size(900, 540);
@@ -271,6 +306,7 @@ fn gtk_breadcrumbs_navigate_exactly_and_preserve_location_edits() {
     for control in [
         current.upcast_ref::<gtk::Widget>(),
         pane.breadcrumb_overflow.upcast_ref(),
+        pane.breadcrumb_edit.upcast_ref(),
     ] {
         let bounds = control.compute_bounds(&pane.root).unwrap();
         assert!(bounds.x() >= 0.0 && bounds.x() + bounds.width() <= pane.root.width() as f32 + 1.0);
@@ -292,6 +328,14 @@ fn gtk_breadcrumbs_navigate_exactly_and_preserve_location_edits() {
         app.model().pane(PaneId::Right).current_directory(),
         &VPath::from(fixture.path())
     );
+
+    // So must the pencil of the inactive pane.
+    app.emit(AppMsg::ActivatePane(PaneId::Left));
+    wait_until(|| app.model().active_pane == PaneId::Left);
+    click_pencil(&app, PaneId::Right, &VPath::from(fixture.path()));
+    assert!(app.widgets().panes[0].breadcrumb_edit.is_mapped());
+    app.emit(AppMsg::CancelLocation(PaneId::Right));
+    wait_until(|| app.widgets().panes[1].breadcrumb_edit.is_mapped());
 
     #[cfg(unix)]
     {
@@ -335,6 +379,25 @@ fn ready(app: &relm4::Controller<AppModel>, path: &VPath) -> bool {
     let model = app.model();
     let state = model.pane(PaneId::Left);
     !state.loading && state.current_directory() == path
+}
+
+/// Clicks the pencil of a pane and checks that its path is ready to be replaced.
+fn click_pencil(app: &relm4::Controller<AppModel>, pane: PaneId, path: &VPath) {
+    let pencil = app.widgets().panes[pane.index()].breadcrumb_edit.clone();
+    pencil.emit_clicked();
+    let entry = app.widgets().panes[pane.index()].path_entry.clone();
+    wait_until(|| {
+        let text = entry.text();
+        app.model().active_pane == pane
+            && entry.is_mapped()
+            && text == path.to_string()
+            && entry.selection_bounds() == Some((0, text.chars().count() as i32))
+    });
+    assert!(
+        gtk::prelude::GtkWindowExt::focus(app.widget())
+            .is_some_and(|focus| focus.is_ancestor(&entry)),
+        "The path must take the keyboard"
+    );
 }
 
 fn click_crumb(app: &relm4::Controller<AppModel>, path: &VPath) {

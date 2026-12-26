@@ -296,8 +296,10 @@ rules; the implementation lives in `crates/app/src/app/notifications.rs`.
 The top bar provides Back, Forward, Parent folder, and Refresh controls. Back and
 Forward are disabled when no history is available. Refresh shows a spinner while
 the active pane loads or filters files. The folder title follows the active pane,
-including the last Miller column. Click the title or its pencil to edit the
-location, or press **Ctrl+L**.
+including the last Miller column.
+
+To edit the location of a pane, click the pencil after the path above its files. For
+the active pane you can also click the folder title or press **Ctrl+L**.
 
 Drag the empty space beside the folder title or the sidebar's window controls to
 move the window. These areas also support the desktop's standard titlebar gestures,

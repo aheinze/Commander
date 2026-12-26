@@ -325,6 +325,7 @@ pub(super) struct PaneWidgets {
     pub(super) breadcrumb_stack: gtk::Stack,
     pub(super) breadcrumb_box: gtk::Box,
     pub(super) breadcrumb_overflow: gtk::MenuButton,
+    pub(super) breadcrumb_edit: gtk::Button,
     pub(super) path_entry: gtk::Entry,
     location_display: String,
     location_focus: gtk::EventControllerFocus,
@@ -593,8 +594,9 @@ impl PaneWidgets {
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .min_content_width(1)
-            .propagate_natural_width(false)
-            .hexpand(true)
+            // Only as wide as the path, so that the pencil follows it.
+            .propagate_natural_width(true)
+            .hexpand(false)
             .child(&breadcrumb_box)
             .build();
         breadcrumb_scrolled
@@ -620,6 +622,11 @@ impl PaneWidgets {
         let breadcrumb_row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         breadcrumb_row.append(&breadcrumb_overflow);
         breadcrumb_row.append(&breadcrumb_scrolled);
+        let breadcrumb_edit = gtk::Button::from_icon_name("commander-pencil-symbolic");
+        breadcrumb_edit.add_css_class("flat");
+        breadcrumb_edit.add_css_class("breadcrumb-edit");
+        breadcrumb_edit.set_valign(gtk::Align::Center);
+        breadcrumb_row.append(&breadcrumb_edit);
         let breadcrumb_stack = gtk::Stack::new();
         breadcrumb_stack.set_hexpand(true);
         breadcrumb_stack.set_hhomogeneous(false);
@@ -664,6 +671,13 @@ impl PaneWidgets {
         root.append(&glob_revealer);
 
         connect_button(&up, sender, move || AppMsg::Up(pane));
+        {
+            let input = sender.input_sender().clone();
+            breadcrumb_edit.connect_clicked(move |_| {
+                let _ = input.send(AppMsg::ActivatePane(pane));
+                let _ = input.send(AppMsg::ExecuteCommand(CommandId::FocusLocation));
+            });
+        }
         {
             let input = sender.input_sender().clone();
             let location = Rc::clone(&pane_drag);
@@ -1027,6 +1041,7 @@ impl PaneWidgets {
             breadcrumb_stack,
             breadcrumb_box,
             breadcrumb_overflow,
+            breadcrumb_edit,
             path_entry,
             location_display: String::new(),
             location_focus,
@@ -1248,6 +1263,7 @@ impl PaneWidgets {
             }
         }
         let path = archives.display(state.current_directory()).to_string();
+        topbar::describe_location_button(&self.breadcrumb_edit, &path, &self.keymap);
         self.location_display.clone_from(&path);
         if !self.location_focus.contains_focus() && self.path_entry.text().as_str() != path {
             self.path_entry.set_text(&path);

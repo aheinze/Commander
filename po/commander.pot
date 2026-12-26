@@ -7129,6 +7129,16 @@ msgid "Select terminal text to copy"
 msgstr ""
 
 #: crates/app/src/app/topbar.rs
+msgid ""
+"{path}\n"
+"Edit location · {shortcut}"
+msgstr ""
+
+#: crates/app/src/app/topbar.rs
+msgid "Edit location: {path}"
+msgstr ""
+
+#: crates/app/src/app/topbar.rs
 msgid "Forward"
 msgstr ""
 
@@ -7269,16 +7279,6 @@ msgstr ""
 
 #: crates/app/src/app/topbar.rs
 msgid "More actions · command palette {shortcut}"
-msgstr ""
-
-#: crates/app/src/app/topbar.rs
-msgid ""
-"{path}\n"
-"Edit location · {shortcut}"
-msgstr ""
-
-#: crates/app/src/app/topbar.rs
-msgid "Edit location: {path}"
 msgstr ""
 
 #: crates/app/src/app/topbar.rs

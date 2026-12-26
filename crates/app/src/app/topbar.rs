@@ -60,7 +60,6 @@ pub(super) struct TopBarWidgets {
     window_controls: gtk::WindowControls,
     pub(super) title: gtk::Label,
     location: gtk::Button,
-    edit_icon: gtk::Image,
     pub(super) filter_button: gtk::Button,
     search_label: gtk::Label,
     #[cfg(test)]
@@ -250,6 +249,20 @@ pub(super) fn toggle_row(button: gtk::ToggleButton, label: &'static str) -> gtk:
     button
 }
 
+/// Names a button that turns the path into a text field.
+pub(super) fn describe_location_button(button: &gtk::Button, path: &str, keymap: &Keymap) {
+    let shortcut = keymap.binding_label(CommandId::FocusLocation);
+    button.set_tooltip_text(Some(&tr!(
+        "{path}\nEdit location · {shortcut}",
+        path,
+        shortcut
+    )));
+    button.update_property(&[gtk::accessible::Property::Label(&tr!(
+        "Edit location: {path}",
+        path
+    ))]);
+}
+
 impl TopBarWidgets {
     pub(super) fn new(window: &adw::ApplicationWindow, sender: &ComponentSender<AppModel>) -> Self {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -333,12 +346,7 @@ impl TopBarWidgets {
         title.set_width_chars(1);
         title.set_max_width_chars(32);
         title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        let location_content = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let edit_icon = gtk::Image::from_icon_name("commander-pencil-symbolic");
-        edit_icon.add_css_class("toolbar-edit-icon");
-        location_content.append(&title);
-        location_content.append(&edit_icon);
-        location.set_child(Some(&location_content));
+        location.set_child(Some(&title));
         connect_button(&location, sender, || {
             AppMsg::ExecuteCommand(CommandId::FocusLocation)
         });
@@ -725,7 +733,6 @@ impl TopBarWidgets {
             window_controls,
             title,
             location,
-            edit_icon,
             filter_button,
             search_label,
             #[cfg(test)]
@@ -788,7 +795,6 @@ impl TopBarWidgets {
             chevron.set_visible(layout.show_chevrons);
         }
         self.location.set_visible(layout.show_title);
-        self.edit_icon.set_visible(!layout.compact);
         self.search_label.set_visible(layout.show_search_label);
         // Show hidden files remains in View when its duplicate shortcut folds away.
         self.hidden_toggle.set_visible(!layout.compact);
@@ -883,17 +889,7 @@ impl TopBarWidgets {
                 .file_name()
                 .map_or_else(|| tr("File System").to_owned(), display_name),
         );
-        let location_tip = tr!(
-            "{path}\nEdit location · {shortcut}",
-            path,
-            shortcut = model.keymap.binding_label(CommandId::FocusLocation)
-        );
-        self.location.set_tooltip_text(Some(&location_tip));
-        self.location
-            .update_property(&[gtk::accessible::Property::Label(&tr!(
-                "Edit location: {path}",
-                path
-            ))]);
+        describe_location_button(&self.location, &path.to_string(), &model.keymap);
         self.density_buttons[usize::from(model.compact_rows)].set_active(true);
         for (button, mode) in self.view_buttons.iter().zip([
             PaneViewMode::List,

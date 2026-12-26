@@ -192,12 +192,6 @@ separator {
   border-radius: 4px;
 }
 .toolbar-location:hover { background: @carelo_hover; }
-.toolbar-edit-icon {
-  -gtk-icon-size: 12px;
-  color: @carelo_muted;
-}
-.toolbar-location:hover .toolbar-edit-icon,
-.toolbar-location:focus-visible .toolbar-edit-icon { color: @carelo_accent; }
 .toolbar-filter-row { padding: 0 10px 8px; }
 .toolbar-primary .toolbar-search { min-width: 180px; margin: 7px 6px; }
 .toolbar-search.has-filter { box-shadow: inset 0 0 0 1px alpha(@carelo_accent, 0.65); }
@@ -822,6 +816,19 @@ progressbar.sidebar-capacity.low-space > trough > progress { background: #db893a
   box-shadow: none;
 }
 .breadcrumb-icon > button:hover { background: @carelo_hover; }
+.breadcrumb-edit {
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border-radius: 6px;
+  color: @carelo_muted;
+  background: transparent;
+  box-shadow: none;
+}
+.breadcrumb-edit image { -gtk-icon-size: 12px; }
+.breadcrumb-edit:hover { background: @carelo_hover; }
+.breadcrumb-edit:hover,
+.breadcrumb-edit:focus-visible { color: @carelo_accent; }
 .breadcrumb-ancestors list { background: transparent; }
 .breadcrumb-ancestors row { border-radius: 4px; }
 

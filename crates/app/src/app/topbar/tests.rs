@@ -140,7 +140,6 @@ fn gtk_topbar_loading_preserves_action_positions_and_edit_location() {
         assert_eq!(app.widgets().topbar.spinner.is_mapped(), busy);
         assert_eq!(positions(), idle);
     }
-    assert!(app.widgets().topbar.edit_icon.is_mapped());
     app.widgets().topbar.location.emit_clicked();
     wait(|| {
         app.widgets().panes[0]
